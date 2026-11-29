@@ -1,14 +1,120 @@
-# Bỏ qua toàn bộ dữ liệu nặng trong data/, chỉ giữ lại .gitkeep, README.md và bảng thống kê .csv
+# ==============================================================================
+# SolarGIS Digital Twin - Monorepo .gitignore
+# ==============================================================================
+
+# ------------------------------------------------------------------------------
+# 1. Dữ liệu ảnh gốc, bản đồ Tiles & GIS nặng (KHÔNG đẩy lên Git)
+# ------------------------------------------------------------------------------
+*.tif
+*.tiff
+*.tfw
+*.ovr
+*.aux.xml
+*.JPG
+*.jpg
+*.jpeg
+*.pmtiles
+*.mbtiles
+*.webp
+*.vrt
+*.gpkg-shm
+*.gpkg-wal
+
 data/gpkg/*.gpkg
 !data/gpkg/README.md
+
 data/raw/*
 !data/raw/.gitkeep
+
 data/artifacts/*
 !data/artifacts/.gitkeep
 !data/artifacts/audit_pca_summary.csv
 
-# Môi trường ảo & cache Python
+# ------------------------------------------------------------------------------
+# 2. Trọng số AI & Thư viện nhị phân lớn (DJI TSDK, ONNX, PyTorch)
+# ------------------------------------------------------------------------------
+*.pt
+*.pth
+*.onnx
+*.engine
+*.trt
+*.safetensors
+*.ckpt
+*.so
+*.so.*
+*.dll
+*.dylib
+
+infra/dji_tsdk/*
+!infra/dji_tsdk/.gitkeep
+
+runs/
+wandb/
+mlruns/
+
+# ------------------------------------------------------------------------------
+# 3. Python (Module 1, Module 2, spatial_grid_index)
+# ------------------------------------------------------------------------------
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
 .venv/
 venv/
-__pycache__/
-*.pyc
+ENV/
+env/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+.ipynb_checkpoints/
+
+# ------------------------------------------------------------------------------
+# 4. Rust (Module 3 - solar_shared, solar_backend)
+# ------------------------------------------------------------------------------
+target/
+**/*.rs.bk
+
+# ------------------------------------------------------------------------------
+# 5. Node.js / Next.js / Frontend (Module 3 - frontend)
+# ------------------------------------------------------------------------------
+node_modules/
+.next/
+out/
+.turbo/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+.pnp.*
+
+# ------------------------------------------------------------------------------
+# 6. Biến môi trường, Docker, IDE & Hệ điều hành
+# ------------------------------------------------------------------------------
+.env
+.env.*
+!.env.example
+
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+.DS_Store
+Thumbs.db
+desktop.ini

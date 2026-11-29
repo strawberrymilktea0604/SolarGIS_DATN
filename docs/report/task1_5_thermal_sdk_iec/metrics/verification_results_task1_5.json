@@ -1,0 +1,249 @@
+{
+  "unit_tests": {
+    "dirp_struct_abi_ok": true,
+    "distance_clamp_25m_ok": true,
+    "iec_coa_1_2_3_rules_ok": true,
+    "delta_t_norm_and_low_irradiance_ok": true,
+    "thermal_gsd_5x5_threshold_ok": true,
+    "thermal_4class_obb_validator_ok": true
+  },
+  "sdk_dependencies": {
+    "sdk_dir": "infra/dji_tsdk",
+    "has_libdirp": true,
+    "has_libv_list_ini": true,
+    "libv_files": [
+      "libv_dirp.dll",
+      "libv_girp.dll",
+      "libv_iirp.dll"
+    ],
+    "native_sdk_ready": true
+  },
+  "gsd_audit_4plants": [
+    {
+      "plant_code": "TN19",
+      "campaign_strip": "TN19_31M_T1",
+      "uav_camera_model": "DJI_ZH20T",
+      "num_t_images_in_folder": 389,
+      "mean_recorded_agl_m": 30.99,
+      "sdk_clamped_distance_m": 25.0,
+      "gsd_thermal_cm_px": 2.755,
+      "pixels_per_cell_156mm": 5.66,
+      "passes_iec_5x5_cell_level": true,
+      "assessment_level": "CELL_LEVEL_COMPLIANT"
+    },
+    {
+      "plant_code": "TN19",
+      "campaign_strip": "TN19_35M_T1",
+      "uav_camera_model": "DJI_ZH20T",
+      "num_t_images_in_folder": 582,
+      "mean_recorded_agl_m": 36.6,
+      "sdk_clamped_distance_m": 25.0,
+      "gsd_thermal_cm_px": 3.254,
+      "pixels_per_cell_156mm": 4.79,
+      "passes_iec_5x5_cell_level": false,
+      "assessment_level": "MODULE_SUBSTRING_ONLY_SPOT_SIZE_EFFECT"
+    },
+    {
+      "plant_code": "TN19",
+      "campaign_strip": "TN19_42M_T1",
+      "uav_camera_model": "DJI_ZH20T",
+      "num_t_images_in_folder": 292,
+      "mean_recorded_agl_m": 43.22,
+      "sdk_clamped_distance_m": 25.0,
+      "gsd_thermal_cm_px": 3.842,
+      "pixels_per_cell_156mm": 4.06,
+      "passes_iec_5x5_cell_level": false,
+      "assessment_level": "MODULE_SUBSTRING_ONLY_SPOT_SIZE_EFFECT"
+    },
+    {
+      "plant_code": "TNDL",
+      "campaign_strip": "TNDL_GSD3_T1_30M",
+      "uav_camera_model": "DJI_ZH20T",
+      "num_t_images_in_folder": 382,
+      "mean_recorded_agl_m": 30.96,
+      "sdk_clamped_distance_m": 25.0,
+      "gsd_thermal_cm_px": 2.752,
+      "pixels_per_cell_156mm": 5.67,
+      "passes_iec_5x5_cell_level": true,
+      "assessment_level": "CELL_LEVEL_COMPLIANT"
+    },
+    {
+      "plant_code": "TNDL",
+      "campaign_strip": "TNDL_GSD3_T2_35M",
+      "uav_camera_model": "DJI_ZH20T",
+      "num_t_images_in_folder": 380,
+      "mean_recorded_agl_m": 34.99,
+      "sdk_clamped_distance_m": 25.0,
+      "gsd_thermal_cm_px": 3.11,
+      "pixels_per_cell_156mm": 5.02,
+      "passes_iec_5x5_cell_level": true,
+      "assessment_level": "CELL_LEVEL_COMPLIANT"
+    },
+    {
+      "plant_code": "BIM2",
+      "campaign_strip": "BIM2_20M",
+      "uav_camera_model": "DJI_M2EA",
+      "num_t_images_in_folder": 200,
+      "mean_recorded_agl_m": 20.14,
+      "sdk_clamped_distance_m": 20.14,
+      "gsd_thermal_cm_px": 2.686,
+      "pixels_per_cell_156mm": 5.81,
+      "passes_iec_5x5_cell_level": true,
+      "assessment_level": "CELL_LEVEL_COMPLIANT"
+    },
+    {
+      "plant_code": "BIM2",
+      "campaign_strip": "BIM2_GSD3_T1_30M",
+      "uav_camera_model": "DJI_M2EA",
+      "num_t_images_in_folder": 499,
+      "mean_recorded_agl_m": 29.96,
+      "sdk_clamped_distance_m": 25.0,
+      "gsd_thermal_cm_px": 3.995,
+      "pixels_per_cell_156mm": 3.91,
+      "passes_iec_5x5_cell_level": false,
+      "assessment_level": "MODULE_SUBSTRING_ONLY_SPOT_SIZE_EFFECT"
+    },
+    {
+      "plant_code": "TT12",
+      "campaign_strip": "TT12_GSD1_T1",
+      "uav_camera_model": "DJI_ZH20T",
+      "num_t_images_in_folder": 218,
+      "mean_recorded_agl_m": 39.0,
+      "sdk_clamped_distance_m": 25.0,
+      "gsd_thermal_cm_px": 3.467,
+      "pixels_per_cell_156mm": 4.5,
+      "passes_iec_5x5_cell_level": false,
+      "assessment_level": "MODULE_SUBSTRING_ONLY_SPOT_SIZE_EFFECT"
+    }
+  ],
+  "three_method_comparison": [
+    {
+      "campaign_strip": "TN19_31M_T1",
+      "uav_camera_model": "DJI_ZH20T",
+      "mean_agl_m": 30.99,
+      "m1_app3_naive_t998_c": 474.25,
+      "m2_eps095_t998_c": 50.45,
+      "m3_iec_eps085_t998_c": 54.69,
+      "m1_app3_naive_delta_t_c": 56.3,
+      "m2_eps095_delta_t_c": 7.85,
+      "m3_iec_eps085_delta_t_c": 8.46,
+      "delta_t_gain_m3_vs_m1_c": -47.84
+    },
+    {
+      "campaign_strip": "TN19_35M_T1",
+      "uav_camera_model": "DJI_ZH20T",
+      "mean_agl_m": 36.6,
+      "m1_app3_naive_t998_c": 549.13,
+      "m2_eps095_t998_c": 64.81,
+      "m3_iec_eps085_t998_c": 70.06,
+      "m1_app3_naive_delta_t_c": 95.66,
+      "m2_eps095_delta_t_c": 12.25,
+      "m3_iec_eps085_delta_t_c": 13.11,
+      "delta_t_gain_m3_vs_m1_c": -82.55
+    },
+    {
+      "campaign_strip": "TN19_42M_T1",
+      "uav_camera_model": "DJI_ZH20T",
+      "mean_agl_m": 43.22,
+      "m1_app3_naive_t998_c": 576.24,
+      "m2_eps095_t998_c": 65.67,
+      "m3_iec_eps085_t998_c": 70.99,
+      "m1_app3_naive_delta_t_c": 121.39,
+      "m2_eps095_delta_t_c": 15.6,
+      "m3_iec_eps085_delta_t_c": 16.7,
+      "delta_t_gain_m3_vs_m1_c": -104.69
+    },
+    {
+      "campaign_strip": "TNDL_GSD3_T1_30M",
+      "uav_camera_model": "DJI_ZH20T",
+      "mean_agl_m": 30.96,
+      "m1_app3_naive_t998_c": 524.46,
+      "m2_eps095_t998_c": 55.21,
+      "m3_iec_eps085_t998_c": 59.8,
+      "m1_app3_naive_delta_t_c": 98.04,
+      "m2_eps095_delta_t_c": 13.56,
+      "m3_iec_eps085_delta_t_c": 14.6,
+      "delta_t_gain_m3_vs_m1_c": -83.44
+    },
+    {
+      "campaign_strip": "TNDL_GSD3_T2_35M",
+      "uav_camera_model": "DJI_ZH20T",
+      "mean_agl_m": 34.99,
+      "m1_app3_naive_t998_c": 527.94,
+      "m2_eps095_t998_c": 51.03,
+      "m3_iec_eps085_t998_c": 55.31,
+      "m1_app3_naive_delta_t_c": 91.22,
+      "m2_eps095_delta_t_c": 13.19,
+      "m3_iec_eps085_delta_t_c": 14.23,
+      "delta_t_gain_m3_vs_m1_c": -76.99
+    },
+    {
+      "campaign_strip": "BIM2_20M",
+      "uav_camera_model": "DJI_M2EA",
+      "mean_agl_m": 20.14,
+      "m1_app3_naive_t998_c": 573.6,
+      "m2_eps095_t998_c": 70.09,
+      "m3_iec_eps085_t998_c": 75.63,
+      "m1_app3_naive_delta_t_c": 29.76,
+      "m2_eps095_delta_t_c": 13.65,
+      "m3_iec_eps085_delta_t_c": 14.59,
+      "delta_t_gain_m3_vs_m1_c": -15.17
+    },
+    {
+      "campaign_strip": "BIM2_GSD3_T1_30M",
+      "uav_camera_model": "DJI_M2EA",
+      "mean_agl_m": 29.96,
+      "m1_app3_naive_t998_c": 535.55,
+      "m2_eps095_t998_c": 52.42,
+      "m3_iec_eps085_t998_c": 56.72,
+      "m1_app3_naive_delta_t_c": 12.03,
+      "m2_eps095_delta_t_c": 5.58,
+      "m3_iec_eps085_delta_t_c": 6.01,
+      "delta_t_gain_m3_vs_m1_c": -6.02
+    },
+    {
+      "campaign_strip": "TT12_GSD1_T1",
+      "uav_camera_model": "DJI_ZH20T",
+      "mean_agl_m": 39.0,
+      "m1_app3_naive_t998_c": 580.4,
+      "m2_eps095_t998_c": 56.66,
+      "m3_iec_eps085_t998_c": 61.34,
+      "m1_app3_naive_delta_t_c": 97.3,
+      "m2_eps095_delta_t_c": 13.27,
+      "m3_iec_eps085_delta_t_c": 14.27,
+      "delta_t_gain_m3_vs_m1_c": -83.03
+    }
+  ],
+  "reflection_first_order_cancellation": [
+    {
+      "reflected_temp_c": -20.0,
+      "t_p998_abs_c": 58.32,
+      "t_median_abs_c": 44.67,
+      "delta_t_measured_c": 13.65
+    },
+    {
+      "reflected_temp_c": -5.0,
+      "t_p998_abs_c": 57.03,
+      "t_median_abs_c": 43.2,
+      "delta_t_measured_c": 13.83
+    },
+    {
+      "reflected_temp_c": 5.0,
+      "t_p998_abs_c": 56.02,
+      "t_median_abs_c": 42.06,
+      "delta_t_measured_c": 13.97
+    },
+    {
+      "reflected_temp_c": 15.0,
+      "t_p998_abs_c": 54.9,
+      "t_median_abs_c": 40.77,
+      "delta_t_measured_c": 14.12
+    },
+    {
+      "reflected_temp_c": 25.0,
+      "t_p998_abs_c": 53.63,
+      "t_median_abs_c": 39.32,
+      "delta_t_measured_c": 14.3
+    }
+  ]
+}
