@@ -9,3 +9,4 @@ spatial_grid_index.egg-info/dependency_links.txt
 spatial_grid_index.egg-info/requires.txt
 spatial_grid_index.egg-info/top_level.txt
 tests/test_api_contract.py
+tests/test_public_api.py

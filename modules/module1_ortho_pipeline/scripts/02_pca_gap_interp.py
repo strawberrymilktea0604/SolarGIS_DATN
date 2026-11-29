@@ -361,7 +361,7 @@ def process_plant(plant_code: str, gpkg_in: str, gpkg_out: str) -> dict | None:
                             }
                             cross_row_recovered.append(new_rec)
                             existing_us = np.append(existing_us, col_u)
-                            
+
             # 3. Mở rộng 2 đầu hàng (End-Extension) để lấp các cụm xám ở đầu/cuối String
             for rid_int in sorted_rids:
                 recs = row_u_records.get(rid_int, [])
@@ -426,7 +426,7 @@ def process_plant(plant_code: str, gpkg_in: str, gpkg_out: str) -> dict | None:
             out_gdf.loc[dup_counts > 0, "module_id"] + "_d" + dup_counts[dup_counts > 0].astype(str)
         )
     assert out_gdf["module_id"].is_unique, f"{plant_code}: Vẫn còn module_id trùng!"
-    
+
     out_gdf.to_file(out_path, layer="modules", driver="GPKG")
     if aoi_gdf is not None:
         aoi_gdf.to_file(out_path, layer="aoi_boundary", driver="GPKG")
