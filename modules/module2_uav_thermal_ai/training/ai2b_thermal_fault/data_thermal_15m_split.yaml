@@ -1,0 +1,15 @@
+# Cấu hình huấn luyện AI 2B (YOLO-OBB nhận diện 4 lớp lỗi nhiệt chuẩn IEC TS 62446-3)
+# Các tấm pin bình thường không có hộp nhãn (mặc định thuộc CoA 1 = Normal).
+# Chạy chuẩn hóa & chia tập 15m cục bộ tại data/raw/DatasetThermal_15m_split bằng:
+#   python modules/module2_uav_thermal_ai/preprocessing/thermal_label_standardizer.py \
+#     --thermal-labeled-root "data/raw/Dataset SolarGIS - Thermal"
+path: ../../../../data/raw/DatasetThermal_15m_split
+train: train/images
+val: valid/images
+test: test/images
+nc: 4
+names:
+  0: SingleHotSpot
+  1: MultiHotSpot
+  2: Bypass
+  3: ModuleOpenCircuit

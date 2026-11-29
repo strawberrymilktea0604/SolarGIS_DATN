@@ -1,0 +1,186 @@
+{
+  "dataset_format": "THERMAL_STRIP_ANH_KHUNG_NHAN_TAY_JSON",
+  "total_thermal_frames_matched": 2789,
+  "unmatched_frames": 0,
+  "buffer_m": 15.0,
+  "split_15m_overall": {
+    "kept_frames": 2242,
+    "dropped_in_buffer": 547,
+    "train": 1347,
+    "train_pct": 60.08,
+    "valid": 337,
+    "valid_pct": 15.03,
+    "test": 558,
+    "test_pct": 24.89
+  },
+  "split_15m_per_plant": {
+    "TN19": {
+      "train": 1099,
+      "valid": 275,
+      "test": 455,
+      "kept": 1829,
+      "buffer_dropped": 395,
+      "min_gap_train_valid_m": 15.28,
+      "min_gap_valid_test_m": 15.14
+    },
+    "TNDL": {
+      "train": 170,
+      "valid": 42,
+      "test": 71,
+      "kept": 283,
+      "buffer_dropped": 75,
+      "min_gap_train_valid_m": 15.57,
+      "min_gap_valid_test_m": 20.71
+    },
+    "TT12": {
+      "train": 78,
+      "valid": 20,
+      "test": 32,
+      "kept": 130,
+      "buffer_dropped": 77,
+      "min_gap_train_valid_m": 17.34,
+      "min_gap_valid_test_m": 17.52
+    }
+  },
+  "annotations_4class_standardized": {
+    "total_raw_annotations": 1955,
+    "qc_status_counts": {
+      "HUMAN_CONFIRMED": 798,
+      "PENDING_QC": 463,
+      "QC_REJECTED": 694
+    },
+    "raw_class_counts": {
+      "SingleHotSpot": 1269,
+      "MultiHotSpot": 217,
+      "Bypass": 467,
+      "ModuleOpenCircuit": 2
+    },
+    "retained_non_rejected_class_counts": {
+      "SingleHotSpot": 924,
+      "MultiHotSpot": 149,
+      "Bypass": 188
+    },
+    "human_confirmed_class_counts": {
+      "SingleHotSpot": 670,
+      "MultiHotSpot": 93,
+      "Bypass": 35
+    },
+    "per_strip": {
+      "31M_T3": {
+        "plant_code": "TN19",
+        "total_raw_annotations": 761,
+        "qc_counts": {
+          "HUMAN_CONFIRMED": 492,
+          "PENDING_QC": 62,
+          "QC_REJECTED": 207
+        },
+        "raw_class_counts": {
+          "SingleHotSpot": 586,
+          "MultiHotSpot": 109,
+          "Bypass": 66
+        },
+        "retained_non_rejected_class_counts": {
+          "SingleHotSpot": 438,
+          "MultiHotSpot": 79,
+          "Bypass": 37
+        }
+      },
+      "35M_T3": {
+        "plant_code": "TN19",
+        "total_raw_annotations": 363,
+        "qc_counts": {
+          "PENDING_QC": 241,
+          "QC_REJECTED": 112,
+          "HUMAN_CONFIRMED": 10
+        },
+        "raw_class_counts": {
+          "MultiHotSpot": 44,
+          "SingleHotSpot": 195,
+          "Bypass": 122,
+          "ModuleOpenCircuit": 2
+        },
+        "retained_non_rejected_class_counts": {
+          "MultiHotSpot": 35,
+          "SingleHotSpot": 159,
+          "Bypass": 57
+        }
+      },
+      "35M_T4": {
+        "plant_code": "TN19",
+        "total_raw_annotations": 341,
+        "qc_counts": {
+          "HUMAN_CONFIRMED": 156,
+          "QC_REJECTED": 169,
+          "PENDING_QC": 16
+        },
+        "raw_class_counts": {
+          "Bypass": 140,
+          "SingleHotSpot": 181,
+          "MultiHotSpot": 20
+        },
+        "retained_non_rejected_class_counts": {
+          "Bypass": 27,
+          "SingleHotSpot": 138,
+          "MultiHotSpot": 7
+        }
+      },
+      "35M_T5": {
+        "plant_code": "TN19",
+        "total_raw_annotations": 239,
+        "qc_counts": {
+          "PENDING_QC": 103,
+          "QC_REJECTED": 129,
+          "HUMAN_CONFIRMED": 7
+        },
+        "raw_class_counts": {
+          "Bypass": 120,
+          "SingleHotSpot": 109,
+          "MultiHotSpot": 10
+        },
+        "retained_non_rejected_class_counts": {
+          "Bypass": 54,
+          "SingleHotSpot": 55,
+          "MultiHotSpot": 1
+        }
+      },
+      "TNDL_GSD3_T2": {
+        "plant_code": "TNDL",
+        "total_raw_annotations": 80,
+        "qc_counts": {
+          "HUMAN_CONFIRMED": 37,
+          "QC_REJECTED": 39,
+          "PENDING_QC": 4
+        },
+        "raw_class_counts": {
+          "SingleHotSpot": 62,
+          "Bypass": 4,
+          "MultiHotSpot": 14
+        },
+        "retained_non_rejected_class_counts": {
+          "SingleHotSpot": 27,
+          "MultiHotSpot": 11,
+          "Bypass": 3
+        }
+      },
+      "TT_GSD3_T1": {
+        "plant_code": "TT12",
+        "total_raw_annotations": 171,
+        "qc_counts": {
+          "PENDING_QC": 37,
+          "HUMAN_CONFIRMED": 96,
+          "QC_REJECTED": 38
+        },
+        "raw_class_counts": {
+          "MultiHotSpot": 20,
+          "SingleHotSpot": 136,
+          "Bypass": 15
+        },
+        "retained_non_rejected_class_counts": {
+          "MultiHotSpot": 16,
+          "SingleHotSpot": 107,
+          "Bypass": 10
+        }
+      }
+    }
+  }
+}
