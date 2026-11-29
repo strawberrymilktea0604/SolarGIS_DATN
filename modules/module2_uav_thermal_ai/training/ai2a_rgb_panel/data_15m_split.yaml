@@ -1,0 +1,9 @@
+# Cấu hình huấn luyện AI 2A (YOLO-OBB nhận diện tấm pin trên ảnh lẻ RGB cách ly 15m)
+# Tải/tạo dữ liệu ảnh cục bộ tại data/raw/Datasethaslabel_15m_split bằng:
+#   python modules/module2_uav_thermal_ai/preprocessing/spatial_split_15m.py
+path: ../../../../data/raw/Datasethaslabel_15m_split
+train: train/images
+val: valid/images
+test: test/images
+nc: 1
+names: ["solar_panel"]
