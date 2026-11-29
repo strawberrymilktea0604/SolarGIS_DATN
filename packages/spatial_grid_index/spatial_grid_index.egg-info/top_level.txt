@@ -1,0 +1,1 @@
+spatial_grid_index

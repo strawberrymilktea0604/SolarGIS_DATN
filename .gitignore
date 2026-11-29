@@ -20,11 +20,15 @@
 *.gpkg-shm
 *.gpkg-wal
 
+data/gpkg/*.gpkg
+!data/gpkg/README.md
+
 data/raw/*
 !data/raw/.gitkeep
 
 data/artifacts/*
 !data/artifacts/.gitkeep
+!data/artifacts/audit_pca_summary.csv
 
 # ------------------------------------------------------------------------------
 # 2. Trọng số AI & Thư viện nhị phân lớn (DJI TSDK, ONNX, PyTorch)
