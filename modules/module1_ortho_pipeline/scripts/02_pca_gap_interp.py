@@ -380,7 +380,7 @@ def process_plant(plant_code: str, gpkg_in: str, gpkg_out: str) -> dict | None:
                             }
                             cross_row_recovered.append(new_rec)
                             existing_us = np.append(existing_us, col_u)
-                            
+
             # 3. Mở rộng 2 đầu hàng (End-Extension) để lấp các cụm xám ở đầu/cuối String
             for rid_int in sorted_rids:
                 recs = row_u_records.get(rid_int, [])
