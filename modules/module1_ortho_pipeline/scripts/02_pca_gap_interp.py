@@ -1,3 +1,4 @@
+from sklearn.cluster import DBSCAN
 import sqlite3
 from pathlib import Path
 
@@ -17,7 +18,7 @@ PLANTS = {
     "BIM2": ("data/gpkg/BIM2_master.gpkg", "data/gpkg/BIM2_completed.gpkg"),
 }
 
-MAX_CONSECUTIVE_MISSING = 40
+MAX_CONSECUTIVE_MISSING = 15
 MAX_OVERLAP_RATIO = 0.15       # Cấm chồng đè > 15% diện tích lên bất kỳ tấm nào đã có
 MIN_PANEL_PIXEL_RATIO = 0.45   # Ít nhất 45% pixel trong ô phải mang phổ màu tấm pin
 
@@ -191,8 +192,26 @@ def process_plant(plant_code: str, gpkg_in: str, gpkg_out: str) -> dict | None:
     zigzag_strings = 0
 
     try:
-        for (block, string_id), s_grp in gdf.groupby(["layer", "String_ID"]):
-            if len(s_grp) < 4:
+        # Tách cụm không gian độc lập bằng DBSCAN (eps=5.0m) để xử lý triệt để trùng String_ID giữa các bàn pin rời rạc
+        cluster_ids = np.full(len(gdf), -1, dtype=int)
+        next_cid = 0
+        for (_, _), idx_list in gdf.groupby(["layer", "String_ID"]).groups.items():
+            pos = gdf.index.get_indexer(idx_list)
+            if len(pos) < 2:
+                continue
+            pts = np.column_stack([gdf.iloc[pos]["Tam_X"].values, gdf.iloc[pos]["Tam_Y"].values])
+            labels = DBSCAN(eps=3.0, min_samples=2).fit_predict(pts)
+            for lbl_idx, lbl in enumerate(labels):
+                if lbl >= 0:
+                    cluster_ids[pos[lbl_idx]] = next_cid + int(lbl)
+            if (labels >= 0).any():
+                next_cid += int(labels.max()) + 1
+        gdf["_cluster_id"] = cluster_ids
+
+        for (block, string_id, _cid), s_grp in gdf[gdf["_cluster_id"] >= 0].groupby(
+            ["layer", "String_ID", "_cluster_id"]
+        ):
+            if len(s_grp) < 8:
                 continue
 
             tmpl_geom, tmpl_cx, tmpl_cy = make_canonical_template(s_grp)
@@ -427,6 +446,7 @@ def process_plant(plant_code: str, gpkg_in: str, gpkg_out: str) -> dict | None:
         )
     assert out_gdf["module_id"].is_unique, f"{plant_code}: Vẫn còn module_id trùng!"
 
+    out_gdf = out_gdf.drop(columns=["_cluster_id"], errors="ignore")
     out_gdf.to_file(out_path, layer="modules", driver="GPKG")
     if aoi_gdf is not None:
         aoi_gdf.to_file(out_path, layer="aoi_boundary", driver="GPKG")
