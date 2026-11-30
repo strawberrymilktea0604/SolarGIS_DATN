@@ -36,12 +36,13 @@ pub enum OmPriority {
 
 /// Trạng thái kiểm duyệt QC
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum QcStatus {
-    AUTO_VERIFIED,
-    PENDING_QC,
-    HUMAN_CONFIRMED,
-    HUMAN_CORRECTED,
-    QC_REJECTED,
+    AutoVerified,
+    PendingQc,
+    HumanConfirmed,
+    HumanCorrected,
+    QcRejected,
 }
 
 /// Gói tin trả về tại GET /api/campaigns/{campaign_id}/fault_states
