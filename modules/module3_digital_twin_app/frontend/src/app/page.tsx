@@ -6,6 +6,55 @@ import { Protocol } from "pmtiles";
 
 const BACKEND_URL = process.env.NEXT_PUBLIC_BACKEND_URL || "http://localhost:8080";
 
+interface PlantConfig {
+  code: "TN19" | "BIM2" | "TNDL" | "TT12";
+  name: string;
+  totalModules: number;
+  recoveredModules: number;
+  pmtilesFile: string;
+  center: [number, number]; // [Lon, Lat] WGS84 trích xuất chính xác từ 4 file *_completed.gpkg
+  zoom: number;
+}
+
+const PLANTS_CATALOG: Record<"TN19" | "BIM2" | "TNDL" | "TT12", PlantConfig> = {
+  TN19: {
+    code: "TN19",
+    name: "1. Nhà máy Thuận Nam 19 (36.739 tấm pin - TN19)",
+    totalModules: 36739,
+    recoveredModules: 195,
+    pmtilesFile: "/tiles/tn19_ortho.pmtiles",
+    center: [108.851834, 11.42401],
+    zoom: 16.5,
+  },
+  BIM2: {
+    code: "BIM2",
+    name: "2. Nhà máy BIM 2 (21.451 tấm pin - BIM2)",
+    totalModules: 21451,
+    recoveredModules: 315,
+    pmtilesFile: "/tiles/bim2_ortho.pmtiles",
+    center: [108.874313, 11.453177],
+    zoom: 16.5,
+  },
+  TNDL: {
+    code: "TNDL",
+    name: "3. Thuận Nam Đức Long (50.835 tấm pin - TNDL)",
+    totalModules: 50835,
+    recoveredModules: 269,
+    pmtilesFile: "/tiles/tndl_ortho.pmtiles",
+    center: [108.855014, 11.413183],
+    zoom: 16.3,
+  },
+  TT12: {
+    code: "TT12",
+    name: "4. Điện mặt trời Thiên Tân 1.2 (38.040 tấm pin - TT12)",
+    totalModules: 38040,
+    recoveredModules: 6260,
+    pmtilesFile: "/tiles/tt12_ortho.pmtiles",
+    center: [108.778551, 11.443612],
+    zoom: 16.4,
+  },
+};
+
 interface SelectedModuleInfo {
   mvt_id: number;
   module_id: string;
@@ -20,27 +69,40 @@ export default function SolarDigitalTwinPortal() {
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
 
-  const [plantId, setPlantId] = useState<number>(1);
-  const [activeFilter, setActiveFilter] = useState<"ALL" | "COA2" | "COA3">("ALL");
+  const [plantCode, setPlantCode] = useState<"TN19" | "BIM2" | "TNDL" | "TT12">("TN19");
+  const [activeFilter, setActiveFilter] = useState<"ALL" | "COA2" | "COA3" | "RECOVERED">("ALL");
   const [selectedModule, setSelectedModule] = useState<SelectedModuleInfo | null>(null);
   const [backendStatus, setBackendStatus] = useState<string>("Đang kiểm tra...");
+
+  const currentPlant = PLANTS_CATALOG[plantCode];
 
   useEffect(() => {
     fetch(`${BACKEND_URL}/api/health`)
       .then((r) => r.json())
-      .then((d) => setBackendStatus(d.postgis_connected ? "Đã kết nối PostGIS & Rust Axum" : "Chưa kết nối PostGIS"))
+      .then((d) =>
+        setBackendStatus(
+          d.postgis_connected ? "Đã kết nối PostGIS & Rust Axum" : "Chưa kết nối PostGIS"
+        )
+      )
       .catch(() => setBackendStatus("Backend Rust Axum chưa bật (Port 8080)"));
   }, []);
 
   useEffect(() => {
-    if (!mapContainerRef.current || mapRef.current) return;
+    if (!mapContainerRef.current) return;
 
-    // Đăng ký giao thức pmtiles:// cho MapLibre GL JS để đọc trực tiếp file tn19_ortho.pmtiles
+    // Đăng ký giao thức pmtiles:// cho MapLibre GL JS
     const protocol = new Protocol();
     maplibregl.addProtocol("pmtiles", protocol.tile);
 
-    // Tọa độ chính xác trích xuất từ Hilbert TileID của tn19_ortho.pmtiles:
-    // z=15, x=26291..26292, y=15337 -> Lon: 108.852002 E, Lat: 11.423508 N (Thuận Nam 19, Ninh Thuận)
+    if (mapRef.current) {
+      mapRef.current.remove();
+      mapRef.current = null;
+    }
+
+    const activePlant = PLANTS_CATALOG[plantCode];
+    setSelectedModule(null);
+    setActiveFilter("ALL");
+
     const map = new maplibregl.Map({
       container: mapContainerRef.current,
       style: {
@@ -52,14 +114,16 @@ export default function SolarDigitalTwinPortal() {
             tileSize: 256,
             attribution: "&copy; OpenStreetMap &copy; CARTO",
           },
-          "tn19-ortho-pmtiles": {
+          "plant-ortho-pmtiles": {
             type: "raster",
-            url: "pmtiles:///tiles/tn19_ortho.pmtiles",
+            url: `pmtiles://${activePlant.pmtilesFile}`,
             tileSize: 256,
           },
           solar_modules: {
             type: "vector",
-            tiles: [`${BACKEND_URL}/api/tiles/${plantId}/{z}/{x}/{y}.mvt`],
+            // Truyền thẳng mã plantCode ('TN19' | 'BIM2' | 'TNDL' | 'TT12') vào Backend Rust Axum
+            // để không bao giờ bị lệch thứ tự ID số nguyên trong PostGIS!
+            tiles: [`${BACKEND_URL}/api/tiles/${activePlant.code}/{z}/{x}/{y}.mvt`],
             minzoom: 14,
             maxzoom: 22,
           },
@@ -71,9 +135,9 @@ export default function SolarDigitalTwinPortal() {
             source: "osm-dark",
           },
           {
-            id: "tn19-ortho-layer",
+            id: "plant-ortho-layer",
             type: "raster",
-            source: "tn19-ortho-pmtiles",
+            source: "plant-ortho-pmtiles",
             minzoom: 14,
             maxzoom: 22,
           },
@@ -94,7 +158,7 @@ export default function SolarDigitalTwinPortal() {
                 "#f59e0b", // CoA 2 - Vàng cam (Thermal abnormality)
                 "#22c55e", // CoA 1 - Xanh lá (Normal)
               ],
-              "fill-opacity": 0.45,
+              "fill-opacity": 0.42,
             },
           },
           {
@@ -103,14 +167,24 @@ export default function SolarDigitalTwinPortal() {
             source: "solar_modules",
             "source-layer": "solar_modules_layer",
             paint: {
-              "line-color": "#0f172a",
-              "line-width": 0.8,
+              "line-color": [
+                "case",
+                ["boolean", ["get", "is_distorted_recovered"], false],
+                "#38bdf8", // Viền xanh dương sáng cho các tấm pin vùng méo được khôi phục bởi PCA
+                "#0f172a",
+              ],
+              "line-width": [
+                "case",
+                ["boolean", ["get", "is_distorted_recovered"], false],
+                1.4,
+                0.7,
+              ],
             },
           },
         ],
       },
-      center: [108.852002, 11.423508],
-      zoom: 16.5,
+      center: activePlant.center,
+      zoom: activePlant.zoom,
       maxZoom: 22,
     });
 
@@ -144,19 +218,25 @@ export default function SolarDigitalTwinPortal() {
       map.remove();
       mapRef.current = null;
     };
-  }, [plantId]);
+  }, [plantCode]);
 
-  const handleFilterChange = (filter: "ALL" | "COA2" | "COA3") => {
+  const handleFilterChange = (filter: "ALL" | "COA2" | "COA3" | "RECOVERED") => {
     setActiveFilter(filter);
     const map = mapRef.current;
     if (!map) return;
 
     if (filter === "ALL") {
       map.setFilter("solar-modules-fill", null);
+      map.setFilter("solar-modules-outline", null);
     } else if (filter === "COA2") {
       map.setFilter("solar-modules-fill", ["==", ["get", "current_coa_class"], 2]);
+      map.setFilter("solar-modules-outline", ["==", ["get", "current_coa_class"], 2]);
     } else if (filter === "COA3") {
       map.setFilter("solar-modules-fill", ["==", ["get", "current_coa_class"], 3]);
+      map.setFilter("solar-modules-outline", ["==", ["get", "current_coa_class"], 3]);
+    } else if (filter === "RECOVERED") {
+      map.setFilter("solar-modules-fill", ["==", ["get", "is_distorted_recovered"], true]);
+      map.setFilter("solar-modules-outline", ["==", ["get", "is_distorted_recovered"], true]);
     }
   };
 
@@ -165,13 +245,13 @@ export default function SolarDigitalTwinPortal() {
       {/* Sidebar Điều khiển & Inspector Drawer */}
       <aside
         style={{
-          width: "360px",
+          width: "375px",
           backgroundColor: "#1e293b",
           borderRight: "1px solid #334155",
           padding: "20px",
           display: "flex",
           flexDirection: "column",
-          gap: "16px",
+          gap: "15px",
           overflowY: "auto",
         }}
       >
@@ -191,14 +271,14 @@ export default function SolarDigitalTwinPortal() {
           </span>
         </div>
 
-        {/* Bộ chọn trang trại */}
+        {/* Bộ chọn trang trại theo mã plantCode */}
         <div>
           <label style={{ fontSize: "12.5px", fontWeight: 600, display: "block", marginBottom: "6px" }}>
-            Chọn Nhà máy Điện mặt trời (4 Trang trại):
+            Chọn Nhà máy Điện mặt trời (4 Trang trại Ninh Thuận):
           </label>
           <select
-            value={plantId}
-            onChange={(e) => setPlantId(Number(e.target.value))}
+            value={plantCode}
+            onChange={(e) => setPlantCode(e.target.value as "TN19" | "BIM2" | "TNDL" | "TT12")}
             style={{
               width: "100%",
               padding: "8px 10px",
@@ -208,36 +288,47 @@ export default function SolarDigitalTwinPortal() {
               border: "1px solid #475569",
             }}
           >
-            <option value={1}>1. Thuận Nam 19 (36.544 tấm pin - TN19)</option>
-            <option value={2}>2. Nhà máy BIM 2 (BIM2)</option>
-            <option value={3}>3. Thuận Nam Đức Long (TNDL)</option>
-            <option value={4}>4. Điện mặt trời Thiên Tân 1.2 (TT12)</option>
+            {Object.values(PLANTS_CATALOG).map((p) => (
+              <option key={p.code} value={p.code}>
+                {p.name}
+              </option>
+            ))}
           </select>
+          <div style={{ fontSize: "11.5px", color: "#94a3b8", marginTop: "6px" }}>
+            Tổng số tấm pin: <strong style={{ color: "#f8fafc" }}>{currentPlant.totalModules.toLocaleString()}</strong>{" "}
+            (Khôi phục vùng méo PCA: <strong style={{ color: "#38bdf8" }}>+{currentPlant.recoveredModules.toLocaleString()}</strong>)
+          </div>
         </div>
 
-        {/* Bộ lọc Phân hạng Bất thường Nhiệt IEC TS 62446-3 */}
+        {/* Bộ lọc Phân hạng Bất thường Nhiệt IEC TS 62446-3 & Vùng méo PCA */}
         <div>
           <label style={{ fontSize: "12.5px", fontWeight: 600, display: "block", marginBottom: "6px" }}>
-            Bộ lọc Chuẩn IEC TS 62446-3 (Classes of Abnormality):
+            Bộ lọc Chuẩn IEC TS 62446-3 & Vùng méo PCA:
           </label>
-          <div style={{ display: "flex", gap: "6px" }}>
-            {(["ALL", "COA2", "COA3"] as const).map((f) => (
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "6px" }}>
+            {(
+              [
+                { id: "ALL", label: "Tất cả (100%)" },
+                { id: "RECOVERED", label: "Vùng méo PCA" },
+                { id: "COA2", label: "CoA 2 (Vàng)" },
+                { id: "COA3", label: "CoA 3 (Đỏ)" },
+              ] as const
+            ).map((f) => (
               <button
-                key={f}
-                onClick={() => handleFilterChange(f)}
+                key={f.id}
+                onClick={() => handleFilterChange(f.id)}
                 style={{
-                  flex: 1,
                   padding: "7px 8px",
                   borderRadius: "6px",
                   border: "1px solid #475569",
                   cursor: "pointer",
                   fontSize: "12px",
                   fontWeight: 600,
-                  backgroundColor: activeFilter === f ? "#0284c7" : "#0f172a",
+                  backgroundColor: activeFilter === f.id ? "#0284c7" : "#0f172a",
                   color: "#f8fafc",
                 }}
               >
-                {f === "ALL" ? "Tất cả" : f === "COA2" ? "CoA 2 (Vàng)" : "CoA 3 (Đỏ)"}
+                {f.label}
               </button>
             ))}
           </div>
@@ -254,9 +345,13 @@ export default function SolarDigitalTwinPortal() {
             <span style={{ width: 12, height: 12, borderRadius: 3, backgroundColor: "#f59e0b", display: "inline-block" }} />
             <span>CoA 2: Bất thường nhiệt (Theo dõi O&M)</span>
           </div>
-          <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: "8px", marginBottom: "4px" }}>
             <span style={{ width: 12, height: 12, borderRadius: 3, backgroundColor: "#ef4444", display: "inline-block" }} />
             <span>CoA 3: Nguy cơ mất an toàn (Can thiệp sớm)</span>
+          </div>
+          <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+            <span style={{ width: 12, height: 12, borderRadius: 3, border: "2px solid #38bdf8", display: "inline-block" }} />
+            <span>Viền xanh dương: Tấm pin vùng méo khôi phục bởi PCA</span>
           </div>
         </div>
 
@@ -311,7 +406,11 @@ export default function SolarDigitalTwinPortal() {
               </div>
               <div>
                 <strong>Khôi phục vùng méo Ortho:</strong>{" "}
-                {selectedModule.is_distorted_recovered ? "Có (AI 1 + Snapping)" : "Không (Lưới chuẩn)"}
+                {selectedModule.is_distorted_recovered ? (
+                  <span style={{ color: "#38bdf8", fontWeight: 600 }}>Có (PCA + Topological Snapping)</span>
+                ) : (
+                  "Không (Lưới chuẩn QGIS)"
+                )}
               </div>
             </div>
           ) : (

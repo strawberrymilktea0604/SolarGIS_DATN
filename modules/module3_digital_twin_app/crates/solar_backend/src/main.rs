@@ -28,6 +28,9 @@ pub struct PlantItem {
     pub plant_name: String,
     pub capacity_mwp: Option<f64>,
     pub pmtiles_url: String,
+    pub center_lon: f64,
+    pub center_lat: f64,
+    pub total_modules: i64,
 }
 
 /// Tự động nạp các biến môi trường từ file `.env` (ở thư mục hiện tại hoặc thư mục gốc repo)
@@ -78,7 +81,7 @@ async fn main() -> anyhow::Result<()> {
     let app = Router::new()
         .route("/api/health", get(health_check))
         .route("/api/plants", get(list_plants))
-        .route("/api/tiles/:plant_id/:z/:x/:y_mvt", get(get_mvt_tile))
+        .route("/api/tiles/:plant_key/:z/:x/:y_mvt", get(get_mvt_tile))
         .route("/api/campaigns/:campaign_id/fault_states", get(get_campaign_fault_states))
         .route("/api/inspections/:log_id/qc", patch(patch_inspection_qc))
         .route("/api/campaigns/:campaign_id/report.pdf", post(export_campaign_report_pdf))
@@ -113,7 +116,19 @@ async fn health_check(State(state): State<AppState>) -> impl IntoResponse {
 
 async fn list_plants(State(state): State<AppState>) -> impl IntoResponse {
     let rows = sqlx::query(
-        "SELECT id, plant_code, plant_name, capacity_mwp, pmtiles_url FROM solar_plants ORDER BY id"
+        r#"
+        SELECT
+            p.id,
+            p.plant_code,
+            p.plant_name,
+            p.capacity_mwp,
+            p.pmtiles_url,
+            ST_X(ST_Transform(ST_Centroid(p.boundary_geom), 4326)) AS center_lon,
+            ST_Y(ST_Transform(ST_Centroid(p.boundary_geom), 4326)) AS center_lat,
+            (SELECT COUNT(*) FROM solar_modules m WHERE m.plant_id = p.id) AS total_modules
+        FROM solar_plants p
+        ORDER BY p.id
+        "#
     )
     .fetch_all(&state.db_pool)
     .await;
@@ -128,6 +143,9 @@ async fn list_plants(State(state): State<AppState>) -> impl IntoResponse {
                     plant_name: r.get("plant_name"),
                     capacity_mwp: r.get("capacity_mwp"),
                     pmtiles_url: r.get("pmtiles_url"),
+                    center_lon: r.try_get("center_lon").unwrap_or(108.851834),
+                    center_lat: r.try_get("center_lat").unwrap_or(11.424010),
+                    total_modules: r.try_get("total_modules").unwrap_or(0),
                 })
                 .collect();
             (StatusCode::OK, Json(json!({ "plants": plants }))).into_response()
@@ -140,24 +158,37 @@ async fn list_plants(State(state): State<AppState>) -> impl IntoResponse {
     }
 }
 
-/// GET /api/tiles/{plant_id}/{z}/{x}/{y}.mvt
-/// Gọi hàm PostGIS get_solar_modules_mvt(z, x, y, plant_id) trả về Vector Tile nhị phân (.mvt)
+/// GET /api/tiles/{plant_key}/{z}/{x}/{y}.mvt
+/// Hỗ trợ truyền cả `plant_id` (số nguyên: 1, 2, 3, 4) HOẶC `plant_code` ('TN19', 'BIM2', 'TNDL', 'TT12')
+/// nên bất kể thứ tự nạp vào CSDL là gì cũng luôn tìm đúng nhà máy 100%!
 async fn get_mvt_tile(
     State(state): State<AppState>,
-    Path((plant_id, z, x, y_mvt)): Path<(i32, i32, i32, String)>,
+    Path((plant_key, z, x, y_mvt)): Path<(String, i32, i32, String)>,
 ) -> impl IntoResponse {
     let y: i32 = y_mvt
         .trim_end_matches(".mvt")
         .parse()
         .unwrap_or(0);
 
-    let res = sqlx::query("SELECT get_solar_modules_mvt($1, $2, $3, $4) AS mvt")
+    let res = if let Ok(numeric_id) = plant_key.parse::<i32>() {
+        sqlx::query("SELECT get_solar_modules_mvt($1, $2, $3, $4) AS mvt")
+            .bind(z)
+            .bind(x)
+            .bind(y)
+            .bind(numeric_id)
+            .fetch_one(&state.db_pool)
+            .await
+    } else {
+        sqlx::query(
+            "SELECT get_solar_modules_mvt($1, $2, $3, COALESCE((SELECT id FROM solar_plants WHERE UPPER(plant_code) = UPPER($4) LIMIT 1), 0)) AS mvt"
+        )
         .bind(z)
         .bind(x)
         .bind(y)
-        .bind(plant_id)
+        .bind(&plant_key)
         .fetch_one(&state.db_pool)
-        .await;
+        .await
+    };
 
     match res {
         Ok(row) => {
