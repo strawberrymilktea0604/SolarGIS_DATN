@@ -1,49 +1,56 @@
 @startuml SolarGIS_Clean_Architecture
 !theme plain
+top to bottom direction
 skinparam shadowing false
 skinparam roundcorner 8
 skinparam componentStyle rectangle
 skinparam DefaultFontName "Segoe UI"
 skinparam DefaultFontSize 11
 
-title <b>SƠ ĐỒ KIẾN TRÚC HỆ THỐNG 4 TẦNG (CLEAN ARCHITECTURE) & ĐÓNG GÓI DOCKER</b>\n(Tách biệt Presentation WebGL 60 FPS - Application Rust Axum - Domain AI & Spatial - Infrastructure PostGIS/Redis)
+title <b>SƠ ĐỒ KIẾN TRÚC HỆ THỐNG 4 TẦNG (CLEAN ARCHITECTURE) — 100% FULL-STACK RUST & ĐÓNG GÓI DOCKER</b>\n(Presentation Leptos WASM & MapLibre 60 FPS - Application Rust Axum - Domain AI & Spatial - Infrastructure PostGIS/Redis)
 
-package "Tầng 1: Presentation Layer (Frontend WebGIS 60 FPS)" #EFF6FF {
-    component "<b>Next.js / React + TypeScript</b>\n- Quản lý Chiến dịch Bay & Inspector Drawer\n- Bảng Duyệt Hậu kiểm QC (PENDING_QC)" as ReactUI
+package "Tầng 1: Presentation Layer (100% Rust WebAssembly + WebGL 60 FPS)" as L1 #EFF6FF {
+    component "<b>Crate: solar_frontend (Leptos CSR/WASM + Trunk)</b>\n- Fine-Grained Reactive Signals (Không dùng Virtual DOM)\n- Quản lý Chiến dịch Bay, Inspector Drawer & Hậu kiểm QC\n- Lọc mảng <i>Vec<i64></i> trực tiếp trên bộ nhớ tuyến tính WASM" as LeptosUI
     component "<b>MapLibre GL JS (WebGL Engine)</b>\n- Render Vector Tiles (.mvt) khóa nguyên <i>mvt_id</i>\n- Chống Ghost State: <i>removeFeatureState</i> + Fallback CoA 1\n- Bộ lọc mảng ID: <i>['in', ['id'], ['literal', faultMvtIds]]</i>" as MapLibre
-    ReactUI <-> MapLibre : Đồng bộ State
+    LeptosUI <-> MapLibre : <b>#[wasm_bindgen]</b>\nThin JS-Bridge (4 hàm FFI)
 }
 
-package "Tầng 2: Application & API Gateway Layer (100% Rust Workspace)" #FFFBEB {
-    component "<b>Crate: solar_backend (Axum + Tokio)</b>\n- <i>GET /api/tiles/{plant}/{z}/{x}/{y}.mvt</i>\n- <i>GET /api/campaigns/{id}/fault_states</i>\n- <i>PATCH /api/inspections/{id}/qc</i>\n- Luồng SSE Realtime & Upload Multipart bất đồng bộ" as AxumAPI
+package "Tầng 2: Application & API Gateway Layer (100% Rust Workspace)" as L2 #FFFBEB {
+    component "<b>Crate: solar_shared (End-to-End Type Safety)</b>\n- Dùng chung cho cả <i>x86_64</i> & <i>wasm32-unknown-unknown</i>\n- Enum <i>IecCoaClass (1,2,3)</i>, <i>ThermalFaultClass</i>, DTOs & EXIF" as SharedCrate
+    component "<b>Crate: solar_backend (Axum + Tokio)</b>\n- <i>GET /api/tiles/{plant}/{z}/{x}/{y}.mvt</i>\n- <i>POST /api/campaigns</i> & <i>POST /api/campaigns/{id}/upload</i>\n- <i>GET /api/campaigns/{id}/fault_states</i>\n- <i>PATCH /api/inspections/{id}/qc</i> & <i>POST .../report.pdf</i>\n- Luồng SSE Realtime & Upload Multipart bất đồng bộ" as AxumAPI
     component "<b>Typst PDF Engine (tokio::task::spawn_blocking)</b>\n- Biên dịch mẫu <i>iec_62446_3_report.typ</i> (< 150 ms)\n- Tách biệt hoàn toàn khỏi Tokio Async Event Loop" as TypstEngine
-    component "<b>Crate: solar_shared</b>\n- Enum <i>IecCoaClass (1,2,3)</i>, <i>ThermalFaultClass</i>\n- DTOs & Parser EXIF/XMP" as SharedCrate
-    AxumAPI --> TypstEngine : Gọi trên Blocking Threadpool
-    AxumAPI ..> SharedCrate : Sử dụng chung
+    SharedCrate <.right. AxumAPI : Dùng chung
+    AxumAPI -right-> TypstEngine : Blocking Threadpool
 }
 
-package "Tầng 3: Domain AI & Spatial Computing Layer (Python Workers - linux/amd64)" #F0FDF4 {
+package "Tầng 3: Domain AI & Spatial Computing Layer (Python Workers - linux/amd64)" as L3 #F0FDF4 {
     component "<b>Module 1: Ortho Pipeline & Spatial Index (TV1)</b>\n- Nội suy vùng pin méo theo PCA khóa hướng từng hàng\n- AI 1 (Ortho-OBB) + <i>Topological Snapping</i>\n- Thư viện <b>spatial_grid_index</b> (STRtree + cKDTree + Mass-Spring)" as Mod1
-    component "<b>Module 2: Dual-Stream UAV Thermal AI (TV2)</b>\n- Giải mã <b>DJI Thermal SDK (libdirp.so)</b> đủ 4 tham số (e=0.85, d<=25m)\n- Khử méo <i>DewarpData (cv2.undistortPoints P=K)</i>\n- AI 2A (RGB Panel) + AI 2B (4 Lớp Lỗi Nhiệt IEC 62446-3)\n- <i>Bidirectional Strip Anchoring</i> (4-DoF/6-DoF + 8-DoF Hartley DLT)\n- <i>Hungarian Matching</i> Hai Ngưỡng + <i>Multi-View Deduplication</i>" as Mod2
-    Mod2 --> Mod1 : Gọi API <i>spatial_grid_index</i>\n(O(log N) & Boundary Landmarks)
+    component "<b>Module 2: Dual-Stream UAV Thermal AI (TV2)</b>\n- Giải mã <b>DJI Thermal SDK (libdirp.so)</b> đủ 4 tham số (e=0.85, d<=25m)\n- Kiểm tra <i>DewarpFlag</i> (khử méo <i>P=K</i> dự phòng nếu <i>DewarpFlag == 0</i>)\n- AI 2A (RGB Panel) + AI 2B (4 Lớp Lỗi Nhiệt IEC 62446-3)\n- <i>Strip Anchoring</i> (<i>BIDIRECTIONAL</i> / <i>UNIDIRECTIONAL_RTK_CLAMPED</i> + 8-DoF Hartley DLT)\n- <i>Hungarian Matching</i> Hai Ngưỡng + <i>Multi-View Deduplication</i>" as Mod2
+    Mod2 -left-> Mod1 : Gọi API <i>spatial_grid_index</i>\n(O(log N) & Boundary Landmarks)
 }
 
-package "Tầng 4: Infrastructure & Persistence Layer (Docker Containers)" #F8FAFC {
+package "Tầng 4: Infrastructure & Persistence Layer (Docker Containers)" as L4 #F8FAFC {
     database "<b>PostgreSQL 16 + PostGIS 3.4 (EPSG:32649)</b>\n- 7 Bảng Cốt lõi + Chỉ mục R-Tree <i>GIST (geom)</i>\n- Hàm nội tại <i>get_solar_modules_mvt (ST_AsMVT)</i>\n- Trigger <i>trg_sync_module_health_after_inspection</i>\n  (Kiểm tra <i>MAX(flight_date)</i> & bắt đủ INSERT/UPDATE/DELETE)" as PostGIS
-    queue "<b>Redis 7 Broker</b>\n- Queue: <i>queue:solargis:strip_inspection_jobs</i>\n- Pub/Sub: <i>pubsub:solargis:campaign_events</i>" as Redis
-    storage "<b>Static Tile Storage</b>\n- Gói <i>.pmtiles</i> & Cây thư mục <i>XYZ WebP</i>\n  (<i>gdal2tiles --xyz --exclude -z 15-21</i>)" as TileStore
+    queue "<b>Redis 7 Broker</b>\n- Queue AI 1: <i>queue:solargis:ortho_jobs</i>\n- Queue AI 2: <i>queue:solargis:strip_inspection_jobs</i>\n- Pub/Sub: <i>pubsub:solargis:campaign_events</i>" as Redis
+    storage "<b>Static Tile Storage</b>\n- Gói <i>.pmtiles</i> & Cây thư mục <i>XYZ WebP</i>\n  (<i>gdal2tiles ~--xyz ~--exclude -z 15-21</i>)" as TileStore
 }
+
+' Khóa bố cục phân tầng từ trên xuống dưới (Tầng 1 -> Tầng 2 -> Tầng 3 -> Tầng 4)
+L1 -[hidden]down-> L2
+L2 -[hidden]down-> L3
+L3 -[hidden]down-> L4
 
 ' Luồng kết nối giữa các tầng
-MapLibre --> AxumAPI : HTTP/2 MVT Tiles & REST JSON
-AxumAPI --> MapLibre : Server-Sent Events (SSE)
-MapLibre --> TileStore : Tải ảnh nền Ortho WebP / PMTiles
+LeptosUI .down.> SharedCrate : Dùng chung DTO/Enum (WASM)
+MapLibre <--> AxumAPI : HTTP/2 MVT Tiles, REST JSON\n& Server-Sent Events (SSE)
+MapLibre -down-> TileStore : Tải ảnh nền Ortho WebP / PMTiles
 
-AxumAPI --> PostGIS : SQLx Async Pool (ST_AsMVT & CRUD)
-AxumAPI <--> Redis : Đẩy Job & Lắng nghe Pub/Sub
+AxumAPI -down-> PostGIS : SQLx Async Pool (ST_AsMVT & CRUD)
+AxumAPI <-down-> Redis : Đẩy Job (AI 1 / AI 2) & Lắng nghe Pub/Sub
 
-Redis <--> Mod2 : Redis Consumer / Publisher
-Mod1 --> PostGIS : Nạp lưới chuẩn .gpkg & vùng pin méo
-Mod2 --> PostGIS : Ghi <i>module_inspection_logs</i>\n(Kích hoạt Trigger đồng bộ)
+Mod1 <-down-> Redis : Job Ortho (<i>ortho_jobs</i>)
+Mod2 <-down-> Redis : Job Dải bay & Pub/Sub (<i>strip_inspection_jobs</i>)
+Mod1 -down-> PostGIS : Nạp lưới chuẩn .gpkg & vùng pin méo
+Mod2 -down-> PostGIS : Ghi <i>module_inspection_logs</i>\n(Kích hoạt Trigger đồng bộ)
 
 @enduml

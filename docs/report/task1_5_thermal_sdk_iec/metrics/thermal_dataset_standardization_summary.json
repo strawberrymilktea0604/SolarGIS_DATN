@@ -1,186 +1,109 @@
 {
-  "dataset_format": "THERMAL_STRIP_ANH_KHUNG_NHAN_TAY_JSON",
-  "total_thermal_frames_matched": 2789,
-  "unmatched_frames": 0,
+  "dataset_format": "YOLO_OBB_4CLASS_THERMAL_IMAGES_LABELS",
+  "total_images": 3000,
+  "matched_raw_rjpeg": 3000,
+  "unmatched_images": 0,
   "buffer_m": 15.0,
-  "split_15m_overall": {
-    "kept_frames": 2242,
-    "dropped_in_buffer": 547,
-    "train": 1347,
-    "train_pct": 60.08,
-    "valid": 337,
-    "valid_pct": 15.03,
-    "test": 558,
-    "test_pct": 24.89
-  },
-  "split_15m_per_plant": {
-    "TN19": {
-      "train": 1099,
-      "valid": 275,
-      "test": 455,
-      "kept": 1829,
-      "buffer_dropped": 395,
-      "min_gap_train_valid_m": 15.28,
-      "min_gap_valid_test_m": 15.14
-    },
-    "TNDL": {
-      "train": 170,
-      "valid": 42,
-      "test": 71,
-      "kept": 283,
-      "buffer_dropped": 75,
-      "min_gap_train_valid_m": 15.57,
-      "min_gap_valid_test_m": 20.71
-    },
-    "TT12": {
-      "train": 78,
-      "valid": 20,
-      "test": 32,
-      "kept": 130,
-      "buffer_dropped": 77,
-      "min_gap_train_valid_m": 17.34,
-      "min_gap_valid_test_m": 17.52
+  "validation": {
+    "valid_label_files": 3000,
+    "background_normal_only_files_coa1": 156,
+    "total_obb_boxes": 12390,
+    "border_clamped_boxes": 1850,
+    "class_counts_total": {
+      "SingleHotSpot": 7031,
+      "MultiHotSpot": 2245,
+      "Bypass": 2698,
+      "ModuleOpenCircuit": 416
     }
   },
-  "annotations_4class_standardized": {
-    "total_raw_annotations": 1955,
-    "qc_status_counts": {
-      "HUMAN_CONFIRMED": 798,
-      "PENDING_QC": 463,
-      "QC_REJECTED": 694
+  "split_15m_overall": {
+    "kept_images": 2306,
+    "dropped_in_buffer": 694,
+    "train": 1388,
+    "train_pct": 60.19,
+    "valid": 442,
+    "valid_pct": 19.17,
+    "test": 476,
+    "test_pct": 20.64
+  },
+  "split_15m_per_plant": {
+    "BIM2": {
+      "train": 45,
+      "valid": 11,
+      "test": 22,
+      "kept": 78,
+      "buffer_dropped": 27,
+      "split_order": "Train | 15m | Valid | 15m | Test",
+      "min_gap_train_valid_m": 41.37,
+      "min_gap_valid_test_m": 18.22
     },
-    "raw_class_counts": {
-      "SingleHotSpot": 1269,
-      "MultiHotSpot": 217,
-      "Bypass": 467,
-      "ModuleOpenCircuit": 2
+    "TN19": {
+      "train": 1191,
+      "valid": 394,
+      "test": 393,
+      "kept": 1978,
+      "buffer_dropped": 527,
+      "split_order": "Test | 15m | Train | 15m | Valid (Option A - rare class aware)",
+      "min_gap_test_train_m": 15.23,
+      "min_gap_train_valid_m": 16.4
     },
-    "retained_non_rejected_class_counts": {
-      "SingleHotSpot": 924,
-      "MultiHotSpot": 149,
-      "Bypass": 188
+    "TNDL": {
+      "train": 11,
+      "valid": 2,
+      "test": 5,
+      "kept": 18,
+      "buffer_dropped": 32,
+      "split_order": "Train | 15m | Valid | 15m | Test",
+      "min_gap_train_valid_m": 48.87,
+      "min_gap_valid_test_m": 15.14
     },
-    "human_confirmed_class_counts": {
-      "SingleHotSpot": 670,
-      "MultiHotSpot": 93,
-      "Bypass": 35
+    "TT12": {
+      "train": 141,
+      "valid": 35,
+      "test": 56,
+      "kept": 232,
+      "buffer_dropped": 108,
+      "split_order": "Train | 15m | Valid | 15m | Test",
+      "min_gap_train_valid_m": 16.46,
+      "min_gap_valid_test_m": 18.11
+    }
+  },
+  "class_counts_by_split": {
+    "train": {
+      "images": 1388,
+      "normal_only_images": 27,
+      "total_boxes": 6404,
+      "SingleHotSpot": 4587,
+      "MultiHotSpot": 1258,
+      "Bypass": 539,
+      "ModuleOpenCircuit": 20
     },
-    "per_strip": {
-      "31M_T3": {
-        "plant_code": "TN19",
-        "total_raw_annotations": 761,
-        "qc_counts": {
-          "HUMAN_CONFIRMED": 492,
-          "PENDING_QC": 62,
-          "QC_REJECTED": 207
-        },
-        "raw_class_counts": {
-          "SingleHotSpot": 586,
-          "MultiHotSpot": 109,
-          "Bypass": 66
-        },
-        "retained_non_rejected_class_counts": {
-          "SingleHotSpot": 438,
-          "MultiHotSpot": 79,
-          "Bypass": 37
-        }
-      },
-      "35M_T3": {
-        "plant_code": "TN19",
-        "total_raw_annotations": 363,
-        "qc_counts": {
-          "PENDING_QC": 241,
-          "QC_REJECTED": 112,
-          "HUMAN_CONFIRMED": 10
-        },
-        "raw_class_counts": {
-          "MultiHotSpot": 44,
-          "SingleHotSpot": 195,
-          "Bypass": 122,
-          "ModuleOpenCircuit": 2
-        },
-        "retained_non_rejected_class_counts": {
-          "MultiHotSpot": 35,
-          "SingleHotSpot": 159,
-          "Bypass": 57
-        }
-      },
-      "35M_T4": {
-        "plant_code": "TN19",
-        "total_raw_annotations": 341,
-        "qc_counts": {
-          "HUMAN_CONFIRMED": 156,
-          "QC_REJECTED": 169,
-          "PENDING_QC": 16
-        },
-        "raw_class_counts": {
-          "Bypass": 140,
-          "SingleHotSpot": 181,
-          "MultiHotSpot": 20
-        },
-        "retained_non_rejected_class_counts": {
-          "Bypass": 27,
-          "SingleHotSpot": 138,
-          "MultiHotSpot": 7
-        }
-      },
-      "35M_T5": {
-        "plant_code": "TN19",
-        "total_raw_annotations": 239,
-        "qc_counts": {
-          "PENDING_QC": 103,
-          "QC_REJECTED": 129,
-          "HUMAN_CONFIRMED": 7
-        },
-        "raw_class_counts": {
-          "Bypass": 120,
-          "SingleHotSpot": 109,
-          "MultiHotSpot": 10
-        },
-        "retained_non_rejected_class_counts": {
-          "Bypass": 54,
-          "SingleHotSpot": 55,
-          "MultiHotSpot": 1
-        }
-      },
-      "TNDL_GSD3_T2": {
-        "plant_code": "TNDL",
-        "total_raw_annotations": 80,
-        "qc_counts": {
-          "HUMAN_CONFIRMED": 37,
-          "QC_REJECTED": 39,
-          "PENDING_QC": 4
-        },
-        "raw_class_counts": {
-          "SingleHotSpot": 62,
-          "Bypass": 4,
-          "MultiHotSpot": 14
-        },
-        "retained_non_rejected_class_counts": {
-          "SingleHotSpot": 27,
-          "MultiHotSpot": 11,
-          "Bypass": 3
-        }
-      },
-      "TT_GSD3_T1": {
-        "plant_code": "TT12",
-        "total_raw_annotations": 171,
-        "qc_counts": {
-          "PENDING_QC": 37,
-          "HUMAN_CONFIRMED": 96,
-          "QC_REJECTED": 38
-        },
-        "raw_class_counts": {
-          "MultiHotSpot": 20,
-          "SingleHotSpot": 136,
-          "Bypass": 15
-        },
-        "retained_non_rejected_class_counts": {
-          "MultiHotSpot": 16,
-          "SingleHotSpot": 107,
-          "Bypass": 10
-        }
-      }
+    "valid": {
+      "images": 442,
+      "normal_only_images": 22,
+      "total_boxes": 796,
+      "SingleHotSpot": 113,
+      "MultiHotSpot": 51,
+      "Bypass": 632,
+      "ModuleOpenCircuit": 0
+    },
+    "test": {
+      "images": 476,
+      "normal_only_images": 40,
+      "total_boxes": 1759,
+      "SingleHotSpot": 1090,
+      "MultiHotSpot": 237,
+      "Bypass": 414,
+      "ModuleOpenCircuit": 18
+    },
+    "buffer_15m_dropped": {
+      "images": 694,
+      "normal_only_images": 67,
+      "total_boxes": 3431,
+      "SingleHotSpot": 1241,
+      "MultiHotSpot": 699,
+      "Bypass": 1113,
+      "ModuleOpenCircuit": 378
     }
   }
 }

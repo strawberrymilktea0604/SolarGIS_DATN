@@ -5,7 +5,8 @@
     "iec_coa_1_2_3_rules_ok": true,
     "delta_t_norm_and_low_irradiance_ok": true,
     "thermal_gsd_5x5_threshold_ok": true,
-    "thermal_4class_obb_validator_ok": true
+    "thermal_4class_obb_validator_ok": true,
+    "yolo_obb_shear_perspective_locked_zero_ok": true
   },
   "sdk_dependencies": {
     "sdk_dir": "infra/dji_tsdk",

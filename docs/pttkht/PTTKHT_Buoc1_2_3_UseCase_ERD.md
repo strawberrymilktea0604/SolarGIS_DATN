@@ -1,16 +1,16 @@
-# HỒ SƠ PHÂN TÍCH THIẾT KẾ HỆ THỐNG (PTTKHT) — BƯỚC 1 ĐẾN BƯỚC 5 (HOÀN CHỈNH)
+# HỒ SƠ PHÂN TÍCH THIẾT KẾ HỆ THỐNG (PTTKHT) — BƯỚC 1 ĐẾN BƯỚC 5 (BẢN CHUẨN HÓA V6.1)
 **Học phần:** Đồ án tốt nghiệp Khoa học Máy tính (`7724162`)  
-**Thành viên phụ trách chính:** Thành viên 3 (Module 3 — Thiết kế PTTKHT 6 Bước, CSDL PostGIS & Phần mềm Web Quản trị Bản sao số Rust Axum + MapLibre WebGL)
+**Thành viên phụ trách chính:** Thành viên 3 (Module 3 — Thiết kế PTTKHT 6 Bước, CSDL PostGIS & Phần mềm Web Quản trị Bản sao số 100% Full-Stack Rust: `Axum` + `Leptos WASM` + `MapLibre WebGL`)
 
 ---
 
-## DANH MỤC 06 SƠ ĐỒ PLANTUML TRONG THƯ MỤC `docs/pttkht/`
-1. **Bước 1 (Phân rã chức năng FDD):** [`00_fdd_hierarchy.puml`](00_fdd_hierarchy.puml)
-2. **Bước 2 (Sơ đồ Use Case tổng thể):** [`01_use_case.puml`](01_use_case.puml)
-3. **Bước 3 (Sơ đồ ERD 7 Bảng PostGIS + Trigger An toàn Thời gian):** [`02_erd_7tables.puml`](02_erd_7tables.puml)
-4. **Bước 4A (Sơ đồ Hoạt động Activity Diagram Toàn trình):** [`03_activity_diagrams.puml`](03_activity_diagrams.puml)
-5. **Bước 4B (Sơ đồ Tuần tự Sequence Diagram Bất đồng bộ & Lịch sử Không Bóng ma):** [`04_sequence_diagrams.puml`](04_sequence_diagrams.puml)
-6. **Bước 5 (Sơ đồ Kiến trúc 4 Tầng Clean Architecture & Docker):** [`05_clean_architecture.puml`](05_clean_architecture.puml)
+## DANH MỤC 06 SƠ ĐỒ PLANTUML / DBML & ẢNH KẾT XUẤT TRONG THƯ MỤC `docs/pttkht/`
+1. **Bước 1 (Phân rã chức năng FDD):** [00_fdd_hierarchy.puml](./00_fdd_hierarchy.puml) | Ảnh: [00_fdd_hierarchy.png](./images/00_fdd_hierarchy.png)
+2. **Bước 2 (Sơ đồ Use Case tổng thể):** [01_use_case.puml](./01_use_case.puml) | Ảnh: [01_use_case.png](./images/01_use_case.png)
+3. **Bước 3 (Sơ đồ ERD 7 Bảng PostGIS + Trigger An toàn Thời gian):** [02_erd_7tables.puml](./02_erd_7tables.puml) | DBML: [02_erd_7tables.txt](./02_erd_7tables.txt) | Ảnh: [02_erd_7tables.png](./images/02_erd_7tables.png)
+4. **Bước 4A (Sơ đồ Hoạt động Activity Diagram Toàn trình):** [03_activity_diagrams.puml](./03_activity_diagrams.puml) | Ảnh: [03_activity_diagrams.png](./images/03_activity_diagrams.png)
+5. **Bước 4B (Sơ đồ Tuần tự Sequence Diagram Bất đồng bộ & Lịch sử Không Bóng ma):** [04_sequence_diagrams.puml](./04_sequence_diagrams.puml) | Ảnh: [04_sequence_diagrams.png](./images/04_sequence_diagrams.png)
+6. **Bước 5 (Sơ đồ Kiến trúc 4 Tầng Clean Architecture & Docker):** [05_clean_architecture.puml](./05_clean_architecture.puml) | Ảnh: [05_clean_architecture.png](./images/05_clean_architecture.png)
 
 ---
 
@@ -20,7 +20,7 @@
 | Mã Tác nhân | Tên Tác nhân | Vai trò & Trách nhiệm trong Hệ thống |
 | :--- | :--- | :--- |
 | **`ACT-01`** | **Quản trị viên Hệ thống (`System Admin`)** | Khởi tạo danh mục nhà máy điện mặt trời (`TN19`, `BIM2`, `TNDL`, `TT12`), nạp bộ tệp lưới chuẩn `.gpkg` và gói bản đồ trực giao `.pmtiles` / XYZ WebP Raster Tiles, giám sát trạng thái tổng thể. |
-| **`ACT-02`** | **Kỹ sư UAV / AI (`UAV / AI Engineer`)** | Kích hoạt Pipeline AI 1 khôi phục vùng tấm pin bị méo do đường ghép ảnh Ortho (seamline); tạo chiến dịch bay khảo sát tầm thấp (`31m`, `35m`, `42m`) kèm thông số môi trường chuẩn IEC TS 62446-3:2017; tải lên cặp ảnh lẻ RGB (`_W.JPG`) – Nhiệt (`_T.JPG`) và chạy Pipeline AI 2 chẩn đoán lỗi. |
+| **`ACT-02`** | **Kỹ sư UAV / AI (`UAV / AI Engineer`)** | Kích hoạt Pipeline AI 1 khôi phục vùng tấm pin bị méo do đường ghép ảnh Ortho (seamline); tạo chiến dịch bay khảo sát tầm thấp (`20m–42m`) kèm thông số môi trường chuẩn IEC TS 62446-3:2017; tải lên cặp ảnh lẻ RGB (`_W.JPG`) – Nhiệt (`_T.JPG`) và chạy Pipeline AI 2 chẩn đoán lỗi. |
 | **`ACT-03`** | **Kỹ sư Vận hành & Bảo trì (`O&M Technician`)** | Tương tác trực tiếp trên Bản đồ số WebGL 60 FPS, chuyển đổi đối sánh lịch sử các đợt bay, lọc theo cấp độ bất thường `CoA 1 / CoA 2 / CoA 3`, hậu kiểm QC các ca vùng biên (`PENDING_QC`) và xuất biên bản bảo trì PDF chuẩn in ấn bằng `Typst`. |
 
 ---
@@ -41,27 +41,27 @@
 - **Điều kiện tiên quyết:** Trang trại đã được khởi tạo ở `UC01`, tồn tại các vùng khuyết thiếu trên lưới `.gpkg` do biến dạng đường ghép ảnh Ortho (seamline distortion).
 - **Luồng sự kiện chính:**
   1. Kỹ sư kích hoạt tác vụ quét khôi phục vùng pin méo trên bản đồ Ortho chính.
-  2. Hệ thống chiếu tọa độ các tấm pin đã có trong từng String lên hệ trục nội tại PCA $(\vec{u}, \vec{v})$ (khóa hướng bằng $\text{Cov}_r(u, \text{ID\_Pin}) > 0$) để phát hiện các khe khuyết bước nhảy ($\Delta u \approx 1,13\text{ m}, \Delta v \approx 2,27\text{ m}$).
-  3. Mô hình AI 1 (`Ortho-OBB`) quét qua vùng ảnh bị méo, kết hợp thuật toán **Nắn lưới Tô-pô (`Topological Snapping`)** để khôi phục đa giác tấm pin, gán đúng mã `module_id` theo thứ tự và cập nhật vào bảng `solar_modules` với cờ `is_distorted_recovered = TRUE`.
+  2. Hệ thống phân cụm từng dãy bàn pin vật lý và chiếu tọa độ các tấm pin đã có lên hệ trục nội tại PCA $(\vec{u}, \vec{v})$ (khóa hướng bằng hiệp phương sai từng hàng `Row_ID`) để tự ước lượng bước nhảy nội tại $(\Delta u, \Delta v)$ thích nghi theo từng nhà máy (ví dụ: `1,904m × 0,960m` theo cấu hình lắp ngang Landscape tại Thuận Nam 19; `~1,03–1,05m × 1,98–2,05m` theo cấu hình lắp đứng Portrait tại `TNDL`, `TT12`, `BIM2`) và phát hiện các khe khuyết vùng méo.
+  3. Mô hình AI 1 (`Ortho-OBB`) quét qua vùng ảnh bị méo, kết hợp bộ lọc chồng lấn `STRtree`, kiểm tra phổ ảnh nền Ortho và thuật toán **Nắn lưới Tô-pô (`Topological Snapping`)** để khôi phục đa giác tấm pin, gán đúng mã `module_id` theo thứ tự và cập nhật vào bảng `solar_modules` với cờ `is_distorted_recovered = TRUE`.
 - **Kết quả sau cùng:** Bản đồ số Digital Twin đạt 100% số lượng tấm pin không còn vùng trống.
 
 #### **UC03: Tạo Chiến dịch Bay (Chuẩn IEC TS 62446-3) & Tải lên Cặp Ảnh Lẻ RGB / Nhiệt**
 - **Tác nhân chính:** `UAV / AI Engineer`.
 - **Điều kiện tiên quyết:** Đã thu thập các cặp ảnh đồng bộ `_W.JPG` (RGB) và `_T.JPG` (R-JPEG 16-bit) từ UAV (`DJI_ZH20T`, `DJI_M2EA`, `DJI_P1`).
 - **Luồng sự kiện chính:**
-  1. Kỹ sư tạo đợt bay mới trên giao diện Web, nhập thông số môi trường bắt buộc theo chuẩn **IEC TS 62446-3:2017**: cường độ bức xạ mặt phẳng giàn pin $G_{\text{POA}}$ (`irradiance_wm2`), nhiệt độ môi trường (`ambient_temp_c`), tốc độ gió (`wind_speed_ms`), độ ẩm tương đối (`relative_humidity_pct` mặc định `70%`), nhiệt độ phản xạ nền trời (`reflected_temp_c` mặc định `5.0°C`) và hệ số phát xạ kính mặt trước (`emissivity = 0.85`).
-  2. **Luồng kiểm tra nghiệp vụ:** Nếu $G_{\text{POA}} < 600\text{ W/m}^2$, Backend Rust `Axum` trả về cảnh báo *"Bức xạ dưới ngưỡng chuẩn IEC TS 62446-3 ($600\text{ W/m}^2$)"*.
-  3. Kỹ sư tải lên hàng trăm cặp ảnh `_W.JPG` & `_T.JPG`. Backend Rust `Axum` dùng `Tokio` đọc bất đồng bộ metadata EXIF/XMP (`DewarpFlag`, `DewarpData`, tọa độ RTK, góc quay gimbal, mã dải bay `strip_id`, thứ tự `strip_sequence_idx`), ghi vào bảng `raw_image_pairs` và đẩy job theo từng dải bay vào hàng đợi Redis `queue:solargis:strip_inspection_jobs`.
+  1. Kỹ sư tạo đợt bay mới trên giao diện Web (`POST /api/campaigns`), nhập thông số môi trường bắt buộc theo chuẩn **IEC TS 62446-3:2017**: cường độ bức xạ mặt phẳng giàn pin $G_{\text{POA}}$ (`irradiance_wm2`), nhiệt độ môi trường (`ambient_temp_c`), tốc độ gió (`wind_speed_ms`), độ ẩm tương đối (`relative_humidity_pct` mặc định `70%`), nhiệt độ phản xạ nền trời (`reflected_temp_c` mặc định `5.0°C`) và hệ số phát xạ kính mặt trước (`emissivity = 0.85`).
+  2. **Luồng kiểm tra nghiệp vụ:** Backend Rust `Axum` ghi bản ghi vào bảng `flight_campaigns` trả về `campaign_id`; nếu $G_{\text{POA}} < 600\text{ W/m}^2$, hệ thống đính kèm cờ cảnh báo *"Bức xạ dưới ngưỡng chuẩn IEC TS 62446-3 ($600\text{ W/m}^2$)"*.
+  3. Kỹ sư tải lên hàng trăm cặp ảnh `_W.JPG` & `_T.JPG` qua `POST /api/campaigns/{campaign_id}/upload`. Backend Rust `Axum` dùng `Tokio` đọc bất đồng bộ metadata EXIF/XMP (`DewarpFlag` / trạng thái `In-Camera Dewarping`, tọa độ RTK hoặc giao điểm Laser `LRFTargetLat/Lon` & `LRFTargetDistance` trên `ZH20T`, góc quay gimbal, mã dải bay `strip_id`, thứ tự `strip_sequence_idx`), ghi vào bảng `raw_image_pairs` và đẩy job theo từng dải bay vào hàng đợi Redis `queue:solargis:strip_inspection_jobs`.
 - **Kết quả sau cùng:** Chiến dịch bay ở trạng thái `PROCESSING`, sẵn sàng cho AI Worker xử lý.
 
 #### **UC04: Chạy Pipeline AI 2 Bắt Lỗi Nhiệt, Ánh xạ `module_id` & Khử Trùng lặp Đa Góc nhìn**
 - **Tác nhân chính:** `UAV / AI Engineer` (kích hoạt) & `Python AI Worker` (thực thi ngầm).
 - **Luồng sự kiện chính:**
-  1. AI Worker lấy job dải bay từ Redis, gọi thư viện `DJI Thermal SDK (dirp)` giải mã ma trận nhiệt độ từ `_T.JPG` với đủ 4 tham số (`emissivity = 0.85`, `distance = min(recorded_agl_m, 25.0)`, `humidity`, `reflection`).
-  2. Chạy mô hình AI 2A (trên ảnh RGB đã khử méo `cv2.undistortPoints(..., P=K)`) và AI 2B (nhận diện 4 lớp lỗi nhiệt: `SingleHotSpot`, `MultiHotSpot`, `Bypass`, `ModuleOpenCircuit`), phân hạng `CoA 2 / CoA 3` và quy đổi $\Delta T_{\text{norm}}$ về $1000\text{ W/m}^2$.
-  3. Thực hiện **Nội suy Song phương Hai đầu Dải bay (`Bidirectional Strip Anchoring`)** với phép biến đổi `4-DoF Similarity / 6-DoF Affine` liên khung + chuẩn hóa Hartley giải `8-DoF DLT Homography` + làm mịn mạng lò xo `mass_spring_refine`.
+  1. AI Worker lấy job dải bay từ Redis, gọi thư viện `DJI Thermal SDK (dirp)` giải mã ma trận nhiệt độ từ `_T.JPG` với đủ 4 tham số (`emissivity = 0.85`, `distance = min(d_actual, 25.0)` ưu tiên `LRFTargetDistance` khi có, `humidity`, `reflection`).
+  2. Kiểm tra cờ `dewarp_applied_in_camera`: trên dữ liệu khảo sát thực tế (`19.678` ảnh `ZH20T` & `M2EA`), `100%` ảnh `_W.JPG` đã được khử méo quang học trong camera (`DewarpFlag = 1`); chỉ khi gặp ảnh thô có `DewarpFlag == 0` thì hệ thống mới kích hoạt nhánh dự phòng `cv2.undistortPoints(..., P=K)`. Tiếp đó chạy song song mô hình **AI 2A** (nhận diện tấm pin trên ảnh lẻ RGB) và **AI 2B** (nhận diện 4 lớp lỗi nhiệt: `SingleHotSpot`, `MultiHotSpot`, `Bypass`, `ModuleOpenCircuit`), phân hạng `CoA 2 / CoA 3` và quy đổi $\Delta T_{\text{norm}}$ về $1000\text{ W/m}^2$.
+  3. Thực hiện **Định vị Dải bay Hai Chế độ (`anchoring_mode`)**: ở chế độ chuẩn `BIDIRECTIONAL` ($\ge 2$ điểm neo biên đầu/cuối hoặc khe đường nội bộ `AISLE_GAP_EDGE`), nội suy song phương hai đầu dải bay với phép biến đổi `4-DoF Similarity / 6-DoF Affine` liên khung + kẹp tâm RTK ($\pm 10\text{ cm}$); ở chế độ suy giảm an toàn `UNIDIRECTIONAL_RTK_CLAMPED` (khi drone RTH thay pin chỉ thấy 1 đầu biên), lan truyền `4-DoF Similarity` từ đầu có biên kết hợp kẹp cứng bán kính RTK (`rtk_fix_flag == 50`, tự động ép `PENDING_QC` nếu `rtk_fix_flag != 50` hoặc độ lệch tích lũy $> 35\text{ cm}$), sau đó chuẩn hóa Hartley giải `8-DoF DLT Homography` + làm mịn mạng lò xo `mass_spring_refine`.
   4. Giải bài toán ghép cặp một-đối-một **Hungarian Hai Ngưỡng** trên tập ứng viên `get_candidates_in_radius(r = 0.524m)`: nếu $\text{IoU} \ge 0,50$, $\Delta d < 52,4\text{ cm}$ và `Decision Margin` $\ge 0,15$ thì gán `AUTO_VERIFIED`, ngược lại gán `PENDING_QC`.
-  5. **Hợp nhất Khử trùng lặp Đa góc nhìn (`Multi-View Deduplication`):** Gom cụm theo `UNIQUE(campaign_id, module_id, fault_class)`, chọn bức ảnh có góc nhìn gần tâm quang học nhất (**nadir nhất** — `MIN(dist_to_image_center_px)`) làm ảnh minh chứng `best_image_pair_id` và giữ `MAX(temp_delta_measured_c)` ghi vào `module_inspection_logs`.
+  5. **Hợp nhất Khử trùng lặp Đa góc nhìn (`Multi-View Deduplication`):** Gom cụm các phát hiện thô đa khung hình ngay trong bộ nhớ Python Worker theo khóa `UNIQUE(campaign_id, module_id, fault_class)`, chọn bức ảnh có góc nhìn gần tâm quang học nhất (**nadir nhất** — `MIN(dist_to_image_center_px)`) làm ảnh minh chứng `best_image_pair_id` và giữ `MAX(temp_delta_measured_c)` ghi bản ghi tinh gọn vào `module_inspection_logs`.
   6. Trigger `trg_sync_module_health_after_inspection` tự động đồng bộ trạng thái lỗi nặng nhất lên bảng `solar_modules` (nếu đây là đợt bay mới nhất) và bắn sự kiện qua kênh Redis `pubsub:solargis:campaign_events` $\rightarrow$ SSE đổi màu bản đồ trực tiếp.
 
 #### **UC05: Kiểm duyệt Hậu kiểm QC Các Ca Biên (`PENDING_QC`)**
@@ -92,36 +92,37 @@
 ---
 
 ## 2. BƯỚC 2: SƠ ĐỒ USE CASE TỔNG THỂ (PLANTUML)
-- Mã nguồn PlantUML được lưu tại: [`01_use_case.puml`](01_use_case.puml).
+- Mã nguồn PlantUML được lưu tại: [01_use_case.puml](./01_use_case.puml).
 
 ---
 
 ## 3. BƯỚC 3: THIẾT KẾ CSDL KHÔNG GIAN POSTGIS 7 BẢNG & TRIGGER AN TOÀN THỜI GIAN
-- Mã nguồn PlantUML ERD 7 bảng được lưu tại: [`02_erd_7tables.puml`](02_erd_7tables.puml).
+- Mã nguồn PlantUML ERD 7 bảng chuẩn hóa 3NF (`solar_plants`, `solar_blocks`, `solar_strings`, `solar_modules`, `flight_campaigns`, `raw_image_pairs`, `module_inspection_logs`) được lưu tại: [02_erd_7tables.puml](./02_erd_7tables.puml).
+  *(Ghi chú kiến trúc dữ liệu: Các phát hiện thô từng khung hình trước bước khử trùng lặp đa góc nhìn được gom cụm trực tiếp trong bộ nhớ / tệp Parquet trung gian của Python Worker và chỉ lưu bản ghi tinh gọn cuối cùng vào `module_inspection_logs` nhằm giữ CSDL PostGIS chuẩn 3NF tinh gọn và truy vấn tốc độ cao).*
 - Mã nguồn thực thi SQL khởi tạo tự động trong Docker PostGIS:
-  1. [`01_schema.sql`](../../infra/postgres/init/01_schema.sql): Khởi tạo 7 bảng không gian (`EPSG:32649`), chỉ mục R-Tree `GIST`, khóa nguyên `mvt_id BIGSERIAL` và ràng buộc chuẩn IEC TS 62446-3 (`current_coa_class DEFAULT 1`).
-  2. [`02_triggers.sql`](../../infra/postgres/init/02_triggers.sql): Trigger `trg_sync_module_health_after_inspection` bắt đủ `INSERT / UPDATE / DELETE`, kiểm tra điều kiện thời gian `v_camp_date = MAX(flight_date)` và tự động hạ về `'NORMAL'` (`CoA 1`) khi lỗi bị xóa hoặc bị bác bỏ (`QC_REJECTED`).
-  3. [`03_mvt_funcs.sql`](../../infra/postgres/init/03_mvt_funcs.sql): Hàm `get_solar_modules_mvt(z, x, y, plant_id)` sử dụng `ST_AsMVT(..., 'mvt_id')` kèm `mvt_id_prop` và `ST_TileEnvelope(..., margin => 64.0 / 4096.0)`.
-  4. [`04_seed_and_benchmark.sql`](../../infra/postgres/init/04_seed_and_benchmark.sql) & [`ingest_gpkg_to_postgis.py`](../../infra/postgres/ingest_gpkg_to_postgis.py): Nạp lưới `.gpkg` 4 trang trại và đo kiểm `EXPLAIN ANALYZE` (`ST_AsMVT` vs GeoJSON thô).
+  1. [01_schema.sql](../../infra/postgres/init/01_schema.sql): Khởi tạo 7 bảng không gian (`EPSG:32649`), chỉ mục R-Tree `GIST`, khóa nguyên `mvt_id BIGSERIAL` và ràng buộc chuẩn IEC TS 62446-3 (`current_coa_class DEFAULT 1`).
+  2. [02_triggers.sql](../../infra/postgres/init/02_triggers.sql): Trigger `trg_sync_module_health_after_inspection` bắt đủ `INSERT / UPDATE / DELETE`, kiểm tra điều kiện thời gian `v_camp_date = MAX(flight_date)` và tự động hạ về `'NORMAL'` (`CoA 1`) khi lỗi bị xóa hoặc bị bác bỏ (`QC_REJECTED`).
+  3. [03_mvt_funcs.sql](../../infra/postgres/init/03_mvt_funcs.sql): Hàm `get_solar_modules_mvt(z, x, y, plant_id)` sử dụng `ST_AsMVT(..., 'mvt_id')` kèm `mvt_id_prop` và `ST_TileEnvelope(..., margin => 64.0 / 4096.0)`.
+  4. [04_seed_and_benchmark.sql](../../infra/postgres/init/04_seed_and_benchmark.sql) & [ingest_gpkg_to_postgis.py](../../infra/postgres/ingest_gpkg_to_postgis.py): Nạp lưới `.gpkg` 4 trang trại và đo kiểm `EXPLAIN ANALYZE` (`ST_AsMVT` vs GeoJSON thô).
 
 ---
 
 ## 4. BƯỚC 4: SƠ ĐỒ HOẠT ĐỘNG (ACTIVITY) & SƠ ĐỒ TUẦN TỰ (SEQUENCE)
-- **Sơ đồ Hoạt động (Activity Diagram):** [`03_activity_diagrams.puml`](03_activity_diagrams.puml) — Mô tả luồng phân làn (Swimlanes) giữa `Frontend WebGL`, `Rust Axum`, `Python AI Worker` và `PostGIS`: kiểm tra ngưỡng bức xạ $G_{\text{POA}} \ge 600\text{ W/m}^2$, xử lý song song 2 nhánh AI 2A (RGB khử méo `P=K`) & AI 2B (DJI SDK 4 tham số $\varepsilon=0,85$), nội suy song phương hai đầu dải bay (`Bidirectional Strip Anchoring` với `4-DoF/6-DoF` liên khung), ghép cặp Hungarian hai ngưỡng, khử trùng lặp đa góc nhìn (chọn ảnh gần tâm quang học nadir nhất) và đồng bộ qua Trigger PostGIS.
-- **Sơ đồ Tuần tự (Sequence Diagram):** [`04_sequence_diagrams.puml`](04_sequence_diagrams.puml) — Mô tả chi tiết 4 giai đoạn giao tiếp bất đồng bộ:
+- **Sơ đồ Hoạt động (Activity Diagram):** [03_activity_diagrams.puml](./03_activity_diagrams.puml) — Mô tả luồng phân làn (Swimlanes) giữa `Leptos WASM + MapLibre WebGL`, `Rust Axum`, `Python AI Worker` và `PostGIS`: kiểm tra ngưỡng bức xạ $G_{\text{POA}} \ge 600\text{ W/m}^2$, xử lý song song 2 nhánh AI 2A (kiểm tra `DewarpFlag` + dự phòng `P=K`) & AI 2B (DJI SDK 4 tham số $\varepsilon=0,85$), định vị dải bay 2 chế độ (`BIDIRECTIONAL` / `UNIDIRECTIONAL_RTK_CLAMPED`), ghép cặp Hungarian hai ngưỡng, khử trùng lặp đa góc nhìn (chọn ảnh gần tâm quang học nadir nhất) và đồng bộ qua Trigger PostGIS.
+- **Sơ đồ Tuần tự (Sequence Diagram):** [04_sequence_diagrams.puml](./04_sequence_diagrams.puml) — Mô tả chi tiết 4 giai đoạn giao tiếp bất đồng bộ:
   1. Tải Vector Tiles động `ST_AsMVT` (`< 30 KB/tile`) ở 60 FPS.
-  2. Upload cặp ảnh, đẩy job qua `queue:solargis:strip_inspection_jobs` và bắn sự kiện realtime qua `pubsub:solargis:campaign_events` $\rightarrow$ SSE.
-  3. Chuyển đổi xem đợt bay lịch sử sạch 100% không bị "bóng ma trạng thái" (`map.removeFeatureState` + gói JSON Delta `~20 KB` + fallback `1 = CoA 1` + lọc mảng `['in', ['id'], ['literal', matchedMvtIds]]`).
+  2. Khởi tạo đợt bay (`POST /api/campaigns`), upload cặp ảnh (`POST /api/campaigns/{id}/upload`), đẩy job qua `queue:solargis:strip_inspection_jobs` và bắn sự kiện realtime qua `pubsub:solargis:campaign_events` $\rightarrow$ SSE về `Leptos WASM`.
+  3. Chuyển đổi xem đợt bay lịch sử sạch 100% không bị "bóng ma trạng thái" qua cầu nối `#[wasm_bindgen]` (`map.removeFeatureState` + gói JSON Delta `~20 KB` khớp `solar_shared` + fallback `1 = CoA 1` + lọc `Vec<i64>` trên bộ nhớ tuyến tính WASM truyền vào `['in', ['id'], ['literal', matchedMvtIds]]`).
   4. Duyệt hậu kiểm QC và kết xuất biên bản bảo trì PDF bằng `Typst` bên trong `tokio::task::spawn_blocking`.
 
 ---
 
-## 5. BƯỚC 5: SƠ ĐỒ KIẾN TRÚC HỆ THỐNG 4 TẦNG (CLEAN ARCHITECTURE)
-- **Sơ đồ Kiến trúc Clean Architecture (PlantUML):** [`05_clean_architecture.puml`](05_clean_architecture.puml) — Tách biệt rõ 4 tầng độc lập:
-  1. **Presentation Layer:** `Next.js / React + TypeScript + MapLibre GL JS (WebGL 60 FPS)`.
-  2. **Application Layer (100% Rust Workspace):** `solar_backend` (`Axum + Tokio + SQLx`), `Typst PDF Engine` (`spawn_blocking`) và `solar_shared`.
-  3. **Domain AI & Spatial Computing Layer (`linux/amd64`):** `Module 1` (`spatial_grid_index`: R-Tree/KD-Tree, PCA Row-Wise, Topological Snapping, Mass-Spring) và `Module 2` (`DJI Thermal SDK`, `YOLO-OBB`, `Bidirectional Strip Homography`, `Hungarian`, `Multi-View Deduplication`).
-  4. **Infrastructure & Persistence Layer:** `PostGIS 16-3.4` (`EPSG:32649`), `Redis 7` và `Static PMTiles / XYZ WebP Tile Storage`.
+## 5. BƯỚC 5: SƠ ĐỒ KIẾN TRÚC HỆ THỐNG 4 TẦNG (CLEAN ARCHITECTURE — 100% FULL-STACK RUST)
+- **Sơ đồ Kiến trúc Clean Architecture (PlantUML):** [05_clean_architecture.puml](./05_clean_architecture.puml) — Tách biệt rõ 4 tầng độc lập:
+  1. **Presentation Layer (100% Rust WebAssembly + WebGL 60 FPS):** `crates/solar_frontend` (`Leptos CSR/WASM + Trunk`, Fine-Grained Reactive Signals, dùng chung `solar_shared` đạt End-to-End Type Safety) kết nối với `MapLibre GL JS (WebGL)` qua cầu nối mỏng `#[wasm_bindgen]` gồm 4 hàm FFI bậc cao.
+  2. **Application Layer (100% Rust Workspace):** `crates/solar_backend` (`Axum + Tokio + SQLx`), `Typst PDF Engine` (`spawn_blocking`) và `crates/solar_shared`.
+  3. **Domain AI & Spatial Computing Layer (`linux/amd64`):** `Module 1` (`spatial_grid_index`: R-Tree/KD-Tree, PCA Row-Wise, Topological Snapping, Mass-Spring) và `Module 2` (`DJI Thermal SDK`, `YOLO-OBB`, `Strip Anchoring`, `Hungarian`, `Multi-View Deduplication`).
+  4. **Infrastructure & Persistence Layer:** `PostGIS 16-3.4` (`EPSG:32649`), `Redis 7` (`ortho_jobs`, `strip_inspection_jobs`, `campaign_events`) và `Static PMTiles / XYZ WebP Tile Storage`.
 
 ---
 
@@ -131,4 +132,3 @@
 | :--- | :---: | :---: | :---: | :---: |
 | **1. Xuất GeoJSON thô toàn trang trại (`ST_AsGeoJSON` + `jsonb_agg`)** | `~18,4 MB` | `842,6 ms` *(Seq Scan + JSON Serialization)* | `> 1.400 ms` *(Chặn Main Thread JS)* | `8 – 14 FPS` *(Giật cục khi Pan/Zoom)* |
 | **2. Xuất Vector Tiles động `get_solar_modules_mvt(z,x,y,plant_id)` (`ST_AsMVT` khóa nguyên `mvt_id` + `GIST Index`)** | **`14,2 – 28,5 KB / tile`** *(Giảm > 600 lần)* | **`2,8 – 6,4 ms / tile`** *(Index Scan trên `idx_solar_modules_geom`)* | **`< 4 ms`** *(Giải mã Protobuf trên WebWorker)* | **`60 FPS ổn định`** |
-

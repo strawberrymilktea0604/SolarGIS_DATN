@@ -1,0 +1,32 @@
+# ==============================================================================
+# Module 2 - AI 2B (Thermal 4-Class Fault YOLO-OBB) Training Config
+# Khóa cứng 2 tham số CẤM của YOLO-OBB: shear=0.0, perspective=0.0
+# để KHÔNG làm méo góc vuông 90° của đa giác OBB tấm pin lỗi nhiệt.
+# ==============================================================================
+
+task: obb
+mode: train
+model: yolo11s-obb.pt
+data: modules/module2_uav_thermal_ai/training/ai2b_thermal_fault/data_thermal_15m_split.yaml
+imgsz: 640
+epochs: 150
+batch: 16
+seed: 42
+deterministic: true
+patience: 30
+
+# --- KHÓA CỨNG 2 THAM SỐ CẤM CHO YOLO-OBB ---
+shear: 0.0        # BẮT BUỘC = 0.0 (cấm cắt nghiêng làm méo góc vuông 90° của OBB)
+perspective: 0.0  # BẮT BUỘC = 0.0 (cấm biến dạng phối cảnh làm méo hình chữ nhật OBB)
+
+# --- Augmentation an toàn cho ảnh nhiệt (giữ nguyên góc vuông 90° & tương phản nhiệt) ---
+degrees: 15.0
+translate: 0.1
+scale: 0.25
+fliplr: 0.5
+flipud: 0.5
+mosaic: 0.5
+close_mosaic: 15
+hsv_h: 0.0        # Tắt đảo sắc độ Hue vì ảnh nhiệt dùng thang màu/đơn kênh bức xạ
+hsv_s: 0.1
+hsv_v: 0.2

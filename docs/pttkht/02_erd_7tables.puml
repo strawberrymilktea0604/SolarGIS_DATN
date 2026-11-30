@@ -102,10 +102,12 @@ entity "6. raw_image_pairs\n(Cặp Ảnh Lẻ RGB _W.JPG & Nhiệt _T.JPG theo D
     * rgb_path : TEXT
       thermal_path : TEXT
     * recorded_agl_m : DOUBLE PRECISION
+      lrf_target_distance_m : DOUBLE PRECISION
     * gimbal_yaw : DOUBLE PRECISION
     * gimbal_pitch : DOUBLE PRECISION
     * rtk_fix_flag : SMALLINT = 50
-    * <b>dewarp_applied_in_camera</b> : BOOLEAN = FALSE
+    * <b>dewarp_applied_in_camera</b> : BOOLEAN = TRUE
+      <i>(100% ảnh ZH20T & M2EA khảo sát đã khử méo sẵn trong camera)</i>
       dewarp_params : JSONB
     * camera_center_geom : GEOMETRY(Point, 32649) <<GIST>>
 }

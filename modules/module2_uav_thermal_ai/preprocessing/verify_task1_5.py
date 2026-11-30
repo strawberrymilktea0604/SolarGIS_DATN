@@ -89,15 +89,30 @@ def run_unit_tests() -> dict:
         tf2.write(bad_txt)
         p2 = tf2.name
     try:
-        lines1, cnt1, err1 = validate_single_thermal_obb_file(p1)
+        lines1, cnt1, err1, _ = validate_single_thermal_obb_file(p1)
         assert len(err1) == 0 and len(lines1) == 2 and cnt1["SingleHotSpot"] == 1 and cnt1["Bypass"] == 1
-        _, _, err2 = validate_single_thermal_obb_file(p2)
+        _, _, err2, _ = validate_single_thermal_obb_file(p2)
         assert len(err2) == 1
     finally:
         os.remove(p1)
         os.remove(p2)
 
-    print("  [PASS] Toàn bộ 4 nhóm Unit Tests Đầu việc 1.5 đều đạt 100%!")
+    print("[TEST 5] Kiểm thử khóa cứng shear=0.0 và perspective=0.0 trong cấu hình train YOLO-OBB...")
+    import re as _re
+    repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
+    for rel_cfg in [
+        os.path.join("modules", "module2_uav_thermal_ai", "training", "ai2a_rgb_panel", "train_ai2a_obb.yaml"),
+        os.path.join("modules", "module2_uav_thermal_ai", "training", "ai2b_thermal_fault", "train_ai2b_obb.yaml"),
+    ]:
+        cfg_p = os.path.join(repo_root, rel_cfg)
+        with open(cfg_p, encoding="utf-8") as fh:
+            txt = fh.read()
+        m_sh = _re.search(r"^\s*shear:\s*([0-9.\-]+)", txt, _re.M)
+        m_pe = _re.search(r"^\s*perspective:\s*([0-9.\-]+)", txt, _re.M)
+        assert m_sh and float(m_sh.group(1)) == 0.0, f"shear != 0.0 trong {rel_cfg}"
+        assert m_pe and float(m_pe.group(1)) == 0.0, f"perspective != 0.0 trong {rel_cfg}"
+
+    print("  [PASS] Toàn bộ 5 nhóm Unit Tests Đầu việc 1.5 đều đạt 100%!")
     return {
         "dirp_struct_abi_ok": True,
         "distance_clamp_25m_ok": True,
@@ -105,6 +120,7 @@ def run_unit_tests() -> dict:
         "delta_t_norm_and_low_irradiance_ok": True,
         "thermal_gsd_5x5_threshold_ok": True,
         "thermal_4class_obb_validator_ok": True,
+        "yolo_obb_shear_perspective_locked_zero_ok": True,
     }
 
 
