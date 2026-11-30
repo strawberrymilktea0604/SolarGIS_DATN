@@ -1,0 +1,73 @@
+{
+  "unit_tests": {
+    "dji_zh20t_roundtrip_rmse_with_pk_px": 0.0,
+    "dji_zh20t_error_without_pk_px": 797.92,
+    "dewarp_flag_1_bypass_ok": true,
+    "origin_shift_w2_h2_ok": true,
+    "sonarpanel_xml_fallback_ok": true
+  },
+  "visual_demo": {
+    "visual_demo_k1_minus_018_rmse_px": 0.003366,
+    "num_obb_boxes": 184
+  },
+  "split_15m_summary": {
+    "buffer_m": 15.0,
+    "total_images": 1572,
+    "kept_images": 966,
+    "dropped_in_buffer": 606,
+    "dropped_pct": 38.55,
+    "train": 577,
+    "valid": 145,
+    "test": 244,
+    "train_pct": 59.73,
+    "valid_pct": 15.01,
+    "test_pct": 25.26,
+    "plants": {
+      "BIM2": {
+        "b1_buffer_utm": [
+          268044.19,
+          268059.19
+        ],
+        "b2_buffer_utm": [
+          268114.16,
+          268129.16
+        ],
+        "train": 178,
+        "valid": 47,
+        "test": 77,
+        "kept": 302,
+        "buffer_dropped": 189
+      },
+      "TN19": {
+        "b1_buffer_utm": [
+          265557.94,
+          265572.94
+        ],
+        "b2_buffer_utm": [
+          265619.48,
+          265634.48
+        ],
+        "train": 117,
+        "valid": 26,
+        "test": 47,
+        "kept": 190,
+        "buffer_dropped": 186
+      },
+      "TNDL": {
+        "b1_buffer_utm": [
+          265965.59,
+          265980.59
+        ],
+        "b2_buffer_utm": [
+          266046.87,
+          266061.87
+        ],
+        "train": 282,
+        "valid": 72,
+        "test": 120,
+        "kept": 474,
+        "buffer_dropped": 231
+      }
+    }
+  }
+}

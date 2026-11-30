@@ -1,0 +1,488 @@
+{
+  "active_split_mode": "footprint",
+  "active_buffer_m": 15.0,
+  "footprint_strict": {
+    "5m": {
+      "buffer_m": 5.0,
+      "total_images": 1572,
+      "kept_images": 1081,
+      "dropped_in_buffer": 491,
+      "dropped_pct": 31.23,
+      "train": 645,
+      "valid": 163,
+      "test": 273,
+      "train_pct": 59.67,
+      "valid_pct": 15.08,
+      "test_pct": 25.25,
+      "plants": {
+        "BIM2": {
+          "b1_buffer_utm": [
+            268055.43,
+            268060.43
+          ],
+          "b2_buffer_utm": [
+            268118.66,
+            268123.66
+          ],
+          "train": 201,
+          "valid": 51,
+          "test": 86,
+          "kept": 338,
+          "buffer_dropped": 153
+        },
+        "TN19": {
+          "b1_buffer_utm": [
+            265570.89,
+            265575.89
+          ],
+          "b2_buffer_utm": [
+            265625.39,
+            265630.39
+          ],
+          "train": 135,
+          "valid": 34,
+          "test": 56,
+          "kept": 225,
+          "buffer_dropped": 151
+        },
+        "TNDL": {
+          "b1_buffer_utm": [
+            265976.29,
+            265981.29
+          ],
+          "b2_buffer_utm": [
+            266050.93,
+            266055.93
+          ],
+          "train": 309,
+          "valid": 78,
+          "test": 131,
+          "kept": 518,
+          "buffer_dropped": 187
+        }
+      }
+    },
+    "10m": {
+      "buffer_m": 10.0,
+      "total_images": 1572,
+      "kept_images": 1014,
+      "dropped_in_buffer": 558,
+      "dropped_pct": 35.5,
+      "train": 610,
+      "valid": 152,
+      "test": 252,
+      "train_pct": 60.16,
+      "valid_pct": 14.99,
+      "test_pct": 24.85,
+      "plants": {
+        "BIM2": {
+          "b1_buffer_utm": [
+            268050.06,
+            268060.06
+          ],
+          "b2_buffer_utm": [
+            268117.68,
+            268127.68
+          ],
+          "train": 190,
+          "valid": 48,
+          "test": 79,
+          "kept": 317,
+          "buffer_dropped": 174
+        },
+        "TN19": {
+          "b1_buffer_utm": [
+            265562.29,
+            265572.29
+          ],
+          "b2_buffer_utm": [
+            265622.57,
+            265632.57
+          ],
+          "train": 124,
+          "valid": 30,
+          "test": 51,
+          "kept": 205,
+          "buffer_dropped": 171
+        },
+        "TNDL": {
+          "b1_buffer_utm": [
+            265972.08,
+            265982.08
+          ],
+          "b2_buffer_utm": [
+            266050.93,
+            266060.93
+          ],
+          "train": 296,
+          "valid": 74,
+          "test": 122,
+          "kept": 492,
+          "buffer_dropped": 213
+        }
+      }
+    },
+    "15m": {
+      "buffer_m": 15.0,
+      "total_images": 1572,
+      "kept_images": 966,
+      "dropped_in_buffer": 606,
+      "dropped_pct": 38.55,
+      "train": 577,
+      "valid": 145,
+      "test": 244,
+      "train_pct": 59.73,
+      "valid_pct": 15.01,
+      "test_pct": 25.26,
+      "plants": {
+        "BIM2": {
+          "b1_buffer_utm": [
+            268044.19,
+            268059.19
+          ],
+          "b2_buffer_utm": [
+            268114.16,
+            268129.16
+          ],
+          "train": 178,
+          "valid": 47,
+          "test": 77,
+          "kept": 302,
+          "buffer_dropped": 189
+        },
+        "TN19": {
+          "b1_buffer_utm": [
+            265557.94,
+            265572.94
+          ],
+          "b2_buffer_utm": [
+            265619.48,
+            265634.48
+          ],
+          "train": 117,
+          "valid": 26,
+          "test": 47,
+          "kept": 190,
+          "buffer_dropped": 186
+        },
+        "TNDL": {
+          "b1_buffer_utm": [
+            265965.59,
+            265980.59
+          ],
+          "b2_buffer_utm": [
+            266046.87,
+            266061.87
+          ],
+          "train": 282,
+          "valid": 72,
+          "test": 120,
+          "kept": 474,
+          "buffer_dropped": 231
+        }
+      }
+    },
+    "20m": {
+      "buffer_m": 20.0,
+      "total_images": 1572,
+      "kept_images": 893,
+      "dropped_in_buffer": 679,
+      "dropped_pct": 43.19,
+      "train": 537,
+      "valid": 134,
+      "test": 222,
+      "train_pct": 60.13,
+      "valid_pct": 15.01,
+      "test_pct": 24.86,
+      "plants": {
+        "BIM2": {
+          "b1_buffer_utm": [
+            268039.28,
+            268059.28
+          ],
+          "b2_buffer_utm": [
+            268112.87,
+            268132.87
+          ],
+          "train": 170,
+          "valid": 43,
+          "test": 70,
+          "kept": 283,
+          "buffer_dropped": 208
+        },
+        "TN19": {
+          "b1_buffer_utm": [
+            265550.67,
+            265570.67
+          ],
+          "b2_buffer_utm": [
+            265616.71,
+            265636.71
+          ],
+          "train": 96,
+          "valid": 25,
+          "test": 40,
+          "kept": 161,
+          "buffer_dropped": 215
+        },
+        "TNDL": {
+          "b1_buffer_utm": [
+            265961.32,
+            265981.32
+          ],
+          "b2_buffer_utm": [
+            266045.6,
+            266065.6
+          ],
+          "train": 271,
+          "valid": 66,
+          "test": 112,
+          "kept": 449,
+          "buffer_dropped": 256
+        }
+      }
+    }
+  },
+  "center_only": {
+    "5m": {
+      "buffer_m": 5.0,
+      "total_images": 1572,
+      "kept_images": 1513,
+      "dropped_in_buffer": 59,
+      "dropped_pct": 3.75,
+      "train": 907,
+      "valid": 226,
+      "test": 380,
+      "train_pct": 59.95,
+      "valid_pct": 14.94,
+      "test_pct": 25.12,
+      "plants": {
+        "BIM2": {
+          "b1_buffer_utm": [
+            268080.32,
+            268085.32
+          ],
+          "b2_buffer_utm": [
+            268118.14,
+            268123.14
+          ],
+          "train": 282,
+          "valid": 70,
+          "test": 120,
+          "kept": 472,
+          "buffer_dropped": 19
+        },
+        "TN19": {
+          "b1_buffer_utm": [
+            265595.99,
+            265600.99
+          ],
+          "b2_buffer_utm": [
+            265625.39,
+            265630.39
+          ],
+          "train": 216,
+          "valid": 54,
+          "test": 91,
+          "kept": 361,
+          "buffer_dropped": 15
+        },
+        "TNDL": {
+          "b1_buffer_utm": [
+            265999.93,
+            266004.93
+          ],
+          "b2_buffer_utm": [
+            266051.47,
+            266056.47
+          ],
+          "train": 409,
+          "valid": 102,
+          "test": 169,
+          "kept": 680,
+          "buffer_dropped": 25
+        }
+      }
+    },
+    "10m": {
+      "buffer_m": 10.0,
+      "total_images": 1572,
+      "kept_images": 1443,
+      "dropped_in_buffer": 129,
+      "dropped_pct": 8.21,
+      "train": 870,
+      "valid": 217,
+      "test": 356,
+      "train_pct": 60.29,
+      "valid_pct": 15.04,
+      "test_pct": 24.67,
+      "plants": {
+        "BIM2": {
+          "b1_buffer_utm": [
+            268075.83,
+            268085.83
+          ],
+          "b2_buffer_utm": [
+            268118.14,
+            268128.14
+          ],
+          "train": 270,
+          "valid": 67,
+          "test": 111,
+          "kept": 448,
+          "buffer_dropped": 43
+        },
+        "TN19": {
+          "b1_buffer_utm": [
+            265589.15,
+            265599.15
+          ],
+          "b2_buffer_utm": [
+            265623.94,
+            265633.94
+          ],
+          "train": 205,
+          "valid": 52,
+          "test": 85,
+          "kept": 342,
+          "buffer_dropped": 34
+        },
+        "TNDL": {
+          "b1_buffer_utm": [
+            265993.83,
+            266003.83
+          ],
+          "b2_buffer_utm": [
+            266048.78,
+            266058.78
+          ],
+          "train": 395,
+          "valid": 98,
+          "test": 160,
+          "kept": 653,
+          "buffer_dropped": 52
+        }
+      }
+    },
+    "15m": {
+      "buffer_m": 15.0,
+      "total_images": 1572,
+      "kept_images": 1389,
+      "dropped_in_buffer": 183,
+      "dropped_pct": 11.64,
+      "train": 833,
+      "valid": 208,
+      "test": 348,
+      "train_pct": 59.97,
+      "valid_pct": 14.97,
+      "test_pct": 25.05,
+      "plants": {
+        "BIM2": {
+          "b1_buffer_utm": [
+            268070.33,
+            268085.33
+          ],
+          "b2_buffer_utm": [
+            268114.16,
+            268129.16
+          ],
+          "train": 260,
+          "valid": 65,
+          "test": 109,
+          "kept": 434,
+          "buffer_dropped": 57
+        },
+        "TN19": {
+          "b1_buffer_utm": [
+            265583.06,
+            265598.06
+          ],
+          "b2_buffer_utm": [
+            265620.22,
+            265635.22
+          ],
+          "train": 192,
+          "valid": 48,
+          "test": 81,
+          "kept": 321,
+          "buffer_dropped": 55
+        },
+        "TNDL": {
+          "b1_buffer_utm": [
+            265988.22,
+            266003.22
+          ],
+          "b2_buffer_utm": [
+            266046.87,
+            266061.87
+          ],
+          "train": 381,
+          "valid": 95,
+          "test": 158,
+          "kept": 634,
+          "buffer_dropped": 71
+        }
+      }
+    },
+    "20m": {
+      "buffer_m": 20.0,
+      "total_images": 1572,
+      "kept_images": 1319,
+      "dropped_in_buffer": 253,
+      "dropped_pct": 16.09,
+      "train": 797,
+      "valid": 198,
+      "test": 324,
+      "train_pct": 60.42,
+      "valid_pct": 15.01,
+      "test_pct": 24.56,
+      "plants": {
+        "BIM2": {
+          "b1_buffer_utm": [
+            268063.52,
+            268083.52
+          ],
+          "b2_buffer_utm": [
+            268112.34,
+            268132.34
+          ],
+          "train": 248,
+          "valid": 61,
+          "test": 100,
+          "kept": 409,
+          "buffer_dropped": 82
+        },
+        "TN19": {
+          "b1_buffer_utm": [
+            265577.34,
+            265597.34
+          ],
+          "b2_buffer_utm": [
+            265617.37,
+            265637.37
+          ],
+          "train": 182,
+          "valid": 45,
+          "test": 76,
+          "kept": 303,
+          "buffer_dropped": 73
+        },
+        "TNDL": {
+          "b1_buffer_utm": [
+            265982.4,
+            266002.4
+          ],
+          "b2_buffer_utm": [
+            266044.8,
+            266064.8
+          ],
+          "train": 367,
+          "valid": 92,
+          "test": 148,
+          "kept": 607,
+          "buffer_dropped": 98
+        }
+      }
+    }
+  }
+}

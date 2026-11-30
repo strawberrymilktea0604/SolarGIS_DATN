@@ -1,21 +1,18 @@
 #!/usr/bin/env bash
-# =============================================================================
-# 04_build_pmtiles.sh - Xuất XYZ WebP Raster Tiles (--exclude -z 15-21) & PMTiles
-# Tham chiếu: DATA_CONTRACT.md (Mục 7.2)
-# =============================================================================
 set -euo pipefail
 
-INPUT_TIF="${1:-data/raw/SonarPanel.tif}"
-TILES_DIR="${2:-data/artifacts/tiles_tn19}"
-OUTPUT_PMTILES="${3:-data/artifacts/tn19_ortho.pmtiles}"
+PLANT_NAME="${1:-tn19}"
+INPUT_TIF="${2:-TN19_SonarPanel.tif}"
 
-echo "[1/2] Slicing GeoTIFF into XYZ WebP tiles (zoom 15-21, exclude empty tiles)..."
-docker run --rm -e GDAL_CACHEMAX=4096 -v "$(pwd):/work" ghcr.io/osgeo/gdal:ubuntu-full-3.8.4 \
+docker run --rm -e GDAL_CACHEMAX=4096 \
+  -v "$(pwd)/data:/work" \
+  ghcr.io/osgeo/gdal:ubuntu-full-3.8.4 \
   gdal2tiles.py --xyz --exclude --processes=8 -z 15-21 \
   --tiledriver=WEBP --webp-quality=85 \
-  "/work/${INPUT_TIF}" "/work/${TILES_DIR}"
+  "/work/raw/${INPUT_TIF}" "/work/artifacts/tiles_${PLANT_NAME}/"
 
-echo "[2/2] Packaging into single static PMTiles archive..."
-mb-util --image_format=webp --scheme=xyz "${TILES_DIR}" "${TILES_DIR}.mbtiles"
-pmtiles convert "${TILES_DIR}.mbtiles" "${OUTPUT_PMTILES}"
-echo "Done: ${OUTPUT_PMTILES}"
+# Đóng gói PMTiles (nếu đã cài mb-util & pmtiles CLI)
+if command -v mb-util >/dev/null 2>&1 && command -v pmtiles >/dev/null 2>&1; then
+  mb-util --image_format=webp --scheme=xyz "data/artifacts/tiles_${PLANT_NAME}" "data/artifacts/${PLANT_NAME}_ortho.mbtiles"
+  pmtiles convert "data/artifacts/${PLANT_NAME}_ortho.mbtiles" "data/artifacts/${PLANT_NAME}_ortho.pmtiles"
+fi
