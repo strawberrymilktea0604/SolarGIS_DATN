@@ -25,13 +25,17 @@ logging.basicConfig(
     level=os.environ.get("LOG_LEVEL", "INFO"),
     format="%(asctime)s [%(levelname)s] [solargis-worker] %(message)s",
 )
-logger = logging.getLogger("solargis.redis_worker")
+logger = logging.getLogger("solargis.redis_worker")D
 
 REDIS_URL = os.environ.get("REDIS_URL", "redis://localhost:6379")
-DATABASE_URL = os.environ.get(
-    "DATABASE_URL",
-    "postgresql://solargis:solargis_secret_2026@localhost:5432/solargis_db",
-)
+DATABASE_URL = os.environ.get("DATABASE_URL")
+if not DATABASE_URL:
+    pg_user = os.environ.get("POSTGRES_USER", "solargis")
+    pg_pass = os.environ.get("POSTGRES_PASSWORD", "")
+    pg_host = os.environ.get("POSTGRES_HOST", "localhost")
+    pg_port = os.environ.get("POSTGRES_PORT", "5432")
+    pg_db = os.environ.get("POSTGRES_DB", "solargis_db")
+    DATABASE_URL = f"postgresql://{pg_user}:{pg_pass}@{pg_host}:{pg_port}/{pg_db}"
 QUEUE_STRIP_JOBS = "queue:solargis:strip_inspection_jobs"
 PUBSUB_CAMPAIGN_EVENTS = "pubsub:solargis:campaign_events"
 WORKER_MODE = os.environ.get("WORKER_MODE", "MOCK").upper()  # MOCK (Tuần 3) hoặc REAL_AI (Tuần 4-6)

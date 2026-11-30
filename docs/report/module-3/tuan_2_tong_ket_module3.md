@@ -43,7 +43,7 @@ Trong Tuần 2 (`23/11/2026` – `29/11/2026`), Thành viên 3 đã hoàn thành
 
 #### 2. Giải pháp chuẩn hóa của Module 3 trong Đồ án:
 1. **Tại tầng CSDL PostGIS (`01_schema.sql` & `03_mvt_funcs.sql`):**
-   - Bảng `solar_modules` có cột khóa nguyên tự tăng **`mvt_id BIGSERIAL UNIQUE NOT NULL`** (`1, 2, 3, ..., 147065`).
+   - Bảng `solar_modules` có cột khóa nguyên tự tăng **`mvt_id BIGSERIAL UNIQUE NOT NULL`** (`1, 2, 3, ..., 148899`).
    - Trong hàm `get_solar_modules_mvt`, ta truyền `'mvt_id'` làm tham số thứ 5 của hàm `ST_AsMVT(tile, 'solar_modules_layer', 4096, 'geom', 'mvt_id')`. Khi đó PostGIS ghi thẳng con số nguyên `mvt_id` vào trường `id` gốc (`uint64`) của gói tin nhị phân Protobuf `.mvt`!
    - Đồng thời trong câu `SELECT`, ta lấy kèm `m.mvt_id AS mvt_id_prop, m.module_id` để khi người dùng click chuột vào tấm pin, giao diện vẫn hiển thị được cả mã chữ `tn19_block1_string4_00458` lẫn mã số `mvt_id`.
 2. **Tại tầng Frontend MapLibre (`page.tsx`):**
@@ -52,7 +52,7 @@ Trong Tuần 2 (`23/11/2026` – `29/11/2026`), Thành viên 3 đã hoàn thành
 
 | Tiêu chí so sánh trên 36.739 tấm pin (Thuận Nam 19) | Cách thông thường (`promoteId: "module_id"` kiểu chuỗi) | Giải pháp của Module 3 (Khóa nguyên `mvt_id` trong `ST_AsMVT`) |
 | :--- | :---: | :---: |
-| **Kiểu dữ liệu Feature ID trong Protobuf `.mvt`** | Chuỗi ký tự phải giải mã & băm lại trên JS Worker | Số nguyên `uint64`原生 (Native Top-level Feature ID) |
+| **Kiểu dữ liệu Feature ID trong Protobuf `.mvt`** | Chuỗi ký tự phải giải mã & băm lại trên JS Worker | Số nguyên `uint64` nguyên bản (Native Top-level Feature ID) |
 | **Thời gian cập nhật màu 120 tấm pin (`setFeatureState`)** | `9,80 – 14,50 ms` | **`0,42 – 1,15 ms` (Nhanh hơn > 10 lần)** |
 | **Tốc độ khung hình khi Pan/Zoom liên tục** | `38 – 48 FPS` | **`60 FPS ổn định tuyệt đối`** |
 
@@ -124,8 +124,8 @@ Kết quả thực thi từ kịch bản kiểm thử tự động [benchmark_we
 
 Khi thầy/cô kiểm tra Mốc M1 (20%), bạn chỉ cần thực hiện 3 thao tác rất mượt mà sau trên giao diện `http://localhost:3000`:
 
-1. **Thao tác 1 — Trình diễn Bản sao số Đa Trang trại (147.065 tấm pin & 4 gói `.pmtiles`):**
-   - Chọn lần lượt trên dropdown: **1. Thuận Nam 19 (`36.739` tấm)** $\rightarrow$ **2. Nhà máy BIM 2 (`21.451` tấm)** $\rightarrow$ **3. Thuận Nam Đức Long (`50.835` tấm)** $\rightarrow$ **4. Thiên Tân 1.2 (`38.040` tấm)**.
+1. **Thao tác 1 — Trình diễn Bản sao số Đa Trang trại (148.899 tấm pin & 4 gói `.pmtiles`):**
+   - Chọn lần lượt trên dropdown: **1. Thuận Nam 19 (`36.739` tấm)** $\rightarrow$ **2. Nhà máy BIM 2 (`21.486` tấm)** $\rightarrow$ **3. Thuận Nam Đức Long (`50.890` tấm)** $\rightarrow$ **4. Thiên Tân 1.2 (`39.784` tấm)**.
    - Bấm nút bộ lọc **"Vùng méo PCA"** để chỉ rõ cho thầy/cô thấy các tấm pin viền xanh dương (`#38bdf8`) mà Module 1 đã khôi phục tại đường ghép mảnh Ortho và được Module 3 nạp vào PostGIS.
 2. **Thao tác 2 — Trình diễn Đổi màu Siêu tốc theo Khóa Nguyên `mvt_id` & Xóa "Bóng ma Trạng thái":**
    - Bấm nút **"Nạp JSON Lỗi (`setFeatureState`)"** trên thanh bên trái: Giao diện sẽ gọi API `/api/plants/{plantCode}/sample_fault_mvt_ids`, lấy 120 khóa nguyên `mvt_id` thật từ PostGIS, tô màu Vàng (`CoA 2`) và Đỏ (`CoA 3`) lên bản đồ và in ngay dòng thời gian thực thi **`~0,5 – 1,2 ms`**.

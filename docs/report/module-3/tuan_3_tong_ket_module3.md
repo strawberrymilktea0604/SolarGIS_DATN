@@ -67,7 +67,7 @@ cargo run --bin solar_backend
 # PowerShell 3: Chạy khung Worker lắng nghe hàng đợi queue:solargis:strip_inspection_jobs
 $env:WORKER_MODE="MOCK"
 $env:REDIS_URL="redis://127.0.0.1:6379"
-$env:DATABASE_URL="postgresql://solargis:solargis_secret_2026@127.0.0.1:5432/solargis_db"
+$env:DATABASE_URL="file trong .env"
 python modules/module2_uav_thermal_ai/worker/redis_consumer.py
 ```
 

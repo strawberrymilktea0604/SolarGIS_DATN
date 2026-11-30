@@ -18,9 +18,9 @@ Trên máy Windows hiện tại của bạn đã có sẵn đầy đủ bộ cô
 Để quá trình phát triển và gỡ lỗi (debug) thuận tiện nhất, bạn nên bật **PostGIS + Redis bằng Docker**, còn **Rust Backend** và **Next.js Frontend** chạy trực tiếp trên PowerShell để có Hot-Reload nhanh.
 
 ### Bước 1: Kiểm tra file `.env` & Khởi chạy Cơ sở dữ liệu PostGIS 16-3.4 + Redis 7
-Toàn bộ mật khẩu CSDL (`POSTGRES_PASSWORD`) và chuỗi kết nối (`DATABASE_URL`) đã được tách riêng ra file [`.env`](file:///c:/Users/Admin/Documents/Project/SolarGIS_DATN/SolarGIS_DATN/.env) ở thư mục gốc (file này đã nằm trong `.gitignore` nên không bao giờ bị lộ lên Git; khi thành viên khác clone repo về chỉ cần copy từ [`.env.example`](file:///c:/Users/Admin/Documents/Project/SolarGIS_DATN/SolarGIS_DATN/.env.example) sang `.env`).
+Toàn bộ mật khẩu CSDL (`POSTGRES_PASSWORD`) và chuỗi kết nối (`DATABASE_URL`) đã được tách riêng ra file `.env` ở thư mục gốc (file này đã nằm trong [`.gitignore`](../.gitignore) nên không bao giờ bị lộ lên Git; khi thành viên khác clone repo về chỉ cần copy từ [`.env.example`](../.env.example) sang `.env`).
 
-Mở **PowerShell #1** tại thư mục gốc của dự án (`c:\Users\Admin\Documents\Project\SolarGIS_DATN\SolarGIS_DATN`) và chạy:
+Mở **PowerShell #1** tại thư mục gốc của dự án (`SolarGIS_DATN`) và chạy:
 
 ```powershell
 # 1. Khởi chạy riêng 2 container nền tảng là PostGIS và Redis (nạp biến từ file .env)
@@ -30,11 +30,11 @@ docker compose --env-file .env -f infra/docker-compose.yml up -d postgis redis
 docker ps
 ```
 
-Khi container `solargis_postgis` khởi chạy lần đầu, nó sẽ **tự động thực thi theo thứ tự** 4 file SQL trong thư mục [infra/postgres/init/](file:///c:/Users/Admin/Documents/Project/SolarGIS_DATN/SolarGIS_DATN/infra/postgres/init):
-1. [01_schema.sql](file:///c:/Users/Admin/Documents/Project/SolarGIS_DATN/SolarGIS_DATN/infra/postgres/init/01_schema.sql): Tạo 7 bảng không gian (`EPSG:32649`), khóa nguyên `mvt_id BIGSERIAL` và chỉ mục R-Tree `GIST`.
-2. [02_triggers.sql](file:///c:/Users/Admin/Documents/Project/SolarGIS_DATN/SolarGIS_DATN/infra/postgres/init/02_triggers.sql): Tạo Trigger `trg_sync_module_health_after_inspection` (kiểm tra `MAX(flight_date)` và bắt đủ `INSERT / UPDATE / DELETE`).
-3. [03_mvt_funcs.sql](file:///c:/Users/Admin/Documents/Project/SolarGIS_DATN/SolarGIS_DATN/infra/postgres/init/03_mvt_funcs.sql): Tạo hàm `get_solar_modules_mvt(z, x, y, plant_id)` xuất Vector Tiles nhị phân (`ST_AsMVT`).
-4. [04_seed_and_benchmark.sql](file:///c:/Users/Admin/Documents/Project/SolarGIS_DATN/SolarGIS_DATN/infra/postgres/init/04_seed_and_benchmark.sql): Tạo sẵn danh mục 4 trang trại (`TN19`, `BIM2`, `TNDL`, `TT12`) và hàm sinh lưới mẫu `seed_synthetic_tn19_modules()`.
+Khi container `solargis_postgis` khởi chạy lần đầu, nó sẽ **tự động thực thi theo thứ tự** 4 file SQL trong thư mục [`infra/postgres/init/`](../infra/postgres/init/):
+1. [`01_schema.sql`](../infra/postgres/init/01_schema.sql): Tạo 7 bảng không gian (`EPSG:32649`), khóa nguyên `mvt_id BIGSERIAL` và chỉ mục R-Tree `GIST`.
+2. [`02_triggers.sql`](../infra/postgres/init/02_triggers.sql): Tạo Trigger `trg_sync_module_health_after_inspection` (kiểm tra `MAX(flight_date)` và bắt đủ `INSERT / UPDATE / DELETE`).
+3. [`03_mvt_funcs.sql`](../infra/postgres/init/03_mvt_funcs.sql): Tạo hàm `get_solar_modules_mvt(z, x, y, plant_id)` xuất Vector Tiles nhị phân (`ST_AsMVT`).
+4. [`04_seed_and_benchmark.sql`](../infra/postgres/init/04_seed_and_benchmark.sql): Tạo sẵn danh mục 4 trang trại (`TN19`, `BIM2`, `TNDL`, `TT12`) và hàm sinh lưới mẫu `seed_synthetic_tn19_modules()`.
 
 ---
 
@@ -71,7 +71,7 @@ docker exec -it solargis_postgis psql -U solargis -d solargis_db -c "EXPLAIN (AN
 Backend Rust (`solar_backend`) đã được tích hợp sẵn bộ đọc tự động file `.env` ở thư mục gốc (`load_dotenv_file()`), nên bạn **không cần gõ tay mật khẩu trên PowerShell nữa**. Mở **PowerShell #2**, di chuyển vào thư mục Module 3 và chạy:
 
 ```powershell
-cd c:\Users\Admin\Documents\Project\SolarGIS_DATN\SolarGIS_DATN\modules\module3_digital_twin_app
+cd modules/module3_digital_twin_app
 
 # Biên dịch và khởi chạy server Rust Axum tại cổng 8080 (tự động đọc DATABASE_URL từ file .env)
 cargo run --bin solar_backend
@@ -92,7 +92,7 @@ Bạn có thể mở trình duyệt hoặc chạy `curl` để kiểm tra ngay c
 Mở **PowerShell #3**, di chuyển vào thư mục `frontend` của Module 3:
 
 ```powershell
-cd c:\Users\Admin\Documents\Project\SolarGIS_DATN\SolarGIS_DATN\modules\module3_digital_twin_app\frontend
+cd modules/module3_digital_twin_app/frontend
 
 # 1. Cài đặt các thư viện (next, react, maplibre-gl, pmtiles)
 npm install
@@ -108,8 +108,8 @@ Sau khi lệnh báo `Ready in ... on http://localhost:3000`, hãy mở trình du
 
 ## 3. CÁC TÍNH NĂNG BẠN CÓ THỂ TƯƠNG TÁC NGAY TRÊN GIAO DIỆN WEB (`http://localhost:3000`)
 1. **Kiểm tra trạng thái kết nối:** Ở góc trên thanh bên trái (Sidebar), trạng thái sẽ báo màu xanh lá: **`Đã kết nối PostGIS & Rust Axum`**.
-2. **Hiển thị 36.544 tấm pin ở 60 FPS qua Vector Tiles (`ST_AsMVT`):**
-   - Bản đồ [page.tsx](file:///c:/Users/Admin/Documents/Project/SolarGIS_DATN/SolarGIS_DATN/modules/module3_digital_twin_app/frontend/src/app/page.tsx) tự động phóng tới khu vực lưới pin của **Nhà máy Thuận Nam 19** (`center: [108.893, 11.439], zoom: 17.2`).
+2. **Hiển thị hàng trăm nghìn tấm pin ở 60 FPS qua Vector Tiles (`ST_AsMVT`):**
+   - Bản đồ [`page.tsx`](../modules/module3_digital_twin_app/frontend/src/app/page.tsx) tự động nạp đúng file `.pmtiles` và nhảy camera tới đúng tọa độ của từng nhà máy (`TN19`, `BIM2`, `TNDL`, `TT12`).
    - Các tấm pin khỏe mạnh hiển thị màu **Xanh lá (`CoA 1`)**, các tấm pin bất thường nhiệt hiển thị màu **Vàng cam (`CoA 2`)** và **Đỏ (`CoA 3`)** theo đúng chuẩn **IEC TS 62446-3:2017**.
 3. **Bấm chọn từng tấm pin (Inspector Drawer):**
    - Click chuột vào bất kỳ ô đa giác tấm pin nào trên bản đồ, khung **Chi tiết Tấm pin (Inspector Drawer)** ở bên trái sẽ lập tức đọc khóa nguyên `mvt_id` (`e.features[0].id`) và các thuộc tính `module_id` (ví dụ `tn19_block1_string4_00015`), `Row_ID`, `ID_Pin`, trạng thái lỗi và phân hạng `CoA 1 / 2 / 3`.

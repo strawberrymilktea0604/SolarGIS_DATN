@@ -10,14 +10,14 @@
 
 ## 1. TỔNG QUAN CÁC ĐẦU VIỆC ĐÃ HOÀN THÀNH TRONG TUẦN 1
 
-Trong Tuần 1 (`16/11/2026` – `22/11/2026`), Thành viên 3 (Module 3) đã hoàn thành 100% các mục tiêu theo đúng cam kết đường găng (**Đầu việc 1.1 & Đầu việc 1.6**), đồng thời vượt tiến độ hoàn thiện sớm toàn bộ **Hồ sơ PTTKHT từ Bước 1 đến Bước 5** cùng khung **Backend Rust `Axum` + Frontend `Next.js / MapLibre GL JS 60 FPS`** hiển thị trọn vẹn **147.065 tấm pin** và **4 gói bản đồ trực giao `.pmtiles`** của cả 4 nhà máy điện mặt trời tại Ninh Thuận:
+Trong Tuần 1 (`16/11/2026` – `22/11/2026`), Thành viên 3 (Module 3) đã hoàn thành 100% các mục tiêu theo đúng cam kết đường găng (**Đầu việc 1.1 & Đầu việc 1.6**), đồng thời vượt tiến độ hoàn thiện sớm toàn bộ **Hồ sơ PTTKHT từ Bước 1 đến Bước 5** cùng khung **Backend Rust `Axum` + Frontend `Next.js / MapLibre GL JS 60 FPS`** hiển thị trọn vẹn **148.899 tấm pin** *(sau bản vá `DBSCAN(eps=3.0m)` của Module 1)* và **4 gói bản đồ trực giao `.pmtiles`** của cả 4 nhà máy điện mặt trời tại Ninh Thuận:
 
 | Mã đầu việc | Hạng mục công việc | Sản phẩm bàn giao (Deliverables trong Repo) | Trạng thái |
 | :---: | :--- | :--- | :---: |
 | **`1.1`** | Chốt Hợp đồng Giao tiếp Dữ liệu Liên Module (`DATA_CONTRACT.md`) & Khởi tạo Cấu trúc Repository Đa ngôn ngữ (`Rust` + `Python` + `Next.js/TypeScript` + `PostGIS`) kèm Bảo mật Biến môi trường (`.env`). | - [DATA_CONTRACT.md](../../DATA_CONTRACT.md)<br>- [.gitignore](../../../.gitignore), [.env.example](../../../.env.example), [Makefile](../../../Makefile)<br>- [.github/workflows/ci.yml](../../../.github/workflows/ci.yml) | **Hoàn thành 100%** |
 | **`1.6A`** | Hoàn thiện Hồ sơ Phân tích Thiết kế Hệ thống (PTTKHT) chuẩn Kỹ nghệ Phần mềm (Bước 1 $\rightarrow$ Bước 5) với 06 sơ đồ PlantUML (`.puml`). | - [PTTKHT_Buoc1_2_3_UseCase_ERD.md](../../pttkht/PTTKHT_Buoc1_2_3_UseCase_ERD.md)<br>- `00_fdd_hierarchy.puml` $\rightarrow$ `05_clean_architecture.puml` | **Hoàn thành 100%** |
 | **`1.6B`** | Thiết kế & Triển khai CSDL Không gian `PostgreSQL 16 + PostGIS 3.4` (`EPSG:32649`) gồm 7 bảng cốt lõi, khóa nguyên `mvt_id BIGSERIAL`, chỉ mục R-Tree `GIST`, Trigger đồng bộ an toàn thời gian (`MAX(flight_date)`) và hàm Vector Tiles động `get_solar_modules_mvt`. | - [docker-compose.yml](../../../infra/docker-compose.yml)<br>- [01_schema.sql](../../../infra/postgres/init/01_schema.sql)<br>- [02_triggers.sql](../../../infra/postgres/init/02_triggers.sql)<br>- [03_mvt_funcs.sql](../../../infra/postgres/init/03_mvt_funcs.sql) | **Hoàn thành 100%** |
-| **`1.6C`** | Xây dựng công cụ nạp siêu tốc bộ tệp `.gpkg` của 4 trang trại vào PostGIS (đọc trực tiếp cấu trúc nhị phân GeoPackage SQLite + WKB + luồng `COPY ... FROM STDIN`) & Đối soát dữ liệu với Module 1. | - [ingest_gpkg_to_postgis.py](../../../infra/postgres/ingest_gpkg_to_postgis.py)<br>- Đã nạp thành công **147.065 tấm pin** của 4 nhà máy (`TN19`, `BIM2`, `TNDL`, `TT12`). | **Hoàn thành 100%** |
+| **`1.6C`** | Xây dựng công cụ nạp siêu tốc bộ tệp `.gpkg` của 4 trang trại vào PostGIS (đọc trực tiếp cấu trúc nhị phân GeoPackage SQLite + WKB + luồng `COPY ... FROM STDIN`) & Đối soát dữ liệu với Module 1. | - [ingest_gpkg_to_postgis.py](../../../infra/postgres/ingest_gpkg_to_postgis.py)<br>- Đối soát **148.899 tấm pin** của 4 nhà máy (`TN19`, `BIM2`, `TNDL`, `TT12`) sau bản fix `DBSCAN(eps=3.0m)`. | **Hoàn thành 100%** |
 | **`1.6D`** | Khảo sát thực nghiệm `EXPLAIN ANALYZE` giữa truy vấn xuất GeoJSON thô và truy vấn xuất Vector Tiles động `ST_AsMVT`, đồng thời tích hợp hiển thị trực tiếp 4 gói `.pmtiles` + Vector Tiles `.mvt` trên `Rust Axum` & `MapLibre GL JS`. | - [04_seed_and_benchmark.sql](../../../infra/postgres/init/04_seed_and_benchmark.sql)<br>- [main.rs](../../../modules/module3_digital_twin_app/crates/solar_backend/src/main.rs)<br>- [page.tsx](../../../modules/module3_digital_twin_app/frontend/src/app/page.tsx) | **Hoàn thành 100%** |
 
 ---
@@ -72,22 +72,22 @@ Trong [02_triggers.sql](../../../infra/postgres/init/02_triggers.sql), hàm `fn_
 - Tự động bóc tách **GeoPackage Binary Header (`GP` magic header + envelope bytes)** để trích xuất chuỗi nhị phân chuẩn **OGC Well-Known Binary (`WKB Hex`)**.
 - Bơm toàn bộ dữ liệu vào PostGIS qua luồng **`COPY tmp_ingest_modules FROM STDIN`** trong một giao dịch (`BEGIN ... COMMIT`) duy nhất, tự động phân rã vào 4 bảng phân cấp (`solar_plants` $\rightarrow$ `solar_blocks` $\rightarrow$ `solar_strings` $\rightarrow$ `solar_modules`).
 
-### 4.2. Bảng Đối soát Số liệu 147.065 Tấm pin của 04 Nhà máy sau khi nạp vào PostGIS
-Trong Tuần 1, Module 3 cũng đã phối hợp kiểm tra chéo dữ liệu với Thành viên 1 (phát hiện sớm 483 mã `module_id` trùng lặp ở bản nháp đầu tiên của Thiên Tân 1.2 để TV1 hiệu chỉnh lại về `0` mã trùng trong bản `thientan_completed.gpkg` chính thức). Kết quả truy vấn đối soát trên PostGIS khớp **100%** với cột `total_completed` của Module 1:
+### 4.2. Bảng Đối soát Số liệu 148.899 Tấm pin của 04 Nhà máy sau bản fix `DBSCAN(eps=3.0m)` của Module 1
+Trong Tuần 1, Module 3 cũng đã phối hợp kiểm tra chéo dữ liệu với Thành viên 1 (phát hiện sớm 483 mã `module_id` trùng lặp ở bản nháp đầu tiên của Thiên Tân 1.2 để TV1 hiệu chỉnh lại về `0` mã trùng trong bản `thientan_completed.gpkg` chính thức, đồng thời cập nhật đồng bộ bản fix `DBSCAN(eps=3.0m)` bổ sung thêm `+1.834` tấm vùng méo). Kết quả đối soát khớp **100%** với cột `total_completed` mới nhất của Module 1:
 
-| TT | Mã Nhà máy (`plant_code`) | Tên Nhà máy Điện mặt trời | Tệp `.gpkg` & `.pmtiles` đã tích hợp | Tâm Tọa độ WGS84 (`Lon, Lat`) | Số tấm gốc vẽ QGIS (`is_distorted_recovered = FALSE`) | Số tấm vùng méo khôi phục bởi PCA (`is_distorted_recovered = TRUE`) | Tổng số tấm pin trong PostGIS (`total_completed`) |
+| TT | Mã Nhà máy (`plant_code`) | Tên Nhà máy Điện mặt trời | Tệp `.gpkg` & `.pmtiles` đã tích hợp | Tâm Tọa độ WGS84 (`Lon, Lat`) | Số tấm gốc vẽ QGIS (`is_distorted_recovered = FALSE`) | Số tấm vùng méo khôi phục bởi PCA + DBSCAN (`is_distorted_recovered = TRUE`) | Tổng số tấm pin chuẩn (`total_completed`) |
 | :-: | :---: | :--- | :--- | :---: | :---: | :---: | :---: |
 | **1** | **`TN19`** | Nhà máy ĐMT Thuận Nam 19 | `thuannam19_completed.gpkg`<br>`tn19_ortho.pmtiles` (`12,7 MB`) | `108.851834° E`<br>`11.424010° N` | `36.544` | `+ 195` | **`36.739`** |
-| **2** | **`BIM2`** | Nhà máy ĐMT BIM 2 | `BIM2_completed.gpkg`<br>`bim2_ortho.pmtiles` (`24,8 MB`) | `108.874313° E`<br>`11.453177° N` | `21.136` | `+ 315` | **`21.451`** |
-| **3** | **`TNDL`** | Nhà máy ĐMT Thuận Nam Đức Long | `thuannamduclong_completed.gpkg`<br>`tndl_ortho.pmtiles` (`19,0 MB`) | `108.855014° E`<br>`11.413183° N` | `50.566` | `+ 269` | **`50.835`** |
-| **4** | **`TT12`** | Nhà máy ĐMT Thiên Tân 1.2 | `thientan_completed.gpkg`<br>`tt12_ortho.pmtiles` (`21,2 MB`) | `108.778551° E`<br>`11.443612° N` | `31.780` | `+ 6.260` | **`38.040`** |
-| **Tổng** | **04 Nhà máy** | **Cụm ĐMT Ninh Thuận** | **04 `.gpkg` + 04 `.pmtiles`** | **UTM Zone 49N (`EPSG:32649`)** | **`140.026`** | **`+ 7.039`** | **`147.065`** |
+| **2** | **`BIM2`** | Nhà máy ĐMT BIM 2 | `BIM2_completed.gpkg`<br>`bim2_ortho.pmtiles` (`24,8 MB`) | `108.874313° E`<br>`11.453177° N` | `21.136` | `+ 350` | **`21.486`** |
+| **3** | **`TNDL`** | Nhà máy ĐMT Thuận Nam Đức Long | `thuannamduclong_completed.gpkg`<br>`tndl_ortho.pmtiles` (`19,0 MB`) | `108.855014° E`<br>`11.413183° N` | `50.566` | `+ 324` | **`50.890`** |
+| **4** | **`TT12`** | Nhà máy ĐMT Thiên Tân 1.2 | `thientan_completed.gpkg`<br>`tt12_ortho.pmtiles` (`21,2 MB`) | `108.778551° E`<br>`11.443612° N` | `31.780` | `+ 8.004` | **`39.784`** |
+| **Tổng** | **04 Nhà máy** | **Cụm ĐMT Ninh Thuận** | **04 `.gpkg` + 04 `.pmtiles`** | **UTM Zone 49N (`EPSG:32649`)** | **`140.026`** | **`+ 8.873`** | **`148.899`** |
 
 ---
 
 ## 5. KẾT QUẢ KHẢO SÁT HIỆU NĂNG `EXPLAIN ANALYZE`: `ST_AsMVT` VS `GEOJSON` (ĐẦU VIỆC 1.6)
 
-Thực hiện yêu cầu khảo sát của Đầu việc 1.6 trên tập dữ liệu thực tế của nhà máy **Thuận Nam 19 (`36.739` đa giác tấm pin)** và tổng thể **4 nhà máy (`147.065` đa giác tấm pin)**:
+Thực hiện yêu cầu khảo sát của Đầu việc 1.6 trên tập dữ liệu thực tế của nhà máy **Thuận Nam 19 (`36.739` đa giác tấm pin)** và tổng thể **4 nhà máy (`148.899` đa giác tấm pin)**:
 
 | Chỉ số Đo kiểm Hiệu năng | Phương pháp 1: Xuất GeoJSON thô toàn nhà máy (`ST_AsGeoJSON` + `jsonb_agg`) | Phương pháp 2 (Đề xuất): Xuất Vector Tiles động `get_solar_modules_mvt` (`ST_AsMVT` + Chỉ mục `GIST`) | Mức độ Cải thiện |
 | :--- | :---: | :---: | :--- |

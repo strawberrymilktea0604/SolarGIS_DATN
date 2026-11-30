@@ -5,12 +5,12 @@
 ---
 
 ## DANH MỤC 06 SƠ ĐỒ PLANTUML TRONG THƯ MỤC `docs/pttkht/`
-1. **Bước 1 (Phân rã chức năng FDD):** [00_fdd_hierarchy.puml](file:///c:/Users/Admin/Documents/Project/SolarGIS_DATN/SolarGIS_DATN/docs/pttkht/00_fdd_hierarchy.puml)
-2. **Bước 2 (Sơ đồ Use Case tổng thể):** [01_use_case.puml](file:///c:/Users/Admin/Documents/Project/SolarGIS_DATN/SolarGIS_DATN/docs/pttkht/01_use_case.puml)
-3. **Bước 3 (Sơ đồ ERD 7 Bảng PostGIS + Trigger An toàn Thời gian):** [02_erd_7tables.puml](file:///c:/Users/Admin/Documents/Project/SolarGIS_DATN/SolarGIS_DATN/docs/pttkht/02_erd_7tables.puml)
-4. **Bước 4A (Sơ đồ Hoạt động Activity Diagram Toàn trình):** [03_activity_diagrams.puml](file:///c:/Users/Admin/Documents/Project/SolarGIS_DATN/SolarGIS_DATN/docs/pttkht/03_activity_diagrams.puml)
-5. **Bước 4B (Sơ đồ Tuần tự Sequence Diagram Bất đồng bộ & Lịch sử Không Bóng ma):** [04_sequence_diagrams.puml](file:///c:/Users/Admin/Documents/Project/SolarGIS_DATN/SolarGIS_DATN/docs/pttkht/04_sequence_diagrams.puml)
-6. **Bước 5 (Sơ đồ Kiến trúc 4 Tầng Clean Architecture & Docker):** [05_clean_architecture.puml](file:///c:/Users/Admin/Documents/Project/SolarGIS_DATN/SolarGIS_DATN/docs/pttkht/05_clean_architecture.puml)
+1. **Bước 1 (Phân rã chức năng FDD):** [`00_fdd_hierarchy.puml`](00_fdd_hierarchy.puml)
+2. **Bước 2 (Sơ đồ Use Case tổng thể):** [`01_use_case.puml`](01_use_case.puml)
+3. **Bước 3 (Sơ đồ ERD 7 Bảng PostGIS + Trigger An toàn Thời gian):** [`02_erd_7tables.puml`](02_erd_7tables.puml)
+4. **Bước 4A (Sơ đồ Hoạt động Activity Diagram Toàn trình):** [`03_activity_diagrams.puml`](03_activity_diagrams.puml)
+5. **Bước 4B (Sơ đồ Tuần tự Sequence Diagram Bất đồng bộ & Lịch sử Không Bóng ma):** [`04_sequence_diagrams.puml`](04_sequence_diagrams.puml)
+6. **Bước 5 (Sơ đồ Kiến trúc 4 Tầng Clean Architecture & Docker):** [`05_clean_architecture.puml`](05_clean_architecture.puml)
 
 ---
 
@@ -92,23 +92,23 @@
 ---
 
 ## 2. BƯỚC 2: SƠ ĐỒ USE CASE TỔNG THỂ (PLANTUML)
-- Mã nguồn PlantUML được lưu tại: [01_use_case.puml](file:///c:/Users/Admin/Documents/Project/SolarGIS_DATN/SolarGIS_DATN/docs/pttkht/01_use_case.puml).
+- Mã nguồn PlantUML được lưu tại: [`01_use_case.puml`](01_use_case.puml).
 
 ---
 
 ## 3. BƯỚC 3: THIẾT KẾ CSDL KHÔNG GIAN POSTGIS 7 BẢNG & TRIGGER AN TOÀN THỜI GIAN
-- Mã nguồn PlantUML ERD 7 bảng được lưu tại: [02_erd_7tables.puml](file:///c:/Users/Admin/Documents/Project/SolarGIS_DATN/SolarGIS_DATN/docs/pttkht/02_erd_7tables.puml).
+- Mã nguồn PlantUML ERD 7 bảng được lưu tại: [`02_erd_7tables.puml`](02_erd_7tables.puml).
 - Mã nguồn thực thi SQL khởi tạo tự động trong Docker PostGIS:
-  1. [01_schema.sql](file:///c:/Users/Admin/Documents/Project/SolarGIS_DATN/SolarGIS_DATN/infra/postgres/init/01_schema.sql): Khởi tạo 7 bảng không gian (`EPSG:32649`), chỉ mục R-Tree `GIST`, khóa nguyên `mvt_id BIGSERIAL` và ràng buộc chuẩn IEC TS 62446-3 (`current_coa_class DEFAULT 1`).
-  2. [02_triggers.sql](file:///c:/Users/Admin/Documents/Project/SolarGIS_DATN/SolarGIS_DATN/infra/postgres/init/02_triggers.sql): Trigger `trg_sync_module_health_after_inspection` bắt đủ `INSERT / UPDATE / DELETE`, kiểm tra điều kiện thời gian `v_camp_date = MAX(flight_date)` và tự động hạ về `'NORMAL'` (`CoA 1`) khi lỗi bị xóa hoặc bị bác bỏ (`QC_REJECTED`).
-  3. [03_mvt_funcs.sql](file:///c:/Users/Admin/Documents/Project/SolarGIS_DATN/SolarGIS_DATN/infra/postgres/init/03_mvt_funcs.sql): Hàm `get_solar_modules_mvt(z, x, y, plant_id)` sử dụng `ST_AsMVT(..., 'mvt_id')` kèm `mvt_id_prop` và `ST_TileEnvelope(..., margin => 64.0 / 4096.0)`.
-  4. [04_seed_and_benchmark.sql](file:///c:/Users/Admin/Documents/Project/SolarGIS_DATN/SolarGIS_DATN/infra/postgres/init/04_seed_and_benchmark.sql) & [ingest_gpkg_to_postgis.py](file:///c:/Users/Admin/Documents/Project/SolarGIS_DATN/SolarGIS_DATN/infra/postgres/ingest_gpkg_to_postgis.py): Nạp lưới `.gpkg` 4 trang trại và đo kiểm `EXPLAIN ANALYZE` (`ST_AsMVT` vs GeoJSON thô).
+  1. [`01_schema.sql`](../../infra/postgres/init/01_schema.sql): Khởi tạo 7 bảng không gian (`EPSG:32649`), chỉ mục R-Tree `GIST`, khóa nguyên `mvt_id BIGSERIAL` và ràng buộc chuẩn IEC TS 62446-3 (`current_coa_class DEFAULT 1`).
+  2. [`02_triggers.sql`](../../infra/postgres/init/02_triggers.sql): Trigger `trg_sync_module_health_after_inspection` bắt đủ `INSERT / UPDATE / DELETE`, kiểm tra điều kiện thời gian `v_camp_date = MAX(flight_date)` và tự động hạ về `'NORMAL'` (`CoA 1`) khi lỗi bị xóa hoặc bị bác bỏ (`QC_REJECTED`).
+  3. [`03_mvt_funcs.sql`](../../infra/postgres/init/03_mvt_funcs.sql): Hàm `get_solar_modules_mvt(z, x, y, plant_id)` sử dụng `ST_AsMVT(..., 'mvt_id')` kèm `mvt_id_prop` và `ST_TileEnvelope(..., margin => 64.0 / 4096.0)`.
+  4. [`04_seed_and_benchmark.sql`](../../infra/postgres/init/04_seed_and_benchmark.sql) & [`ingest_gpkg_to_postgis.py`](../../infra/postgres/ingest_gpkg_to_postgis.py): Nạp lưới `.gpkg` 4 trang trại và đo kiểm `EXPLAIN ANALYZE` (`ST_AsMVT` vs GeoJSON thô).
 
 ---
 
 ## 4. BƯỚC 4: SƠ ĐỒ HOẠT ĐỘNG (ACTIVITY) & SƠ ĐỒ TUẦN TỰ (SEQUENCE)
-- **Sơ đồ Hoạt động (Activity Diagram):** [03_activity_diagrams.puml](file:///c:/Users/Admin/Documents/Project/SolarGIS_DATN/SolarGIS_DATN/docs/pttkht/03_activity_diagrams.puml) — Mô tả luồng phân làn (Swimlanes) giữa `Frontend WebGL`, `Rust Axum`, `Python AI Worker` và `PostGIS`: kiểm tra ngưỡng bức xạ $G_{\text{POA}} \ge 600\text{ W/m}^2$, xử lý song song 2 nhánh AI 2A (RGB khử méo `P=K`) & AI 2B (DJI SDK 4 tham số $\varepsilon=0,85$), nội suy song phương hai đầu dải bay (`Bidirectional Strip Anchoring` với `4-DoF/6-DoF` liên khung), ghép cặp Hungarian hai ngưỡng, khử trùng lặp đa góc nhìn (chọn ảnh gần tâm quang học nadir nhất) và đồng bộ qua Trigger PostGIS.
-- **Sơ đồ Tuần tự (Sequence Diagram):** [04_sequence_diagrams.puml](file:///c:/Users/Admin/Documents/Project/SolarGIS_DATN/SolarGIS_DATN/docs/pttkht/04_sequence_diagrams.puml) — Mô tả chi tiết 4 giai đoạn giao tiếp bất đồng bộ:
+- **Sơ đồ Hoạt động (Activity Diagram):** [`03_activity_diagrams.puml`](03_activity_diagrams.puml) — Mô tả luồng phân làn (Swimlanes) giữa `Frontend WebGL`, `Rust Axum`, `Python AI Worker` và `PostGIS`: kiểm tra ngưỡng bức xạ $G_{\text{POA}} \ge 600\text{ W/m}^2$, xử lý song song 2 nhánh AI 2A (RGB khử méo `P=K`) & AI 2B (DJI SDK 4 tham số $\varepsilon=0,85$), nội suy song phương hai đầu dải bay (`Bidirectional Strip Anchoring` với `4-DoF/6-DoF` liên khung), ghép cặp Hungarian hai ngưỡng, khử trùng lặp đa góc nhìn (chọn ảnh gần tâm quang học nadir nhất) và đồng bộ qua Trigger PostGIS.
+- **Sơ đồ Tuần tự (Sequence Diagram):** [`04_sequence_diagrams.puml`](04_sequence_diagrams.puml) — Mô tả chi tiết 4 giai đoạn giao tiếp bất đồng bộ:
   1. Tải Vector Tiles động `ST_AsMVT` (`< 30 KB/tile`) ở 60 FPS.
   2. Upload cặp ảnh, đẩy job qua `queue:solargis:strip_inspection_jobs` và bắn sự kiện realtime qua `pubsub:solargis:campaign_events` $\rightarrow$ SSE.
   3. Chuyển đổi xem đợt bay lịch sử sạch 100% không bị "bóng ma trạng thái" (`map.removeFeatureState` + gói JSON Delta `~20 KB` + fallback `1 = CoA 1` + lọc mảng `['in', ['id'], ['literal', matchedMvtIds]]`).
@@ -117,7 +117,7 @@
 ---
 
 ## 5. BƯỚC 5: SƠ ĐỒ KIẾN TRÚC HỆ THỐNG 4 TẦNG (CLEAN ARCHITECTURE)
-- **Sơ đồ Kiến trúc Clean Architecture (PlantUML):** [05_clean_architecture.puml](file:///c:/Users/Admin/Documents/Project/SolarGIS_DATN/SolarGIS_DATN/docs/pttkht/05_clean_architecture.puml) — Tách biệt rõ 4 tầng độc lập:
+- **Sơ đồ Kiến trúc Clean Architecture (PlantUML):** [`05_clean_architecture.puml`](05_clean_architecture.puml) — Tách biệt rõ 4 tầng độc lập:
   1. **Presentation Layer:** `Next.js / React + TypeScript + MapLibre GL JS (WebGL 60 FPS)`.
   2. **Application Layer (100% Rust Workspace):** `solar_backend` (`Axum + Tokio + SQLx`), `Typst PDF Engine` (`spawn_blocking`) và `solar_shared`.
   3. **Domain AI & Spatial Computing Layer (`linux/amd64`):** `Module 1` (`spatial_grid_index`: R-Tree/KD-Tree, PCA Row-Wise, Topological Snapping, Mass-Spring) và `Module 2` (`DJI Thermal SDK`, `YOLO-OBB`, `Bidirectional Strip Homography`, `Hungarian`, `Multi-View Deduplication`).
