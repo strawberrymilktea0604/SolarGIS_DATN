@@ -20,7 +20,7 @@ VALUES
      ST_GeomFromText('MULTIPOLYGON(((276000 1265000, 277500 1265000, 277500 1266500, 276000 1266500, 276000 1265000)))', 32649))
 ON CONFLICT (plant_code) DO NOTHING;
 
--- 2. Hàm tiện ích seed_synthetic_tn19_36544_modules() phục vụ đo kiểm EXPLAIN ANALYZE
+-- 2. Hàm tiện ích seed_synthetic_tn19_modules() phục vụ đo kiểm EXPLAIN ANALYZE
 --    khi chờ TV1 bàn giao đầy đủ 4 file .gpkg
 CREATE OR REPLACE FUNCTION seed_synthetic_tn19_modules(p_target_count INT DEFAULT 36544)
 RETURNS VOID AS $$
@@ -50,7 +50,7 @@ BEGIN
         VALUES (
             v_plant_id,
             'block' || v_b,
-            ST_MakeEnvelope(265350 + (v_b - 1) * 90, 1263480, 265350 + v_b * 90 - 5, 1263850, 32649)::GEOMETRY(MultiPolygon, 32649)
+            ST_Multi(ST_MakeEnvelope(265350 + (v_b - 1) * 90, 1263480, 265350 + v_b * 90 - 5, 1263850, 32649))
         )
         ON CONFLICT (plant_id, block_code) DO UPDATE SET block_code = EXCLUDED.block_code
         RETURNING id INTO v_block_id;

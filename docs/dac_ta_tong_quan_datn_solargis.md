@@ -1,4 +1,4 @@
-# ĐẶC TẢ TỔNG QUAN ĐỀ TÀI ĐỒ ÁN TỐT NGHIỆP (ĐATN) — BẢN HOÀN THIỆN V6 (FINAL RELEASE CANDIDATE)
+# ĐẶC TẢ TỔNG QUAN ĐỀ TÀI ĐỒ ÁN TỐT NGHIỆP (ĐATN) — BẢN HOÀN THIỆN V6.1 (FINAL RELEASE CANDIDATE)
 ## HỆ THỐNG BẢN SAO SỐ (DIGITAL TWIN) VÀ TRÍ TUỆ NHÂN TẠO ĐA LUỒNG TRONG GIÁM SÁT, ĐỊNH VỊ KHUYẾT TẬT NHÀ MÁY ĐIỆN MẶT TRỜI TỪ DỮ LIỆU UAV
 
 - **Trường:** Trường Đại học Xây dựng Hà Nội (HUCE)
@@ -52,11 +52,11 @@ Các nhà máy điện mặt trời quy mô công nghiệp tại Ninh Thuận g�
      1. Dùng hàm `get_block_string_boundary_landmarks` (do TV1 cung cấp) để **neo cứng cả 2 đầu dải bay** ($t_{\text{start}}$ và $t_{\text{end}}$ nơi nhìn thấy biên lối đi nội bộ / góc giàn ở hai đầu).
      2. Giữa 2 khung hình liên tiếp $t-1$ và $t$ trên mặt phẳng giàn pin cố định, chỉ ước lượng phép biến đổi cứng **`4-DoF Similarity` (hoặc `6-DoF Affine`)** kết hợp nội suy song phương hai đầu dải bay và kẹp cứng tâm bức ảnh trong bán kính sai số RTK ($\pm 10\text{ cm}$) để xác định chính xác chỉ số cột, sau đó mới giải `8-DoF DLT Homography (Hartley)` cục bộ khớp vào lưới `.gpkg`.
    - **Hợp nhất quan sát trùng lặp đa góc nhìn (`Multi-View Observation Aggregation`) & Trigger đồng bộ an toàn thời gian (`MAX(flight_date)`):** Sau bước ghép cặp Hungarian, gom nhóm theo `UNIQUE(campaign_id, module_id, fault_class)`, chọn bức ảnh gần tâm quang học nhất (`MIN(dist_to_image_center_px)`) và giữ `MAX(temp_delta_measured_c)` ghi vào `module_inspection_logs`. Trigger PL/pgSQL trên PostGIS **chỉ cập nhật `solar_modules` khi đợt bay đó có `flight_date = MAX(flight_date)` của nhà máy** (chống lỗi ghi đè khi re-upload đợt bay cũ) và tự động chọn `fault_class` có mức độ nghiêm trọng cao nhất nếu 1 tấm pin mắc đồng thời nhiều lỗi.
-5. **Viết mới hoàn toàn Module 3 với Backend RUST (`Axum` + `PostGIS ST_AsMVT` chuẩn khóa nguyên `mvt_id` + `Typst PDF` trong `spawn_blocking`) & Frontend `React / TypeScript + MapLibre GL JS (WebGL)` 60 FPS (Đã vá lỗi "Bóng ma trạng thái" & `setFilter`):**
-   - Toàn bộ Backend được viết mới 100% bằng **Rust (`Axum` + `Tokio` + `SQLx`)**:
-     - Sử dụng câu lệnh SQL [ST_AsMVT](https://postgis.net/docs/ST_AsMVT.html) truyền `'mvt_id'` làm tham số thứ 5 (`feature_id_name`) kèm `SELECT m.mvt_id, m.mvt_id AS mvt_id_prop, m.module_id, ...` và vùng đệm cắt ô [ST_TileEnvelope](https://postgis.net/docs/ST_TileEnvelope.html) `margin => (64.0 / 4096.0)`.
-     - Chốt kiến trúc Frontend dùng **`React / TypeScript (Next.js) + MapLibre GL JS (WebGL)`** kết nối trực tiếp vào Backend 100% Rust `Axum` ngay từ đầu Tuần 2 (giải phóng TV3 khỏi việc gỡ lỗi vòng đời bộ nhớ DOM/JS trong `wasm-bindgen`).
-     - **Cơ chế xóa "Bóng ma trạng thái" (`removeFeatureState`) và lọc mảng ID (`["in", ["id"], ...]`) trên MapLibre GL JS:** Khi người dùng chuyển sang xem một đợt bay cũ trong lịch sử (`isHistoricalView = true`), trình duyệt gọi [map.removeFeatureState](https://maplibre.org/maplibre-gl-js/docs/API/classes/Map/) `({ source: 'solar_modules', sourceLayer: 'solar_modules_layer' })` trước, nạp gói JSON lỗi siêu nhẹ (`~20 KB`) qua `setFeatureState`, đồng thời đổi biểu thức tô màu sang `["coalesce", ["feature-state", "coa_class"], 1]` (mặc định các tấm không nằm trong JSON lỗi của đợt bay cũ về `1 = Normal`, tuyệt đối không đọc lại `["get", "current_coa_class"]` của đợt bay mới nhất). Khi lọc chỉ hiển thị tấm pin lỗi ở đợt bay lịch sử, do [MapLibre Issue #6213](https://github.com/maplibre/maplibre-gl-js/issues/6213) không hỗ trợ `["feature-state", ...]` trong `setFilter`, giao diện dùng biểu thức `map.setFilter('solar-modules-fill', ['in', ['id'], ['literal', faultMvtIds]])` hoặc điều khiển `fill-opacity` trong `paint`.
+5. **Viết mới hoàn toàn Module 3 theo kiến trúc 100% Full-Stack RUST (`Axum` Backend + `Leptos CSR/WASM` Frontend + `wasm-bindgen` kết nối `MapLibre GL JS` 60 FPS + `Typst PDF` trong `spawn_blocking`):**
+   - Toàn bộ Module 3 được tổ chức thành một **Rust Workspace 3 Crates thống nhất** (`solar_shared`, `solar_backend`, `solar_frontend`), đảm bảo **an toàn kiểu dữ liệu xuyên suốt từ CSDL đến trình duyệt (`End-to-End Compile-Time Type Safety`)** mà không phải khai báo lặp lại bất kỳ struct/enum nào:
+     - **Backend (`solar_backend` — `Axum + Tokio + SQLx`):** Sử dụng câu lệnh SQL [ST_AsMVT](https://postgis.net/docs/ST_AsMVT.html) truyền `'mvt_id'` làm tham số thứ 5 (`feature_id_name`) kèm `SELECT m.mvt_id, m.mvt_id AS mvt_id_prop, m.module_id, ...`, vùng đệm cắt ô [ST_TileEnvelope](https://postgis.net/docs/ST_TileEnvelope.html) `margin => (64.0 / 4096.0)`, và kết xuất PDF bằng `Typst` trên `tokio::task::spawn_blocking`.
+     - **Frontend (`solar_frontend` — `Leptos CSR/WASM + Trunk` + Cầu nối mỏng `#[wasm_bindgen]` sang `MapLibre GL JS`):** Biên dịch trực tiếp sang mã nhị phân WebAssembly (`wasm32-unknown-unknown`) sử dụng cơ chế **Fine-Grained Reactive Signals** (không tốn chi phí diffing Virtual DOM khi nhận luồng SSE hàng trăm tấm pin cập nhật cùng lúc). Thay vì bọc dàn trải toàn bộ API DOM của MapLibre, hệ thống thiết kế một **Thin JS-Bridge (`maplibre_bridge.js`) gồm đúng 4 hàm FFI bậc cao** qua `#[wasm_bindgen]` và quản lý an toàn vòng đời callback bằng `StoredValue` + `on_cleanup` của Leptos (tránh rò rỉ bộ nhớ `Closure`).
+     - **Cơ chế xóa "Bóng ma trạng thái" (`removeFeatureState`) và lọc mảng ID trên bộ nhớ tuyến tính WASM (`["in", ["id"], ...]`):** Khi người dùng chuyển sang xem một đợt bay cũ trong lịch sử (`is_latest == false`), `solar_frontend` giải tuần tự gói JSON lỗi siêu nhẹ (`~20 KB`) thẳng vào `CampaignFaultStatesResponse` của `solar_shared` rồi gọi qua cầu nối `wasm-bindgen` để thực thi nguyên tử [map.removeFeatureState](https://maplibre.org/maplibre-gl-js/docs/API/classes/Map/) `({ source: 'solar_modules', sourceLayer: 'solar_modules_layer' })`, áp `setFeatureState` theo khóa nguyên `mvt_id` và đổi biểu thức tô màu sang `["coalesce", ["feature-state", "coa_class"], 1]` (tuyệt đối không đọc lại `["get", "current_coa_class"]` của đợt bay mới nhất). Khi lọc theo loại lỗi / CoA, do [MapLibre Issue #6213](https://github.com/maplibre/maplibre-gl-js/issues/6213) không hỗ trợ `["feature-state", ...]` trong `setFilter`, crate `solar_frontend` lọc trực tiếp danh sách `Vec<i64>` trên bộ nhớ tuyến tính WASM với tốc độ native và đẩy sang `map.setFilter('solar-modules-fill', ['in', ['id'], ['literal', faultMvtIds]])`.
 
 ---
 
@@ -89,7 +89,7 @@ Các nhà máy điện mặt trời quy mô công nghiệp tại Ninh Thuận g�
 | :--- | :--- | :--- | :--- |
 | **Thành viên 1 (TV1)**<br>**Tải trọng: ~33%**<br>*(Trưởng nhóm – Module 1)* | **Module 1: Pipeline AI 1 Nhận diện Bản đồ Ortho chính (Bắt vùng pin méo), Quản trị Chỉ mục Lưới Không gian Đa Trang trại & Xuất Bản đồ XYZ WebP / PMTiles** | 1. **Khai thác bộ `.gpkg` 4 trang trại & Nội suy vùng pin méo bằng Hệ trục Nội tại PCA Khóa Hướng theo Từng Hàng (`Row-Wise Covariance`):** Quét toàn bộ các file `.gpkg` đã vẽ bằng QGIS của 4 nhà máy, chiếu lên trục nội tại $(\vec{u}, \vec{v})$ (khóa dấu bằng hiệp phương sai từng hàng $\sum_{i \in \text{Row}} (u_i - \bar{u})(\text{ID\_Pin}_i - \overline{\text{ID\_Pin}}) > 0$) để phát hiện lỗ khuyết ở vùng méo đường ghép ảnh và nội suy đa giác bù (`Grid Gap Interpolation`).<br>2. **Huấn luyện mô hình AI 1 (Ortho-OBB Detector):** Cắt ảnh Ortho $1024 \times 1024$, tạo Augmentation biến dạng đường ghép mảnh (`SeamlineShift` + `ElasticTransform`) và huấn luyện mới hoàn toàn mô hình AI 1.<br>3. **Thư viện Chỉ mục Không gian, Điểm neo Biên Hai Đầu Dải bay & Nắn lưới dùng chung (`spatial_grid_index`):** Xây dựng cây **R-Tree / KD-Tree**, hàm trích xuất tọa độ biên lối đi / góc giàn ở hai đầu dải bay (`get_block_string_boundary_landmarks` hỗ trợ TV2 neo 2 đầu dải ảnh 31m), thuật toán **Nắn lưới Tô-pô (`Topological Snapping`)**, thuật toán **Mạng lò xo đàn hồi (`Elastic Mass-Spring`)** và phụ giúp đóng gói Docker cho `libdirp.so` ở Tuần 3.<br>4. **Kịch bản Chuyển đổi Raster Tiles (`gdal2tiles.py --xyz --exclude -z 15-21 --tiledriver=WEBP` + đóng gói `PMTiles/MBTiles`):** Xuất trước nhà máy Thuận Nam 19 ngay ngày thứ 3 của Tuần 1 để TV3 dựng Web sớm, 3 nhà máy còn lại xuất chạy nền trong Tuần 2. | - Trọng số AI 1 (`.pt`, `.onnx`) + Bảng khảo sát chọn mô hình theo VRAM.<br>- Thư viện Python `spatial_grid_index` (KD-Tree, R-Tree, Boundary Landmarks, Topological Snapping, Mass-Spring) + Bộ file `.gpkg` hoàn chỉnh 100% vùng méo.<br>- Gói `PMTiles/MBTiles` & XYZ WebP Tiles (`--exclude -z 15-21`) của 4 nhà máy.<br>- Sơ đồ Sequence/Activity của Module 1 + Chương 1 & Chương 3 (Phần 1). |
 | **Thành viên 2 (TV2)**<br>**Tải trọng: ~33%**<br>*(Phụ trách Module 2)* | **Module 2: Pipeline AI 2 Nhận diện Ảnh lẻ RGB + Phát hiện Lỗi Ảnh nhiệt (Chuẩn IEC 62446-3) & Ánh xạ Phối cảnh Gán mã `module_id`** | 1. **Chia tập Ảnh lẻ RGB & Ảnh nhiệt cách ly `15m` + Giải mã Đủ 4 Trường `DJI Thermal SDK`:** Chia tập dữ liệu tiền sơ khai theo dải không gian cách ly `15m`; bọc thư viện **DJI Thermal SDK (`dirp`)** kèm `libv_list.ini` với đủ 4 tham số (`emissivity = 0.85`, `distance = min(agl, 25.0)`, `humidity`, `reflection`) để giải mã nhiệt độ chuẩn từ `_T.JPG`, phân hạng bất thường `CoA 2 / CoA 3` (với `CoA 1 = Normal`), tính GSD nhiệt chứng minh ngưỡng $5 \times 5\text{ px/cell}$ và quy đổi $\Delta T_{\text{norm}}$ theo chuẩn IEC TS 62446-3.<br>2. **Huấn luyện mới 2 mô hình AI 2A & AI 2B:** Huấn luyện mới mô hình AI 2A (nhận diện tấm pin trên ảnh lẻ RGB) và AI 2B (nhận diện 4 lớp lỗi nhiệt `SingleHotSpot`, `MultiHotSpot`, `Bypass`, `ModuleOpenCircuit`).<br>3. **Khử méo ống kính (`DewarpData` + `cv2.undistortPoints(..., P=K)`) & Ghép cặp Nội tại RGB–Nhiệt theo Độ cao:** Kiểm tra `DewarpFlag`, quy đổi `cx_opencv = W/2 + cx_dewarp`, `cy_opencv = H/2 + cy_dewarp`, truyền `P=K` khi khử méo 4 đỉnh nhãn OBB và tính ma trận đồng trục `Dual-sensor Homography` riêng cho từng tầng độ cao (`31m`, `35m`, `42m`).<br>4. **Phép chiếu 8-DoF DLT Homography (Nội suy Song phương Hai đầu Dải bay `Bidirectional Strip Anchoring` với `4-DoF/6-DoF` liên khung), Ghép cặp Hungarian & Khử trùng lặp Đa góc nhìn:** Khóa cứng 2 ảnh đầu/cuối dải bay thấy biên lối đi, nội suy song phương bằng biến đổi `4-DoF Similarity / 6-DoF Affine` liên khung kèm kẹp tâm RTK ($\pm 10\text{ cm}$) để chống trôi dạt tỷ lệ ở giữa dãy trước khi giải `8-DoF DLT Homography (Hartley)`, **Hungarian Hai Ngưỡng** và gom cụm khử trùng lặp đa ảnh. | - Trọng số AI 2A & AI 2B (`.pt`, `.onnx`) + Bảng khảo sát mô hình & Confusion Matrix.<br>- Module giải mã `DJI Thermal SDK` (4 tham số + `libv_list.ini`) + Khử méo `DewarpData` (`P=K`) + Ghép cặp RGB–Nhiệt.<br>- Module chiếu `8-DoF DLT Homography` (Bidirectional Strip Anchoring) + `Hungarian Matching` + `Multi-View Deduplication`.<br>- Sơ đồ Sequence/Activity của Module 2 + Chương 3 (Phần 2). |
-| **Thành viên 3 (TV3)**<br>**Tải trọng: ~34%**<br>*(Phụ trách Module 3)* | **Module 3: Thiết kế PTTKHT 6 Bước, CSDL PostGIS (`ST_AsMVT` + Trigger An toàn Thời gian) & Phần mềm Web Quản trị Bản sao số (`Rust Axum` + `MapLibre WebGL` + `Typst PDF`)** | 1. **Chuẩn hóa Hồ sơ 6 bước PTTKHT & CSDL PostGIS 7 bảng:** Thiết kế Use Case, ERD 7 bảng (có khóa `mvt_id BIGSERIAL`, `current_coa_class DEFAULT 1`, các cột môi trường chuẩn IEC 62446-3, `dewarp_applied_in_camera`, ràng buộc `UNIQUE(campaign_id, module_id, fault_class)` và **PostgreSQL Trigger kiểm tra `MAX(flight_date)` + ưu tiên độ nghiêm trọng lỗi**).<br>2. **Backend 100% Rust (`Axum` + `SQLx` + `PostGIS Dynamic MVT` + `Typst PDF`):** Viết mới hoàn toàn Backend bằng Rust; dùng hàm nội tại **`ST_AsMVT(..., 'mvt_id')` (SELECT kèm `mvt_id AS mvt_id_prop`) và `ST_TileEnvelope(..., margin => 64.0/4096.0)`** phát luồng Vector Tiles (`.mvt` `< 30 KB/tile`), cung cấp API JSON trạng thái lỗi lịch sử (`GET /api/campaigns/{id}/fault_states`), dựng khung `Redis Worker` phụ giúp TV2, và xuất biên bản bảo trì PDF bằng **`Typst`** trong `tokio::task::spawn_blocking`.<br>3. **Giao diện Web Quản trị 60 FPS (`React / TypeScript + MapLibre GL JS`):** Chốt kiến trúc Frontend `React/TypeScript + MapLibre GL JS (WebGL)` nối trực tiếp vào Backend Rust `Axum` ngay từ đầu Tuần 2; dùng khóa nguyên `mvt_id` cho `setFeatureState`, gọi `removeFeatureState` + đổi fallback style khi xem lịch sử đợt bay (chống bug "bóng ma trạng thái") và lọc theo mảng `['in', ['id'], ['literal', faultMvtIds]]`. | - Bộ bản vẽ 6 bước PTTKHT hoàn chỉnh.<br>- Docker PostGIS 7 bảng (kèm Trigger kiểm tra `MAX(flight_date)`) + Redis + Backend 100% Rust `Axum` (`ST_AsMVT` + `Typst PDF`).<br>- Giao diện Web Quản trị Bản sao số chạy mượt 60 FPS.<br>- Chương 2 PTTKHT & Kịch bản Demo trực tiếp. |
+| **Thành viên 3 (TV3)**<br>**Tải trọng: ~34%**<br>*(Phụ trách Module 3)* | **Module 3: Thiết kế PTTKHT 6 Bước, CSDL PostGIS (`ST_AsMVT` + Trigger An toàn Thời gian) & Phần mềm Web Quản trị Bản sao số 100% Full-Stack Rust (`Axum` + `Leptos WASM` + `MapLibre WebGL` + `Typst PDF`)** | 1. **Chuẩn hóa Hồ sơ 6 bước PTTKHT & CSDL PostGIS 7 bảng:** Thiết kế Use Case, ERD 7 bảng (có khóa `mvt_id BIGSERIAL`, `current_coa_class DEFAULT 1`, các cột môi trường chuẩn IEC 62446-3, `dewarp_applied_in_camera`, ràng buộc `UNIQUE(campaign_id, module_id, fault_class)` và **PostgreSQL Trigger bắt đủ `INSERT/UPDATE/DELETE` kiểm tra `MAX(flight_date)` + ưu tiên độ nghiêm trọng lỗi**).<br>2. **Backend 100% Rust (`solar_backend` — `Axum` + `SQLx` + `PostGIS Dynamic MVT` + `Typst PDF`):** Viết mới hoàn toàn Backend bằng Rust; dùng hàm nội tại **`ST_AsMVT(..., 'mvt_id')` (SELECT kèm `mvt_id AS mvt_id_prop`) và `ST_TileEnvelope(..., margin => 64.0/4096.0)`** phát luồng Vector Tiles (`.mvt` `< 30 KB/tile`), cung cấp API JSON trạng thái lỗi lịch sử (`GET /api/campaigns/{id}/fault_states`), dựng khung `Redis Worker` phụ giúp TV2, và xuất biên bản bảo trì PDF bằng **`Typst`** trong `tokio::task::spawn_blocking`.<br>3. **Giao diện WebAssembly 60 FPS 100% Rust (`solar_frontend` — `Leptos CSR/WASM + Trunk` + `wasm-bindgen` MapLibre GL JS):** Xây dựng crate `solar_frontend` dùng chung trực tiếp `solar_shared` với Backend (`End-to-End Type Safety`); điều khiển `MapLibre GL JS (WebGL)` qua cầu nối mỏng `#[wasm_bindgen]` gồm 4 hàm FFI bậc cao, dùng khóa nguyên `mvt_id` cho `setFeatureState`, gọi `removeFeatureState` + đổi fallback style khi xem lịch sử đợt bay (chống bug "bóng ma trạng thái") và lọc `Vec<i64>` tốc độ native trên WASM truyền vào `['in', ['id'], ['literal', faultMvtIds]]`. | - Bộ bản vẽ 6 bước PTTKHT hoàn chỉnh.<br>- Docker PostGIS 7 bảng + Redis + Workspace 3 Crates 100% Rust (`solar_shared`, `solar_backend`, `solar_frontend`).<br>- Giao diện WebAssembly (`Leptos` + `MapLibre WebGL`) chạy mượt 60 FPS.<br>- Chương 2 PTTKHT & Kịch bản Demo trực tiếp. |
 
 ---
 
@@ -103,36 +103,39 @@ Các nhà máy điện mặt trời quy mô công nghiệp tại Ninh Thuận g�
 5. **Bước 5 (Sơ đồ Kiến trúc Clean Architecture):** Tách biệt 4 tầng (Presentation WebGL 60 FPS $\rightarrow$ Application Rust Axum + Typst `spawn_blocking` $\rightarrow$ Domain Spatial & AI Engine $\rightarrow$ Infrastructure PostGIS R-Tree & Redis).
 6. **Bước 6 (Hiện thực hóa & Kiểm thử Tích hợp sớm từ cuối Tuần 3):** Nối thông Mock Pipeline ngay cuối Tuần 3 trước khi nạp trọng số AI thật ở Tuần 4–5.
 
-### 3.2. Sơ đồ Thực thể Liên kết (ERD 7 Bảng Cốt lõi — Đã chuẩn hóa `CoA 1 = Normal`, `mvt_id_prop` & Trigger Chống Ghi Đè Đợt Bay Cũ)
-1. `solar_plants`:
-   - `id` (PK, SERIAL), `plant_code` (VARCHAR UNIQUE: `TN19`, `BIM2`, `TNDL`, `TT12`), `name`, `crs_epsg` (INT DEFAULT 32649), `aoi_geom` (GEOMETRY(Polygon, 32649)), `raster_tile_url_template` (TEXT), `created_at`.
-2. `plant_blocks_strings`:
-   - `id` (PK, SERIAL), `plant_id` (FK), `block_code` (VARCHAR), `string_code` (VARCHAR), `pca_axis_u_x` (DOUBLE PRECISION), `pca_axis_u_y` (DOUBLE PRECISION — vector chỉ phương $\vec{u}$ đã khóa dấu theo tương quan từng hàng `Row_ID`), `row_count` (SMALLINT DEFAULT 4), `expected_modules` (INT).
-3. `solar_modules` *(Bảng định danh gốc Digital Twin của cả 4 nhà máy — Chuẩn hóa `current_coa_class DEFAULT 1` theo IEC TS 62446-3)*:
-   - `module_id` (PK, VARCHAR, ví dụ `tn19_block1_string4_00458`), **`mvt_id`** (BIGSERIAL UNIQUE — ID số nguyên dương duy nhất dùng làm top-level Feature ID cho Vector Tiles `.mvt` và `setFeatureState`), `plant_id` (FK), `block_string_id` (FK), `row_id` (SMALLINT 1..4), `pin_index` (INT `ID_Pin`).
-   - `geom` (GEOMETRY(Polygon, 32649) — gắn chỉ mục không gian `CREATE INDEX idx_modules_geom_gist ON solar_modules USING GIST (geom)`).
-   - `centroid_x` (DOUBLE PRECISION), `centroid_y` (DOUBLE PRECISION).
+### 3.2. Sơ đồ Thực thể Liên kết (ERD 7 Bảng Cốt lõi Chuẩn 3NF — Đã chuẩn hóa `CoA 1 = Normal`, `mvt_id_prop` & Trigger An toàn `INSERT / UPDATE / DELETE`)
+*(Ghi chú kiến trúc dữ liệu V6.1: Các phát hiện thô trên từng khung hình trước bước khử trùng lặp đa góc nhìn được gom cụm trực tiếp trong bộ nhớ / tệp Parquet trung gian của Python Worker và chỉ UPSERT bản ghi tinh gọn cuối cùng vào `module_inspection_logs`, giúp CSDL PostGIS giữ đúng 7 bảng chuẩn 3NF và tối ưu tốc độ truy vấn).*
+
+1. `solar_plants` *(Nhà máy điện mặt trời)*:
+   - `id` (PK, SERIAL), `plant_code` (VARCHAR(16) UNIQUE CHECK IN `('TN19', 'BIM2', 'TNDL', 'TT12')`), `plant_name` (VARCHAR(128)), `capacity_mwp` (DOUBLE PRECISION), `crs_epsg` (INT DEFAULT 32649), `pmtiles_url` (TEXT NOT NULL), `raster_tile_url_template` (TEXT), `boundary_geom` (GEOMETRY(MultiPolygon, 32649) — chỉ mục `GIST`), `created_at` (TIMESTAMPTZ DEFAULT NOW()).
+2. `solar_blocks` *(Khu vực / Block Inverter)*:
+   - `id` (PK, SERIAL), `plant_id` (FK $\rightarrow$ `solar_plants.id` ON DELETE CASCADE), `block_code` (VARCHAR(32)), `geom` (GEOMETRY(MultiPolygon, 32649) — chỉ mục `GIST`), ràng buộc `UNIQUE (plant_id, block_code)`.
+3. `solar_strings` *(Dãy bàn pin & Hệ trục Nội tại PCA)*:
+   - `id` (PK, SERIAL), `block_id` (FK $\rightarrow$ `solar_blocks.id` ON DELETE CASCADE), `string_code` (VARCHAR(32)), `tilt_deg` (DOUBLE PRECISION DEFAULT 12.0), `azimuth_deg` (DOUBLE PRECISION DEFAULT 180.0), `pca_axis_u_x` (DOUBLE PRECISION), `pca_axis_u_y` (DOUBLE PRECISION — vector chỉ phương $\vec{u}$ đã khóa dấu theo tương quan từng hàng `Row_ID`), `row_count` (SMALLINT DEFAULT 4), `expected_modules` (INT), `geom` (GEOMETRY(Polygon, 32649) — chỉ mục `GIST`), ràng buộc `UNIQUE (block_id, string_code)`.
+4. `solar_modules` *(Bảng định danh gốc Digital Twin của cả 4 nhà máy — Chuẩn hóa `current_coa_class DEFAULT 1` theo IEC TS 62446-3)*:
+   - `module_id` (PK, VARCHAR(64), ví dụ `tn19_block1_string4_00458`), **`mvt_id`** (BIGSERIAL UNIQUE NOT NULL — ID số nguyên dương duy nhất dùng làm top-level Feature ID cho Vector Tiles `.mvt` và `setFeatureState`), `plant_id` (FK), `block_id` (FK), `string_id` (FK), `row_id` (SMALLINT CHECK `row_id BETWEEN 1 AND 6`), `pin_index` (INT CHECK `pin_index > 0`).
    - `is_distorted_recovered` (BOOLEAN DEFAULT FALSE — đánh dấu tấm pin vùng méo đường ghép ảnh được AI 1 + Topological Snapping khôi phục).
-   - `current_health_status` (VARCHAR DEFAULT `'NORMAL'`), **`current_coa_class`** (SMALLINT **DEFAULT `1`** CHECK (`current_coa_class IN (1, 2, 3)`) — trong đó `1 = CoA 1 (Normal / No abnormality)`, `2 = CoA 2 (Thermal abnormality)`, `3 = CoA 3 (Safety-relevant abnormality)` theo đúng chuẩn IEC TS 62446-3).
-4. `flight_campaigns` *(Quản lý các lần bay khảo sát — Đủ 4 tham số môi trường cho `DJI Thermal SDK` & IEC TS 62446-3)*:
-   - `id` (PK, UUID), `plant_id` (FK), `campaign_name`, `flight_date` (TIMESTAMPTZ NOT NULL), `uav_camera_model` (VARCHAR: `DJI_ZH20T`, `DJI_M2EA`, `DJI_P1`), `planned_altitude_m` (FLOAT), `recorded_altitude_m` (FLOAT: `87.0, 41.9, 34.9, 30.9`), `gsd_rgb_cm` (FLOAT), `gsd_thermal_cm` (FLOAT).
-   - **`irradiance_wm2`** (FLOAT — Cường độ bức xạ mặt phẳng giàn pin $G_{\text{POA}} \ge 600\text{ W/m}^2$), **`wind_speed_ms`** (FLOAT), **`ambient_temp_c`** (FLOAT), **`relative_humidity_pct`** (FLOAT **DEFAULT 70.0**), **`reflected_temp_c`** (FLOAT **DEFAULT 5.0** — Nhiệt độ bức xạ biểu kiến nền trời quang/môi trường hoặc đọc trực tiếp từ R-JPEG qua `dirp_get_measurement_params`), **`emissivity`** (FLOAT **DEFAULT 0.85** — Hệ số phát xạ kính cường lực mặt trước theo IEC TS 62446-3).
-   - `status` (`UPLOADED`, `PROCESSING_AI`, `COMPLETED`, `FAILED`).
-5. `raw_image_pairs` *(Có cờ `dewarp_applied_in_camera` và chỉ số dải bay `strip_id`, `strip_sequence_idx`)*:
-   - `id` (PK, UUID), `campaign_id` (FK), `rgb_filename` (`_W.JPG`), `thermal_filename` (`_T.JPG`), `strip_id` (VARCHAR), `strip_sequence_idx` (INT — thứ tự ảnh liên tiếp trong dải bay phục vụ nội suy song phương hai đầu dải bay), `gps_x_utm` (DOUBLE PRECISION), `gps_y_utm` (DOUBLE PRECISION), `recorded_agl_m` (FLOAT), `gimbal_yaw` (FLOAT), `gimbal_pitch` (FLOAT), `rtk_fix_flag` (SMALLINT).
-   - **`dewarp_applied_in_camera`** (BOOLEAN DEFAULT FALSE — đọc từ `DewarpFlag` trong XMP), `dewarp_params_json` (JSONB — lưu $f_x, f_y, c_{x,\text{opencv}}, c_{y,\text{opencv}}, k_1..k_4, p_1, p_2$).
-6. `ai_raw_detections` *(Lưu toàn bộ các phát hiện thô trên từng khung ảnh trước khi gom cụm khử trùng lặp)*:
-   - `id` (PK, UUID), `campaign_id` (FK), `image_pair_id` (FK NULLABLE), `pipeline_type` (`ORTHO_PANEL`, `SINGLE_RGB_PANEL`, `THERMAL_FAULT`), `class_label` (VARCHAR), `confidence` (FLOAT), `obb_pixel_coords` (JSONB), `dist_to_image_center_px` (FLOAT — khoảng cách tới tâm quang học $(W/2, H/2)$ để chọn góc nhìn nadir nhất), `temp_max_c` (FLOAT), `temp_mean_c` (FLOAT), `temp_delta_measured_c` (FLOAT), `temp_delta_norm_1000wm2_c` (FLOAT).
-7. `module_inspection_logs` *(Bảng kết quả chẩn đoán chính thức sau khi đã gom cụm khử trùng lặp đa góc nhìn — Chỉ nhận `iec_coa_class IN (2, 3)` kèm `om_priority`)*:
-   - `id` (PK, UUID), `campaign_id` (FK), `module_id` (FK $\rightarrow$ `solar_modules.module_id`), `best_image_pair_id` (FK — ảnh có góc nhìn gần tâm quang học nhất), `best_detection_id` (FK), `observation_count` (SMALLINT — số ảnh liên tiếp cùng nhìn thấy lỗi này).
-   - `fault_class` (`SingleHotSpot`, `MultiHotSpot`, `Bypass`, `ModuleOpenCircuit`), **`iec_coa_class`** (SMALLINT CHECK (`iec_coa_class IN (2, 3)`) — phân hạng bất thường `CoA 2` hoặc `CoA 3` theo hình thái lỗi + $\Delta T_{\text{measured}}$ chuẩn IEC TS 62446-3), **`om_priority`** (VARCHAR CHECK (`om_priority IN ('LOW', 'MEDIUM', 'HIGH')`) — độ ưu tiên bảo trì O&M nội bộ), `temp_max_c` (FLOAT), `temp_delta_measured_c` (FLOAT), `temp_delta_norm_1000wm2_c` (FLOAT).
-   - `projected_geom` (GEOMETRY(Polygon, 32649)), `spatial_iou` (FLOAT), `centroid_error_cm` (FLOAT), `hungarian_margin` (FLOAT).
-   - `qc_status` (`AUTO_VERIFIED`, `PENDING_QC`, `HUMAN_CONFIRMED`, `HUMAN_CORRECTED`), `crop_rgb_url` (TEXT), `crop_thermal_url` (TEXT), `created_at`.
-   - **Ràng buộc duy nhất:** `UNIQUE (campaign_id, module_id, fault_class)`.
-   - **Cơ chế Đồng bộ Ngược An toàn Thời gian & Xử lý Đa lỗi (`trg_sync_module_health_after_inspection`):**
+   - `current_health_status` (VARCHAR(32) DEFAULT `'NORMAL'` CHECK IN `('NORMAL', 'SingleHotSpot', 'MultiHotSpot', 'Bypass', 'ModuleOpenCircuit')`), **`current_coa_class`** (SMALLINT **DEFAULT `1`** CHECK (`current_coa_class IN (1, 2, 3)`) — trong đó `1 = CoA 1 (Normal / No abnormality)`, `2 = CoA 2 (Thermal abnormality)`, `3 = CoA 3 (Safety-relevant abnormality)` theo đúng chuẩn IEC TS 62446-3).
+   - `centroid_geom` (GEOMETRY(Point, 32649) — chỉ mục `GIST`), `geom` (GEOMETRY(Polygon, 32649) — chỉ mục `idx_solar_modules_geom USING GIST (geom)` và `idx_solar_modules_plant_mvt (plant_id, mvt_id)`).
+5. `flight_campaigns` *(Quản lý các lần bay khảo sát — Đủ 4 tham số môi trường cho `DJI Thermal SDK` & IEC TS 62446-3)*:
+   - `id` (PK, UUID), `plant_id` (FK), `campaign_name` (VARCHAR(128)), `flight_date` (TIMESTAMPTZ NOT NULL), `uav_camera_model` (VARCHAR(32) CHECK IN `('DJI_ZH20T', 'DJI_M2EA', 'DJI_P1')`), `planned_altitude_m` (DOUBLE PRECISION), `recorded_altitude_m` (DOUBLE PRECISION), `gsd_rgb_cm` (DOUBLE PRECISION), `gsd_thermal_cm` (DOUBLE PRECISION).
+   - **`irradiance_wm2`** (DOUBLE PRECISION DEFAULT 850.0 — Cường độ bức xạ mặt phẳng giàn pin $G_{\text{POA}} \ge 600\text{ W/m}^2$), **`ambient_temp_c`** (DOUBLE PRECISION DEFAULT 32.0), **`wind_speed_ms`** (DOUBLE PRECISION DEFAULT 2.5), **`relative_humidity_pct`** (DOUBLE PRECISION **DEFAULT 70.0**), **`reflected_temp_c`** (DOUBLE PRECISION **DEFAULT 5.0** — Nhiệt độ bức xạ biểu kiến nền trời quang/môi trường hoặc đọc trực tiếp từ R-JPEG qua `dirp_get_measurement_params`), **`emissivity`** (DOUBLE PRECISION **DEFAULT 0.85** — Hệ số phát xạ kính cường lực mặt trước theo IEC TS 62446-3).
+   - `status` (VARCHAR(32) DEFAULT `'PROCESSING'` CHECK IN `('PENDING', 'UPLOADED', 'PROCESSING', 'PROCESSING_AI', 'COMPLETED', 'FAILED')`), `created_at` (TIMESTAMPTZ DEFAULT NOW()).
+6. `raw_image_pairs` *(Cặp ảnh thô RGB + Nhiệt theo dải bay — Lưu khoảng cách Laser LRF, cờ `DewarpFlag` và thứ tự `Bidirectional Strip Anchoring`)*:
+   - `id` (PK, UUID), `campaign_id` (FK), `strip_id` (VARCHAR(64)), `strip_sequence_idx` (INT — thứ tự ảnh liên tiếp trong dải bay phục vụ nội suy song phương hai đầu dải bay), `rgb_path` (TEXT NOT NULL — `_W.JPG`), `thermal_path` (TEXT — `_T.JPG`), `recorded_agl_m` (DOUBLE PRECISION), `lrf_target_distance_m` (DOUBLE PRECISION — khoảng cách đo xa Laser trên `ZH20T`), `gimbal_yaw` (DOUBLE PRECISION), `gimbal_pitch` (DOUBLE PRECISION), `rtk_fix_flag` (SMALLINT DEFAULT 50).
+   - **`dewarp_applied_in_camera`** (BOOLEAN **DEFAULT TRUE** — 100% ảnh khảo sát `ZH20T` & `M2EA` đã khử méo sẵn trong camera; chỉ kích hoạt nhánh dự phòng `cv2.undistortPoints(..., P=K)` khi `DewarpFlag == 0`), `dewarp_params` (JSONB — lưu $f_x, f_y, c_{x,\text{opencv}}, c_{y,\text{opencv}}, k_1..k_3, p_1, p_2$), `camera_center_geom` (GEOMETRY(Point, 32649) — chỉ mục `GIST`).
+7. `module_inspection_logs` *(Bảng kết quả chẩn đoán chính thức sau khi đã gom cụm khử trùng lặp đa góc nhìn & Hậu kiểm QC — Chỉ nhận `iec_coa_class IN (2, 3)` kèm `om_priority`)*:
+   - `id` (PK, UUID), `campaign_id` (FK), `module_id` (FK $\rightarrow$ `solar_modules.module_id`), `best_image_pair_id` (FK $\rightarrow$ `raw_image_pairs.id` ON DELETE SET NULL — ảnh có góc nhìn gần tâm quang học nadir nhất), `observation_count` (SMALLINT DEFAULT 1 — số ảnh liên tiếp cùng nhìn thấy lỗi này).
+   - `fault_class` (VARCHAR(32) CHECK IN `('SingleHotSpot', 'MultiHotSpot', 'Bypass', 'ModuleOpenCircuit')`), **`iec_coa_class`** (SMALLINT CHECK (`iec_coa_class IN (2, 3)`)), **`om_priority`** (VARCHAR(16) CHECK (`om_priority IN ('LOW', 'MEDIUM', 'HIGH')`)), `confidence` (DOUBLE PRECISION), `temp_max_c` (DOUBLE PRECISION), `temp_median_ref_c` (DOUBLE PRECISION), `temp_delta_measured_c` (DOUBLE PRECISION), `temp_delta_norm_1000wm2_c` (DOUBLE PRECISION).
+   - `spatial_iou` (DOUBLE PRECISION), `centroid_error_cm` (DOUBLE PRECISION), `hungarian_margin` (DOUBLE PRECISION), `anchoring_mode` (VARCHAR(32) DEFAULT `'BIDIRECTIONAL'` CHECK IN `('BIDIRECTIONAL', 'UNIDIRECTIONAL_RTK_CLAMPED')`).
+   - `qc_status` (VARCHAR(32) DEFAULT `'AUTO_VERIFIED'` CHECK IN `('AUTO_VERIFIED', 'PENDING_QC', 'HUMAN_CONFIRMED', 'HUMAN_CORRECTED', 'QC_REJECTED')`), `reviewer_note` (TEXT), `crop_rgb_url` (TEXT), `crop_thermal_url` (TEXT), `bbox_thermal_px` (JSONB NOT NULL), `hotspot_geom` (GEOMETRY(Polygon, 32649)), `updated_at` (TIMESTAMPTZ DEFAULT NOW()).
+   - **Ràng buộc duy nhất:** `CONSTRAINT uq_campaign_module_fault UNIQUE (campaign_id, module_id, fault_class)`.
+   - **Cơ chế Đồng bộ Ngược An toàn Thời gian (`INSERT / UPDATE / DELETE`) & Xử lý Đa lỗi (`02_triggers.sql`):**
      ```sql
-     CREATE OR REPLACE FUNCTION fn_sync_module_health_after_inspection()
-     RETURNS TRIGGER AS $$
+     CREATE OR REPLACE FUNCTION fn_recompute_single_module_health(
+         p_campaign_id UUID,
+         p_module_id VARCHAR
+     ) RETURNS VOID AS $$
      DECLARE
          v_plant_id INT;
          v_camp_date TIMESTAMPTZ;
@@ -140,17 +143,23 @@ Các nhà máy điện mặt trời quy mô công nghiệp tại Ninh Thuận g�
          v_top_fault VARCHAR;
          v_top_coa SMALLINT;
      BEGIN
+         IF p_module_id IS NULL THEN
+             RETURN;
+         END IF;
+
          SELECT plant_id, flight_date INTO v_plant_id, v_camp_date
-         FROM flight_campaigns WHERE id = NEW.campaign_id;
+         FROM flight_campaigns WHERE id = p_campaign_id;
 
          SELECT MAX(flight_date) INTO v_max_date
          FROM flight_campaigns WHERE plant_id = v_plant_id;
 
-         -- Chỉ đồng bộ vào bảng solar_modules nếu đây là đợt bay mới nhất của nhà máy
+         -- Chỉ cập nhật bảng gốc solar_modules nếu sự kiện thuộc đợt bay mới nhất của nhà máy
          IF v_camp_date = v_max_date THEN
              SELECT fault_class, iec_coa_class INTO v_top_fault, v_top_coa
              FROM module_inspection_logs
-             WHERE campaign_id = NEW.campaign_id AND module_id = NEW.module_id
+             WHERE campaign_id = p_campaign_id
+               AND module_id = p_module_id
+               AND qc_status <> 'QC_REJECTED'
              ORDER BY iec_coa_class DESC,
                       CASE fault_class
                           WHEN 'ModuleOpenCircuit' THEN 4
@@ -161,53 +170,103 @@ Các nhà máy điện mặt trời quy mô công nghiệp tại Ninh Thuận g�
                       temp_delta_measured_c DESC
              LIMIT 1;
 
+             -- Nếu không còn lỗi hợp lệ nào (do DELETE hoặc QC_REJECTED), tự động trả về NORMAL & CoA 1
              UPDATE solar_modules
              SET current_health_status = COALESCE(v_top_fault, 'NORMAL'),
                  current_coa_class = COALESCE(v_top_coa, 1)
-             WHERE module_id = NEW.module_id;
+             WHERE module_id = p_module_id;
          END IF;
-         RETURN NEW;
      END;
      $$ LANGUAGE plpgsql;
+
+     CREATE OR REPLACE FUNCTION fn_sync_module_health_after_inspection()
+     RETURNS TRIGGER AS $$
+     BEGIN
+         IF TG_OP = 'DELETE' THEN
+             PERFORM fn_recompute_single_module_health(OLD.campaign_id, OLD.module_id);
+             RETURN OLD;
+         ELSIF TG_OP = 'UPDATE' THEN
+             IF OLD.module_id IS DISTINCT FROM NEW.module_id THEN
+                 PERFORM fn_recompute_single_module_health(OLD.campaign_id, OLD.module_id);
+             END IF;
+             PERFORM fn_recompute_single_module_health(NEW.campaign_id, NEW.module_id);
+             RETURN NEW;
+         ELSE -- INSERT
+             PERFORM fn_recompute_single_module_health(NEW.campaign_id, NEW.module_id);
+             RETURN NEW;
+         END IF;
+     END;
+     $$ LANGUAGE plpgsql;
+
+     DROP TRIGGER IF EXISTS trg_sync_module_health_after_inspection ON module_inspection_logs;
+     CREATE TRIGGER trg_sync_module_health_after_inspection
+     AFTER INSERT OR UPDATE OR DELETE ON module_inspection_logs
+     FOR EACH ROW EXECUTE FUNCTION fn_sync_module_health_after_inspection();
      ```
 
-### 3.3. Truy vấn SQL Vector Tiles Động (`ST_AsMVT`) & Logic Chuyển đổi Đợt bay Lịch sử Không Bị "Bóng ma Trạng thái" trên MapLibre GL JS
+### 3.3. Hàm SQL Vector Tiles Động (`03_mvt_funcs.sql` — `ST_AsMVT`) & Logic Chuyển đổi Đợt bay Lịch sử Không Bị "Bóng ma Trạng thái" trên MapLibre GL JS
 ```sql
-SELECT ST_AsMVT(tile, 'solar_modules_layer', 4096, 'geom', 'mvt_id') AS mvt_binary
-FROM (
-    SELECT 
-        m.mvt_id,
-        m.mvt_id AS mvt_id_prop,
-        m.module_id,
-        m.row_id,
-        m.pin_index,
-        m.is_distorted_recovered,
-        m.current_health_status,
-        m.current_coa_class,
-        ST_AsMVTGeom(
-            ST_Transform(m.geom, 3857),
-            ST_TileEnvelope($1, $2, $3),
-            4096, 64, true
-        ) AS geom
-    FROM solar_modules m
-    WHERE m.plant_id = $4
-      AND m.geom && ST_Transform(
-          ST_TileEnvelope($1, $2, $3, margin => (64.0 / 4096.0)),
-          32649
-      )
-) AS tile
-WHERE geom IS NOT NULL;
+CREATE OR REPLACE FUNCTION get_solar_modules_mvt(
+    p_z INT,
+    p_x INT,
+    p_y INT,
+    p_plant_id INT
+) RETURNS BYTEA AS $$
+DECLARE
+    v_mvt BYTEA;
+BEGIN
+    SELECT ST_AsMVT(tile, 'solar_modules_layer', 4096, 'geom', 'mvt_id') INTO v_mvt
+    FROM (
+        SELECT
+            m.mvt_id,
+            m.mvt_id AS mvt_id_prop,
+            m.module_id,
+            m.row_id,
+            m.pin_index,
+            m.is_distorted_recovered,
+            m.current_health_status,
+            m.current_coa_class,
+            ST_AsMVTGeom(
+                ST_Transform(m.geom, 3857),
+                ST_TileEnvelope(p_z, p_x, p_y),
+                4096,
+                64,
+                true
+            ) AS geom
+        FROM solar_modules m
+        WHERE m.plant_id = p_plant_id
+          AND m.geom && ST_Transform(
+              ST_TileEnvelope(p_z, p_x, p_y, margin => (64.0 / 4096.0)),
+              32649
+          )
+    ) AS tile
+    WHERE geom IS NOT NULL;
+
+    RETURN COALESCE(v_mvt, ''::BYTEA);
+END;
+$$ LANGUAGE plpgsql STABLE PARALLEL SAFE;
 ```
-- **Giải pháp triệt tiêu hoàn toàn Bug "Bóng ma trạng thái" (`Ghost State`) & Giới hạn `setFilter` trên MapLibre GL JS:**
-  1. Khi người dùng chuyển sang xem một đợt bay cũ trong lịch sử (`isHistoricalView = true`), trình duyệt gọi `map.removeFeatureState({ source: 'solar_modules', sourceLayer: 'solar_modules_layer' })` để xóa sạch trạng thái cũ, nạp gói JSON lỗi siêu nhẹ (`~20 KB`) của đợt bay đó qua `map.setFeatureState({ source: 'solar_modules', sourceLayer: 'solar_modules_layer', id: item.mvt_id }, { coa_class: item.iec_coa_class, fault_class: item.fault_class })`, và cập nhật biểu thức tô màu dùng fallback `1` (Normal) thay vì đọc cột `current_coa_class` của đợt bay mới nhất:
-     ```javascript
-     const activeCoaExpr = isHistoricalView
-       ? ["coalesce", ["feature-state", "coa_class"], 1]
-       : ["coalesce", ["feature-state", "coa_class"], ["get", "current_coa_class"]];
+- **Giải pháp triệt tiêu hoàn toàn Bug "Bóng ma trạng thái" (`Ghost State`) & Giới hạn `setFilter` qua cầu nối `Leptos WASM <-> wasm-bindgen <-> MapLibre GL JS`:**
+  1. Khi người dùng chuyển sang xem một đợt bay cũ trong lịch sử (`!resp.is_latest`), `solar_frontend` (`Leptos`) nhận gói JSON lỗi siêu nhẹ (`~20 KB`) đã deserialize chuẩn kiểu `CampaignFaultStatesResponse` từ `solar_shared` và gọi hàm cầu nối `#[wasm_bindgen] apply_campaign_fault_states(resp.is_latest, faults_js)`: bên phía WebGL xóa sạch trạng thái cũ bằng `map.removeFeatureState({ source: 'solar_modules', sourceLayer: 'solar_modules_layer' })`, nạp loạt `map.setFeatureState` theo khóa nguyên `mvt_id`, và cập nhật biểu thức tô màu dùng fallback `1` (Normal) thay vì đọc cột `current_coa_class` của đợt bay mới nhất:
+     ```rust
+     // Trong crates/solar_frontend (Leptos Reactive Effect)
+     let faults_js = serde_wasm_bindgen::to_value(&resp.faults).unwrap();
+     apply_campaign_fault_states(resp.is_latest, faults_js);
+     // Bên trong maplibre_bridge.js:
+     // const activeCoaExpr = isLatest
+     //   ? ["coalesce", ["feature-state", "coa_class"], ["get", "current_coa_class"]]
+     //   : ["coalesce", ["feature-state", "coa_class"], 1];
      ```
-  2. Khi người dùng bật bộ lọc *"Chỉ hiện tấm pin lỗi CoA 3 / Loại lỗi X"*, vì MapLibre GL JS không cho phép dùng `["feature-state", ...]` bên trong `map.setFilter` ([MapLibre Issue #6213](https://github.com/maplibre/maplibre-gl-js/issues/6213)), giao diện lọc danh sách `mvt_id` thỏa mãn điều kiện ngay trên mảng JSON trong bộ nhớ và gọi:
-     ```javascript
-     map.setFilter('solar-modules-fill', ['in', ['id'], ['literal', filteredMvtIds]]);
+  2. Khi người dùng bật bộ lọc *"Chỉ hiện tấm pin lỗi CoA 3 / Loại lỗi X"*, vì MapLibre GL JS không cho phép dùng `["feature-state", ...]` bên trong `map.setFilter` ([MapLibre Issue #6213](https://github.com/maplibre/maplibre-gl-js/issues/6213)), `solar_frontend` lọc trực tiếp mảng `mvt_id` ngay trong bộ nhớ tuyến tính WASM của Rust rồi truyền qua FFI sang `map.setFilter`:
+     ```rust
+     let filtered_ids: Vec<f64> = current_faults.get()
+         .iter()
+         .filter(|f| active_filter.matches(f))
+         .map(|f| f.mvt_id as f64) // An toàn trong miền số nguyên chính xác 53-bit của JS Number
+         .collect();
+     apply_coa_or_fault_filter(&filtered_ids, false);
+     // Bên trong maplibre_bridge.js:
+     // map.setFilter('solar-modules-fill', ['in', ['id'], ['literal', Array.from(filteredIds)]]);
      ```
 
 ---
@@ -256,7 +315,7 @@ WHERE geom IS NOT NULL;
    - **Phần chung:** Khảo sát nghiệp vụ O&M nhà máy điện mặt trời theo chuẩn IEC TS 62446-3, xác định bài toán Đầu vào – Đầu ra, thiết kế kiến trúc tổng thể hệ thống Bản sao số và kiểm thử tích hợp toàn hệ thống.
    - **Sinh viên 1 (Module 1 – 33%):** Khai thác bộ tệp `.gpkg` của 4 trang trại, xây dựng thuật toán nội suy vùng tấm pin bị méo theo hệ trục nội tại PCA khóa hướng từng hàng; huấn luyện mô hình AI 1 (Ortho-OBB Detector) bắt vùng pin méo trên bản đồ trực giao chính; xây dựng thư viện chỉ mục không gian dùng chung `spatial_grid_index` (R-Tree/KD-Tree, trích xuất điểm neo biên hai đầu dải bay `get_block_string_boundary_landmarks`, nắn lưới tô-pô `Topological Snapping`, mạng lò xo đàn hồi `Elastic Mass-Spring`) và xuất bản đồ nền `XYZ WebP Raster Tiles` (`--exclude -z 15-21`) / `PMTiles`.
    - **Sinh viên 2 (Module 2 – 33%):** Chia tập dữ liệu ảnh lẻ RGB và ảnh nhiệt theo dải không gian cách ly `15m`; tích hợp `DJI Thermal SDK (dirp)` giải mã nhiệt độ bức xạ 16-bit (đủ 4 tham số với `emissivity = 0.85`, `d <= 25m`), phân hạng `CoA 2 / CoA 3` (với `CoA 1 = Normal`), phân tích ngưỡng GSD nhiệt $5 \times 5\text{ px/cell}$ và chuẩn hóa $\Delta T_{\text{norm}}$ theo IEC TS 62446-3; huấn luyện mô hình AI 2A (nhận diện tấm pin ảnh lẻ) và AI 2B (phát hiện 4 lớp lỗi nhiệt); khử méo ống kính `DewarpData` (`cx_opencv = W/2 + cx_dewarp`, `cv2.undistortPoints(..., P=K)`), ghép cặp RGB–Nhiệt đa độ cao, thực hiện phép chiếu `8-DoF DLT Homography` (nội suy song phương hai đầu dải bay `Bidirectional Strip Anchoring` với `4-DoF/6-DoF` liên khung + chuẩn hóa Hartley) kết hợp thuật toán `Hungarian Hai Ngưỡng` và gom cụm khử trùng lặp đa góc nhìn (`Multi-View Deduplication`) để định vị lỗi vào đúng `module_id`.
-   - **Sinh viên 3 (Module 3 – 34%):** Phân tích và thiết kế hệ thống theo chuẩn 6 bước PTTKHT; thiết kế cơ sở dữ liệu không gian PostgreSQL/PostGIS 7 bảng có chỉ mục R-Tree, Trigger đồng bộ trạng thái kiểm tra `MAX(flight_date)` và hàm truy vấn Vector Tiles động `ST_AsMVT` (`mvt_id`, `mvt_id_prop`, `margin`); xây dựng Backend hiệu năng cao bằng ngôn ngữ Rust (`Axum` + `SQLx` + `Redis Queue` + xuất báo cáo PDF bằng `Typst` trong `spawn_blocking`) và giao diện Web Quản trị Bản sao số 60 FPS sử dụng `MapLibre GL JS (WebGL)`.
+   - **Sinh viên 3 (Module 3 – 34%):** Phân tích và thiết kế hệ thống theo chuẩn 6 bước PTTKHT; thiết kế cơ sở dữ liệu không gian PostgreSQL/PostGIS 7 bảng có chỉ mục R-Tree, Trigger đồng bộ trạng thái kiểm tra `MAX(flight_date)` và hàm truy vấn Vector Tiles động `ST_AsMVT` (`mvt_id`, `mvt_id_prop`, `margin`); xây dựng phần mềm Bản sao số kiến trúc **100% Full-Stack Rust** gồm Backend hiệu năng cao (`Axum` + `SQLx` + `Redis Queue` + xuất báo cáo PDF bằng `Typst` trong `spawn_blocking`) và giao diện WebAssembly 60 FPS (`Leptos CSR/WASM` dùng chung `solar_shared` + cầu nối `wasm-bindgen` điều khiển `MapLibre GL JS WebGL`).
 4. **Các bản vẽ và sản phẩm phần mềm cần nộp:**
    - Báo cáo thuyết minh ĐATN ($\le 150$ trang A4) kèm bộ bản vẽ 6 bước PTTKHT (Use Case, ERD, Sequence, Activity, System Architecture) và lưu đồ thuật toán AI / Ánh xạ không gian.
    - Bộ trọng số các mô hình AI (`.pt`, `.onnx`), thư viện `spatial_grid_index` và phần mềm Web Quản trị Bản sao số hoàn chỉnh.
