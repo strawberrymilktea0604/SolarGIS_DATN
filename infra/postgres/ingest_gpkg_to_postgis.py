@@ -4,15 +4,15 @@
 ingest_gpkg_to_postgis.py
 Nạp siêu tốc toàn bộ đa giác tấm pin từ bộ tệp .gpkg đã hoàn thiện vùng méo của 4 trang trại:
   - thuannam19_completed.gpkg (TN19 - 36.739 tấm pin)
-  - BIM2_completed.gpkg (BIM2 - 21.451 tấm pin)
-  - thuannamduclong_completed.gpkg (TNDL - 50.835 tấm pin)
-  - thientan_completed.gpkg (TT12 - 38.040 tấm pin)
+  - BIM2_completed.gpkg (BIM2 - 21.486 tấm pin)
+  - thuannamduclong_completed.gpkg (TNDL - 50.890 tấm pin)
+  - thientan_completed.gpkg (TT12 - 39.784 tấm pin)
 vào bảng solar_plants, solar_blocks, solar_strings, solar_modules trong PostGIS (EPSG:32649).
 
 Ưu điểm:
 - Đọc trực tiếp chuẩn nhị phân GeoPackage SQLite + WKB (chỉ dùng sqlite3 chuẩn, không cần cài geopandas/fiona/psycopg).
 - Tự động truyền luồng SQL nạp hàng loạt (Batch COPY / INSERT) trực tiếp vào container `solargis_postgis`.
-- Có cờ `--all` để nạp trọn bộ cả 4 nhà máy (~147.065 tấm pin) chỉ bằng 1 lệnh duy nhất.
+- Có cờ `--all` để nạp trọn bộ cả 4 nhà máy (~148.899 tấm pin) chỉ bằng 1 lệnh duy nhất.
 """
 
 from __future__ import print_function
@@ -199,18 +199,51 @@ ON CONFLICT (plant_id, block_code) DO UPDATE SET
     geom = EXCLUDED.geom;
 
 -- 4. Upsert danh sách Strings vào solar_strings
-INSERT INTO solar_strings (block_id, string_code, expected_modules, geom)
+-- Tính thật row_count = MAX(row_id) (4 hàng cho TN19/BIM2, 2 hàng cho TNDL/TT12)
+-- và tính vector chỉ phương nội tại (pca_axis_u_x, pca_axis_u_y) dọc theo cạnh dài nhất của từng String
+INSERT INTO solar_strings (block_id, string_code, row_count, expected_modules, pca_axis_u_x, pca_axis_u_y, geom)
+WITH string_agg AS (
+    SELECT
+        b.id AS block_id,
+        t.string_code,
+        MAX(t.row_id)::SMALLINT AS row_count,
+        COUNT(*)::INT AS expected_modules,
+        ST_ConvexHull(ST_Collect(ST_SetSRID(ST_GeomFromWKB(decode(t.wkb_hex, 'hex')), 32649)))::GEOMETRY(Polygon, 32649) AS hull_geom
+    FROM tmp_ingest_modules t
+    JOIN solar_plants p ON p.plant_code = '{plant_code}'
+    JOIN solar_blocks b ON b.plant_id = p.id AND b.block_code = t.block_code
+    GROUP BY b.id, t.string_code
+),
+string_axes AS (
+    SELECT
+        block_id,
+        string_code,
+        row_count,
+        expected_modules,
+        hull_geom,
+        ST_LongestLine(hull_geom, hull_geom) AS axis_line
+    FROM string_agg
+)
 SELECT
-    b.id,
-    t.string_code,
-    COUNT(*)::INT,
-    ST_ConvexHull(ST_Collect(ST_SetSRID(ST_GeomFromWKB(decode(t.wkb_hex, 'hex')), 32649)))::GEOMETRY(Polygon, 32649)
-FROM tmp_ingest_modules t
-JOIN solar_plants p ON p.plant_code = '{plant_code}'
-JOIN solar_blocks b ON b.plant_id = p.id AND b.block_code = t.block_code
-GROUP BY b.id, t.string_code
+    block_id,
+    string_code,
+    row_count,
+    expected_modules,
+    CASE
+        WHEN ST_Length(axis_line) > 0 THEN (ST_X(ST_EndPoint(axis_line)) - ST_X(ST_StartPoint(axis_line))) / ST_Length(axis_line)
+        ELSE 1.0
+    END AS pca_axis_u_x,
+    CASE
+        WHEN ST_Length(axis_line) > 0 THEN (ST_Y(ST_EndPoint(axis_line)) - ST_Y(ST_StartPoint(axis_line))) / ST_Length(axis_line)
+        ELSE 0.0
+    END AS pca_axis_u_y,
+    hull_geom
+FROM string_axes
 ON CONFLICT (block_id, string_code) DO UPDATE SET
+    row_count = EXCLUDED.row_count,
     expected_modules = EXCLUDED.expected_modules,
+    pca_axis_u_x = EXCLUDED.pca_axis_u_x,
+    pca_axis_u_y = EXCLUDED.pca_axis_u_y,
     geom = EXCLUDED.geom;
 
 -- 5. Nạp toàn bộ tấm pin vào solar_modules

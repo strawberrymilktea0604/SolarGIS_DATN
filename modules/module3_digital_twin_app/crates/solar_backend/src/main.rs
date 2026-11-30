@@ -31,7 +31,7 @@ use std::{
 };
 use tokio::sync::broadcast;
 use tokio_stream::wrappers::BroadcastStream;
-use tower_http::cors::CorsLayer;
+use tower_http::{cors::CorsLayer, services::ServeDir};
 use uuid::Uuid;
 
 /// Bộ đệm Vector Tiles trong RAM (giới hạn 2.048 tiles ~ 35 MB RAM) giúp chịu tải > 500 req/s với độ trễ < 2 ms
@@ -181,6 +181,17 @@ async fn main() -> anyhow::Result<()> {
         cache_hits: Arc::new(AtomicU64::new(0)),
     };
 
+    // Phục vụ trực tiếp các file tĩnh `.pmtiles` tại route `/tiles` (ưu tiên `TILES_DIR`, fallback `frontend/public/tiles` hoặc `data/artifacts`)
+    let tiles_dir = std::env::var("TILES_DIR").unwrap_or_else(|_| {
+        for candidate in &["frontend/public/tiles", "../../data/artifacts", "/app/data/artifacts"] {
+            if std::path::Path::new(candidate).exists() {
+                return candidate.to_string();
+            }
+        }
+        "../../data/artifacts".to_string()
+    });
+    tracing::info!("Serving static PMTiles/Raster tiles from '{}' at /tiles", tiles_dir);
+
     let app = Router::new()
         .route("/api/health", get(health_check))
         .route("/api/metrics", get(get_metrics))
@@ -192,6 +203,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/events/stream", get(sse_campaign_events))
         .route("/api/inspections/:log_id/qc", patch(patch_inspection_qc))
         .route("/api/campaigns/:campaign_id/report.pdf", post(export_campaign_report_pdf))
+        .nest_service("/tiles", ServeDir::new(tiles_dir))
         .layer(CorsLayer::permissive())
         .with_state(state);
 
@@ -643,16 +655,70 @@ async fn get_mvt_tile(
 }
 
 /// GET /api/campaigns/{campaign_id}/fault_states
+/// Tính đúng cờ `is_latest` từ `MAX(flight_date)` và dùng `DISTINCT ON (m.mvt_id)` ưu tiên
+/// lỗi nghiêm trọng nhất (`iec_coa_class DESC`, `fault_severity DESC`, `temp_delta_measured_c DESC`)
+/// để tránh tấm pin mắc đa lỗi bị ghi đè màu thấp hơn khi áp `map.setFeatureState`.
 async fn get_campaign_fault_states(
     State(state): State<AppState>,
     Path(campaign_id): Path<Uuid>,
 ) -> impl IntoResponse {
+    // 1. Lấy thông tin chiến dịch bay & xác định chính xác xem có phải đợt bay mới nhất của nhà máy không
+    let camp_row = sqlx::query(
+        r#"
+        SELECT
+            c.irradiance_wm2,
+            (c.flight_date = (SELECT MAX(flight_date) FROM flight_campaigns WHERE plant_id = c.plant_id)) AS is_latest
+        FROM flight_campaigns c
+        WHERE c.id = $1
+        "#,
+    )
+    .bind(campaign_id)
+    .fetch_optional(&state.db_pool)
+    .await;
+
+    let (irradiance_wm2, is_latest) = match camp_row {
+        Ok(Some(r)) => (
+            r.try_get::<f64, _>("irradiance_wm2").unwrap_or(850.0),
+            r.try_get::<bool, _>("is_latest").unwrap_or(false),
+        ),
+        Ok(None) => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "error": "Campaign not found" })),
+            )
+                .into_response();
+        }
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+                .into_response();
+        }
+    };
+
+    // 2. Truy vấn DISTINCT ON (m.mvt_id) đảm bảo mỗi tấm pin chỉ trả về đúng 1 lỗi nghiêm trọng nhất
     let rows = sqlx::query(
         r#"
-        SELECT m.mvt_id, l.fault_class, l.iec_coa_class, l.om_priority, l.qc_status
+        SELECT DISTINCT ON (m.mvt_id)
+            m.mvt_id,
+            l.fault_class,
+            l.iec_coa_class,
+            l.om_priority,
+            l.qc_status
         FROM module_inspection_logs l
         JOIN solar_modules m ON m.module_id = l.module_id
         WHERE l.campaign_id = $1 AND l.qc_status <> 'QC_REJECTED'
+        ORDER BY
+            m.mvt_id ASC,
+            l.iec_coa_class DESC,
+            CASE l.fault_class
+                WHEN 'ModuleOpenCircuit' THEN 4
+                WHEN 'Bypass' THEN 3
+                WHEN 'MultiHotSpot' THEN 2
+                ELSE 1
+            END DESC,
+            l.temp_delta_measured_c DESC
         "#,
     )
     .bind(campaign_id)
@@ -675,12 +741,16 @@ async fn get_campaign_fault_states(
         Err(_) => Vec::new(),
     };
 
-    Json(json!({
-        "campaign_id": campaign_id,
-        "is_latest": true,
-        "irradiance_wm2": 850.0,
-        "faults": faults
-    }))
+    (
+        StatusCode::OK,
+        Json(json!({
+            "campaign_id": campaign_id,
+            "is_latest": is_latest,
+            "irradiance_wm2": irradiance_wm2,
+            "faults": faults
+        })),
+    )
+        .into_response()
 }
 
 /// PATCH /api/inspections/{log_id}/qc

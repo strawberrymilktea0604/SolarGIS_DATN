@@ -1,5 +1,5 @@
 //! SolarGIS Shared Domain Types, IEC TS 62446-3 Enums & Redis Contracts
-//! Reference: DATA_CONTRACT.md
+//! Reference: DATA_CONTRACT.md (V6.1) — Dùng chung cho cả `solar_backend` và `solar_frontend` (WASM)
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -71,13 +71,35 @@ pub struct QcReviewRequest {
     pub reviewer_note: Option<String>,
 }
 
-/// Sự kiện SSE/Redis PubSub bắn về từ Python AI Worker
+/// Tiến độ xử lý dải bay trong sự kiện Redis Pub/Sub (DATA_CONTRACT.md Mục 4.3)
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StripProgress {
+    pub processed_pairs: i32,
+    pub total_pairs: i32,
+}
+
+/// Thông tin từng tấm pin vừa được cập nhật lỗi nhiệt trong sự kiện SSE/Redis PubSub
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdatedModuleEventItem {
+    pub mvt_id: i64,
+    pub module_id: String,
+    pub fault_class: ThermalFaultClass,
+    pub iec_coa_class: i16,
+    pub om_priority: OmPriority,
+    pub temp_delta_measured_c: f64,
+    pub temp_delta_norm_1000wm2_c: f64,
+    pub qc_status: QcStatus,
+}
+
+/// Sự kiện SSE/Redis PubSub bắn về từ Python AI Worker (Khớp 100% DATA_CONTRACT.md Mục 4.3)
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CampaignProgressEvent {
     pub event_type: String,
     pub campaign_id: Uuid,
-    pub strip_id: String,
-    pub processed_pairs: i32,
-    pub total_pairs: i32,
-    pub timestamp: DateTime<Utc>,
+    pub plant_id: i32,
+    pub is_latest_campaign: bool,
+    pub strip_id: Option<String>,
+    pub progress: StripProgress,
+    pub updated_modules: Vec<UpdatedModuleEventItem>,
+    pub timestamp: Option<DateTime<Utc>>,
 }
