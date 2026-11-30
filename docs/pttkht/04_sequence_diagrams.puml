@@ -10,7 +10,7 @@ skinparam sequenceMessageAlign center
 title <b>SƠ ĐỒ TUẦN TỰ (SEQUENCE DIAGRAM) — LUỒNG BẤT ĐỒNG BỘ ĐA LUỒNG, CHUYỂN ĐỔI LỊCH SỬ KHÔNG BÓNG MA & XUẤT PDF TYPST</b>
 
 actor "Kỹ sư UAV / O&M" as User
-participant "React / Next.js +\nMapLibre GL JS (60 FPS)" as Web #EFF6FF
+participant "Leptos (Rust WASM) +\nMapLibre GL JS (60 FPS)" as Web #EFF6FF
 participant "Rust Axum Backend\n(Tokio + SQLx + Typst)" as Axum #FFFBEB
 participant "Redis 7 Broker\n(Queue & Pub/Sub)" as Redis #FEF2F2
 participant "Python AI Worker\n(DJI SDK + YOLO-OBB + Spatial)" as Worker #F0FDF4
@@ -25,16 +25,23 @@ Axum --> Web : 200 OK (application/vnd.mapbox-vector-tile)
 Web -> Web : Render 36.544 tấm pin ở 60 FPS chồng khít nền PMTiles WebP
 
 == Giai đoạn 2: Tạo Chiến dịch Bay, Đẩy Hàng đợi Redis & Chẩn đoán AI Đa luồng ==
-User -> Web : Tạo đợt bay (G_POA, độ ẩm, phản xạ, e=0.85) & Upload cặp ảnh _W.JPG, _T.JPG
-Web -> Axum : POST /api/campaigns/{id}/upload (Multipart Stream)
-Axum -> Axum : Kiểm tra G_POA >= 600 W/m² & Bóc tách bất đồng bộ EXIF/XMP\n(DewarpFlag, RTK, strip_id, strip_sequence_idx)
-Axum -> DB : INSERT INTO flight_campaigns & raw_image_pairs
-Axum -> Redis : RPUSH queue:solargis:strip_inspection_jobs (JSON Payload)
+User -> Web : Khai báo đợt bay mới & 4 tham số môi trường IEC 62446-3 (G_POA, độ ẩm, phản xạ, e=0.85)
+Web -> Axum : POST /api/campaigns (JSON Payload)
+Axum -> Axum : Kiểm tra ngưỡng bức xạ G_POA >= 600 W/m²\n(Đính kèm cảnh báo nếu G_POA < 600 W/m²)
+Axum -> DB : INSERT INTO flight_campaigns (...) RETURNING id
+DB --> Axum : campaign_id (UUID)
+Axum --> Web : 201 Created ({ campaign_id, low_irradiance_warning })
+
+User -> Web : Upload lô cặp ảnh đồng bộ _W.JPG (RGB) & _T.JPG (R-JPEG 16-bit)
+Web -> Axum : POST /api/campaigns/{campaign_id}/upload (Multipart Stream)
+Axum -> Axum : Bóc tách bất đồng bộ EXIF/XMP bằng Tokio\n(DewarpFlag, RTK, lrf_target_distance_m, strip_id, strip_sequence_idx)
+Axum -> DB : INSERT INTO raw_image_pairs (...)
+Axum -> Redis : RPUSH queue:solargis:strip_inspection_jobs (JSON Strip Payload)
 Axum --> Web : 202 Accepted (Sẵn sàng nhận luồng sự kiện SSE)
 
 Redis -> Worker : BLPOP queue:solargis:strip_inspection_jobs
 activate Worker
-Worker -> Worker : 1. Giải mã _T.JPG qua DJI Thermal SDK (e=0.85, d<=25m)\n2. Khử méo DewarpData (cv2.undistortPoints P=K) & Chạy AI 2A + AI 2B\n3. Bidirectional Strip Anchoring (4-DoF/6-DoF) + 8-DoF DLT Homography (Hartley)\n4. Ghép cặp Hungarian Hai Ngưỡng & Khử trùng lặp Đa góc nhìn (chọn ảnh Nadir nhất)
+Worker -> Worker : 1. Giải mã _T.JPG qua DJI Thermal SDK (e=0.85, d=min(lrf/agl, 25m))\n2. Kiểm tra DewarpFlag (dự phòng cv2.undistortPoints P=K nếu DewarpFlag == 0) & Chạy AI 2A + AI 2B\n3. Strip Anchoring: BIDIRECTIONAL (>=2 biên, 4-DoF/6-DoF) hoặc dự phòng UNIDIRECTIONAL_RTK_CLAMPED\n   (1 biên khi RTH thay pin; ép PENDING_QC nếu rtk_fix_flag != 50 hoặc lệch > 35cm) + 8-DoF Hartley DLT\n4. Ghép cặp Hungarian Hai Ngưỡng & Khử trùng lặp Đa góc nhìn (chọn ảnh Nadir nhất)
 Worker -> DB : INSERT INTO module_inspection_logs ...\nON CONFLICT (campaign_id, module_id, fault_class) DO UPDATE
 activate DB
 note right of DB

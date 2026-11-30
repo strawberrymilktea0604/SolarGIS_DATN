@@ -1,7 +1,7 @@
 -- =============================================================================
 -- SolarGIS Digital Twin - 03_mvt_funcs.sql
 -- Hàm truy vấn Vector Tiles động ST_AsMVT chuẩn khóa nguyên mvt_id
--- Tham chiếu: Đề cương ĐATN V6 (Mục 3.3) & DATA_CONTRACT.md (Mục 6.1)
+-- Tham chiếu: Đề cương ĐATN V6.1 (Mục 3.3) & DATA_CONTRACT.md (Mục 6.1)
 -- =============================================================================
 
 CREATE OR REPLACE FUNCTION get_solar_modules_mvt(

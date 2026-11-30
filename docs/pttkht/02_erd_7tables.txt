@@ -1,0 +1,259 @@
+// Use DBML to define your database structure
+// Docs: https://dbml.dbdiagram.io/docs
+// ERD - SolarGIS PostGIS Core (7 Tables - UTM EPSG:32649)
+// Chuẩn hóa Khóa Nguyên mvt_id (ST_AsMVT), Phân hạng CoA 1/2/3 (IEC TS 62446-3:2017)
+// & Trigger Đồng bộ An toàn Thời gian (trg_sync_module_health_after_inspection)
+
+// ==========================
+// ENUMS (Tham chiếu giá trị chuẩn)
+// ==========================
+
+Enum uav_camera_model {
+  DJI_ZH20T
+  DJI_M2EA
+  DJI_P1
+}
+
+Enum fault_class {
+  SingleHotSpot
+  MultiHotSpot
+  Bypass
+  ModuleOpenCircuit
+}
+
+Enum health_status {
+  NORMAL
+  SingleHotSpot
+  MultiHotSpot
+  Bypass
+  ModuleOpenCircuit
+}
+
+Enum om_priority {
+  LOW
+  MEDIUM
+  HIGH
+}
+
+Enum campaign_status {
+  PENDING
+  UPLOADED
+  PROCESSING
+  PROCESSING_AI
+  COMPLETED
+  FAILED
+}
+
+Enum anchoring_mode {
+  BIDIRECTIONAL
+  UNIDIRECTIONAL_RTK_CLAMPED
+}
+
+Enum qc_status {
+  AUTO_VERIFIED
+  PENDING_QC
+  HUMAN_CONFIRMED
+  HUMAN_CORRECTED
+  QC_REJECTED
+}
+
+// ==========================
+// 1. DIGITAL TWIN HIERARCHY (PHÂN CẤP NHÀ MÁY -> TẤM PIN)
+// ==========================
+
+Table solar_plants {
+  id serial [primary key]
+  plant_code varchar(16) [not null, unique, note: "Ví dụ: 'TN19', 'BIM2', 'TNDL', 'TT12'"]
+  plant_name varchar(128) [not null]
+  capacity_mwp "double precision"
+  crs_epsg int [not null, default: 32649]
+  pmtiles_url text [not null]
+  raster_tile_url_template text
+  boundary_geom "geometry(MultiPolygon, 32649)" [not null]
+  created_at timestamptz [not null, default: `now()`]
+
+  Indexes {
+    boundary_geom [type: gist, name: 'idx_solar_plants_boundary']
+  }
+
+  Note: '1. Nhà máy điện mặt trời'
+}
+
+Table solar_blocks {
+  id serial [primary key]
+  plant_id int [not null]
+  block_code varchar(32) [not null]
+  geom "geometry(MultiPolygon, 32649)" [not null]
+
+  Indexes {
+    (plant_id, block_code) [unique, name: 'uq_solar_blocks_plant_code']
+    geom [type: gist, name: 'idx_solar_blocks_geom']
+  }
+
+  Note: '2. Khu vực / Block Inverter'
+}
+
+Table solar_strings {
+  id serial [primary key]
+  block_id int [not null]
+  string_code varchar(32) [not null]
+  tilt_deg "double precision" [not null, default: 12.0]
+  azimuth_deg "double precision" [not null, default: 180.0]
+  pca_axis_u_x "double precision"
+  pca_axis_u_y "double precision"
+  row_count smallint [not null, default: 4]
+  expected_modules int
+  geom "geometry(Polygon, 32649)" [not null]
+
+  Indexes {
+    (block_id, string_code) [unique, name: 'uq_solar_strings_block_code']
+    geom [type: gist, name: 'idx_solar_strings_geom']
+  }
+
+  Note: '3. Chuỗi / Bàn pin & Trục Nội tại PCA'
+}
+
+Table solar_modules [headercolor: #16A34A] {
+  module_id varchar(64) [primary key, note: 'VD: tn19_block1_string4_00458']
+  mvt_id bigserial [not null, unique, note: 'Top-level Feature ID cho ST_AsMVT & MapLibre']
+  plant_id int [not null]
+  block_id int [not null]
+  string_id int [not null]
+  row_id smallint [not null, note: 'CHECK (row_id BETWEEN 1 AND 6)']
+  pin_index int [not null, note: 'CHECK (pin_index > 0)']
+  is_distorted_recovered boolean [not null, default: false]
+  current_health_status varchar(32) [not null, default: 'NORMAL', note: "CHECK IN ('NORMAL','SingleHotSpot','MultiHotSpot','Bypass','ModuleOpenCircuit')"]
+  current_coa_class smallint [not null, default: 1, note: 'CHECK IN (1,2,3): 1 = CoA 1 Normal, 2 = CoA 2, 3 = CoA 3']
+  centroid_geom "geometry(Point, 32649)" [not null]
+  geom "geometry(Polygon, 32649)" [not null]
+
+  Indexes {
+    (plant_id, mvt_id) [name: 'idx_solar_modules_plant_mvt']
+    centroid_geom [type: gist, name: 'idx_solar_modules_centroid']
+    geom [type: gist, name: 'idx_solar_modules_geom']
+  }
+
+  Note: '4. Định danh Gốc Digital Twin (36.544+ tấm)'
+}
+
+// ==========================
+// 2. UAV FLIGHT CAMPAIGNS & RAW IMAGERY
+// ==========================
+
+Table flight_campaigns [headercolor: #CA8A04] {
+  id uuid [primary key]
+  plant_id int [not null]
+  campaign_name varchar(128) [not null]
+  flight_date timestamptz [not null]
+  uav_camera_model varchar(32) [not null, note: "'DJI_ZH20T', 'DJI_M2EA', 'DJI_P1'"]
+  planned_altitude_m "double precision"
+  recorded_altitude_m "double precision"
+  gsd_rgb_cm "double precision"
+  gsd_thermal_cm "double precision"
+  irradiance_wm2 "double precision" [not null, default: 850.0]
+  ambient_temp_c "double precision" [not null, default: 32.0]
+  wind_speed_ms "double precision" [not null, default: 2.5]
+  relative_humidity_pct "double precision" [not null, default: 70.0]
+  reflected_temp_c "double precision" [not null, default: 5.0]
+  emissivity "double precision" [not null, default: 0.85]
+  status varchar(32) [not null, default: 'PROCESSING', note: "CHECK IN ('PENDING','UPLOADED','PROCESSING','PROCESSING_AI','COMPLETED','FAILED')"]
+  created_at timestamptz [not null, default: `now()`]
+
+  Indexes {
+    (plant_id, flight_date) [name: 'idx_flight_campaigns_plant_date']
+  }
+
+  Note: '5. Chiến dịch Bay & Thông số Môi trường IEC 62446-3'
+}
+
+Table raw_image_pairs {
+  id uuid [primary key]
+  campaign_id uuid [not null]
+  strip_id varchar(64) [not null]
+  strip_sequence_idx int [not null]
+  rgb_path text [not null]
+  thermal_path text
+  recorded_agl_m "double precision" [not null]
+  lrf_target_distance_m "double precision"
+  gimbal_yaw "double precision" [not null]
+  gimbal_pitch "double precision" [not null]
+  rtk_fix_flag smallint [not null, default: 50]
+  dewarp_applied_in_camera boolean [not null, default: true, note: '100% ảnh ZH20T & M2EA khảo sát đã khử méo sẵn trong camera']
+  dewarp_params jsonb
+  camera_center_geom "geometry(Point, 32649)" [not null]
+
+  Indexes {
+    (campaign_id, strip_id, strip_sequence_idx) [name: 'idx_raw_image_pairs_campaign_strip']
+    camera_center_geom [type: gist, name: 'idx_raw_image_pairs_center_geom']
+  }
+
+  Note: '6. Cặp Ảnh Lẻ RGB _W.JPG & Nhiệt _T.JPG theo Dải bay'
+}
+
+// ==========================
+// 3. AI DIAGNOSTICS & QC LOGS
+// ==========================
+
+Table module_inspection_logs [headercolor: #DC2626] {
+  id uuid [primary key]
+  campaign_id uuid [not null]
+  module_id varchar(64) [not null]
+  fault_class varchar(32) [not null, note: "'SingleHotSpot','MultiHotSpot','Bypass','ModuleOpenCircuit'"]
+  best_image_pair_id uuid [note: 'Nullable - Góc nhìn Nadir nhất']
+  observation_count smallint [not null, default: 1]
+  iec_coa_class smallint [not null, note: 'CHECK IN (2, 3)']
+  om_priority varchar(16) [not null, note: 'CHECK IN (LOW, MEDIUM, HIGH)']
+  confidence "double precision" [not null]
+  temp_max_c "double precision" [not null]
+  temp_median_ref_c "double precision" [not null]
+  temp_delta_measured_c "double precision" [not null]
+  temp_delta_norm_1000wm2_c "double precision" [not null]
+  spatial_iou "double precision"
+  centroid_error_cm "double precision"
+  hungarian_margin "double precision"
+  anchoring_mode varchar(32) [not null, default: 'BIDIRECTIONAL', note: "CHECK IN ('BIDIRECTIONAL','UNIDIRECTIONAL_RTK_CLAMPED')"]
+  qc_status varchar(32) [not null, default: 'AUTO_VERIFIED', note: "CHECK IN ('AUTO_VERIFIED','PENDING_QC','HUMAN_CONFIRMED','HUMAN_CORRECTED','QC_REJECTED')"]
+  reviewer_note text
+  crop_rgb_url text
+  crop_thermal_url text
+  bbox_thermal_px jsonb [not null]
+  hotspot_geom "geometry(Polygon, 32649)"
+  updated_at timestamptz [not null, default: `now()`]
+
+  Indexes {
+    (campaign_id, module_id, fault_class) [unique, name: 'uq_campaign_module_fault']
+    (campaign_id, module_id) [name: 'idx_inspection_logs_campaign_module']
+    (campaign_id, qc_status) [name: 'idx_inspection_logs_qc_status']
+  }
+
+  Note: '''
+    7. Kết quả Chẩn đoán Đã Khử Trùng lặp Đa Góc nhìn & QC
+
+    Trigger Đồng bộ Ngược An toàn Thời gian:
+    trg_sync_module_health_after_inspection (AFTER INSERT OR UPDATE OR DELETE)
+    1. Kiểm tra v_camp_date = MAX(flight_date) của nhà máy. Nếu re-upload đợt bay cũ -> KHÔNG ghi đè solar_modules.
+    2. Lọc bỏ các bản ghi có qc_status = 'QC_REJECTED'.
+    3. Chọn lỗi nghiêm trọng nhất: ORDER BY iec_coa_class DESC, fault_severity DESC, temp_delta_measured_c DESC LIMIT 1.
+    4. Nếu không còn lỗi (do DELETE / QC_REJECTED): Tự động trả solar_modules về 'NORMAL' & CoA 1.
+  '''
+}
+
+// ==========================
+// RELATIONSHIPS (CROW'S FOOT)
+// ==========================
+
+// Phân cấp không gian (Digital Twin)
+Ref: solar_blocks.plant_id > solar_plants.id [delete: cascade]
+Ref: solar_strings.block_id > solar_blocks.id [delete: cascade]
+Ref: solar_modules.plant_id > solar_plants.id [delete: cascade]
+Ref: solar_modules.block_id > solar_blocks.id [delete: cascade]
+Ref: solar_modules.string_id > solar_strings.id [delete: cascade]
+
+// Chiến dịch bay & ảnh thô
+Ref: flight_campaigns.plant_id > solar_plants.id [delete: cascade]
+Ref: raw_image_pairs.campaign_id > flight_campaigns.id [delete: cascade]
+
+// Nhật ký chẩn đoán & truy vết ảnh Nadir tốt nhất
+Ref: module_inspection_logs.campaign_id > flight_campaigns.id [delete: cascade]
+Ref: module_inspection_logs.module_id > solar_modules.module_id [delete: cascade]
+Ref: module_inspection_logs.best_image_pair_id > raw_image_pairs.id [delete: set null]

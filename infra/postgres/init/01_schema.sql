@@ -1,7 +1,7 @@
 -- =============================================================================
 -- SolarGIS Digital Twin - 01_schema.sql
 -- DDL 7 Bảng Cốt lõi PostGIS (Hệ quy chiếu chuẩn UTM Zone 49N - EPSG:32649)
--- Tham chiếu: DATA_CONTRACT.md (Mục 5.1) & Đề cương ĐATN V6 (Mục 3.2)
+-- Tham chiếu: DATA_CONTRACT.md (Mục 5.1) & 02_erd_7tables.puml (Bản V6.1)
 -- =============================================================================
 
 CREATE EXTENSION IF NOT EXISTS postgis;
@@ -112,7 +112,8 @@ CREATE INDEX IF NOT EXISTS idx_flight_campaigns_plant_date ON flight_campaigns (
 
 -- -----------------------------------------------------------------------------
 -- Bảng 6: Cặp ảnh thô RGB + Nhiệt theo dải bay (raw_image_pairs)
--- Lưu cờ DewarpFlag và thứ tự dải bay phục vụ Bidirectional Strip Anchoring
+-- Lưu khoảng cách đo xa Laser LRF, cờ DewarpFlag (100% ảnh khảo sát đã khử méo
+-- sẵn trong camera -> DEFAULT TRUE) và thứ tự dải bay Bidirectional Strip Anchoring
 -- -----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS raw_image_pairs (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
@@ -122,10 +123,11 @@ CREATE TABLE IF NOT EXISTS raw_image_pairs (
     rgb_path TEXT NOT NULL,
     thermal_path TEXT,
     recorded_agl_m DOUBLE PRECISION NOT NULL,
+    lrf_target_distance_m DOUBLE PRECISION,
     gimbal_yaw DOUBLE PRECISION NOT NULL,
     gimbal_pitch DOUBLE PRECISION NOT NULL,
     rtk_fix_flag SMALLINT NOT NULL DEFAULT 50,
-    dewarp_applied_in_camera BOOLEAN NOT NULL DEFAULT FALSE,
+    dewarp_applied_in_camera BOOLEAN NOT NULL DEFAULT TRUE,
     dewarp_params JSONB,
     camera_center_geom GEOMETRY(Point, 32649) NOT NULL
 );

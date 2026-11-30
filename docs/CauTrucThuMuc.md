@@ -4,17 +4,43 @@ solargis-digital-twin-rust/
 
 │   └── workflows/               # CI tự động chạy test Python (pytest) \& Rust (cargo check)
 
-├── docs/                        # Hồ sơ học thuật \& Quy chế ĐATN
+├── docs/                        # Hồ sơ học thuật & Quy chế ĐATN
 
-│   ├── DATA\_CONTRACT.md         # Hợp đồng giao tiếp dữ liệu (Khóa cứng ngày 16/11/2026)
+│   ├── DATA_CONTRACT.md         # Hợp đồng giao tiếp dữ liệu V6.1 (Khóa cứng ngày 16/11/2026)
 
-│   ├── pttkht/                  # Sơ đồ 6 bước PTTKHT (Use Case, ERD, Sequence, Activity)
+│   ├── dac_ta_tong_quan_datn_solargis.md          # Đặc tả tổng quan đề tài ĐATN V6.1
 
-│   └── report/                  # Bản thảo báo cáo ĐATN \& Slide bảo vệ
+│   ├── ke_hoach_phan_cong_chi_tiet_9_tuan_solargis.md # Kế hoạch phân công 9 tuần V6.1
+
+│   ├── HUONG_DAN_CHAY_BACKEND_FRONTEND.md         # Hướng dẫn khởi chạy PostGIS, Axum & Leptos WASM
+
+│   ├── CauTrucThuMuc.md                           # Cây cấu trúc thư mục dự án
+
+│   ├── pttkht/                  # Hồ sơ & Sơ đồ 6 bước PTTKHT (PlantUML, DBML & PNG)
+
+│   │   ├── PTTKHT_Buoc1_2_3_UseCase_ERD.md        # Đặc tả PTTKHT Bước 1 đến Bước 5 (Bản V6.1)
+
+│   │   ├── 00_fdd_hierarchy.puml                  # Sơ đồ phân rã chức năng FDD
+
+│   │   ├── 01_use_case.puml                       # Sơ đồ Use Case tổng thể
+
+│   │   ├── 02_erd_7tables.puml                    # Sơ đồ ERD 7 bảng PostGIS (PlantUML)
+
+│   │   ├── 02_erd_7tables.txt                     # Sơ đồ ERD 7 bảng PostGIS (DBML)
+
+│   │   ├── 03_activity_diagrams.puml              # Sơ đồ hoạt động Activity toàn trình
+
+│   │   ├── 04_sequence_diagrams.puml              # Sơ đồ tuần tự Sequence bất đồng bộ
+
+│   │   ├── 05_clean_architecture.puml             # Sơ đồ kiến trúc 4 tầng Clean Architecture
+
+│   │   └── images/                                # Ảnh PNG kết xuất của 06 sơ đồ PTTKHT
+
+│   └── report/                  # Báo cáo thực nghiệm từng đầu việc & Bản thảo ĐATN
 
 │
 
-├── infra/                       # Hạ tầng Docker \& CSDL (TV3 chủ trì, TV1 hỗ trợ)
+├── infra/                       # Hạ tầng Docker & CSDL (TV3 chủ trì, TV1 hỗ trợ)
 
 │   ├── docker-compose.yml       # Chạy trọn bộ PostGIS 16-3.4, Redis 7, Rust Backend, AI Worker
 
@@ -22,17 +48,21 @@ solargis-digital-twin-rust/
 
 │   ├── Dockerfile.worker        # Build Python AI Worker (--platform=linux/amd64 + DJI SDK)
 
-│   ├── dji\_tsdk/                # Chứa libdirp.so, libv\_dirp.so, libv\_iirp.so, libv\_list.ini (gitignored nếu nặng)
+│   ├── dji_tsdk/                # Thư viện gốc DJI Thermal SDK (linux/ *.so & windows/ *.dll + libv_list.ini)
 
 │   └── postgres/
 
+│       ├── ingest_gpkg_to_postgis.py # Nạp siêu tốc bộ .gpkg 4 trang trại vào PostGIS
+
 │       └── init/
 
-│           ├── 01\_schema.sql    # DDL 7 bảng PostGIS (EPSG:32649) \& chỉ mục GIST
+│           ├── 01_schema.sql             # DDL 7 bảng PostGIS (EPSG:32649) & chỉ mục GIST
 
-│           ├── 02\_triggers.sql  # Trigger fn\_sync\_module\_health\_after\_inspection
+│           ├── 02_triggers.sql           # Trigger fn_sync_module_health_after_inspection (INSERT/UPDATE/DELETE)
 
-│           └── 03\_mvt\_funcs.sql # Hàm truy vấn Vector Tiles ST\_AsMVT
+│           ├── 03_mvt_funcs.sql          # Hàm truy vấn Vector Tiles get_solar_modules_mvt (ST_AsMVT)
+
+│           └── 04_seed_and_benchmark.sql # Khởi tạo 4 trang trại, sinh lưới mẫu TN19 & đo EXPLAIN ANALYZE
 
 │
 
@@ -112,21 +142,29 @@ solargis-digital-twin-rust/
 
 │   │
 
-│   └── module3\_digital\_twin\_app/# \[THÀNH VIÊN 3 - 34%]
+│   └── module3\_digital\_twin\_app/# \[THÀNH VIÊN 3 - 34% | 100% FULL-STACK RUST]
 
-│       ├── Cargo.toml                   # Rust Workspace
+│       ├── Cargo.toml                   # Rust Workspace 3 Crates (shared, backend, frontend)
 
 │       ├── crates/
 
-│       │   ├── solar\_shared/            # Struct dùng chung, Enum CoA 1/2/3, Parser EXIF/XMP
+│       │   ├── solar\_shared/            # Struct/DTO dùng chung (x86_64 & wasm32), Enum CoA 1/2/3, EXIF
 
-│       │   └── solar\_backend/           # Axum REST API, SQLx PostGIS, Redis Pub/Sub SSE, Typst PDF
+│       │   ├── solar\_backend/           # Axum REST API, SQLx PostGIS, Redis Pub/Sub SSE, Typst PDF
 
-│       ├── templates/
+│       │   └── solar\_frontend/          # Leptos CSR/WASM + Trunk + #[wasm_bindgen] MapLibre GL JS (60 FPS)
 
-│       │   └── iec\_62446\_3\_report.typ   # Mẫu biên bản bảo trì chuẩn IEC TS 62446-3 (Typst)
+│       │       ├── Trunk.toml           # Cấu hình đóng gói WebAssembly & Proxy API sang cổng 8080
 
-│       └── frontend/                    # Next.js / React + TypeScript + MapLibre GL JS (60 FPS)
+│       │       ├── index.html           # Entrypoint nạp WASM & stylesheet MapLibre GL
+
+│       │       ├── js/maplibre\_bridge.js# Thin JS-Bridge (4 hàm FFI bậc cao điều khiển WebGL)
+
+│       │       └── src/                 # Reactive Components, Inspector Drawer, QC Queue (Leptos)
+
+│       └── templates/
+
+│           └── iec\_62446\_3\_report.typ   # Mẫu biên bản bảo trì chuẩn IEC TS 62446-3 (Typst)
 
 │
 
