@@ -1,0 +1,5 @@
+plant_code,num_modules,queries,sgi_time_s,sgi_us_per_query,naive_time_s,speedup_x,avg_candidates,landmark_ms_per_frame,avg_landmarks_per_frame
+TN19,36739,5000,0.0509,10.18,62.66,1231.2,1.0,0.041,5.5
+TNDL,50890,5000,0.0508,10.16,88.79,1747.5,1.0,0.033,1.7
+TT12,39784,5000,0.0546,10.93,67.61,1237.3,1.12,0.057,9.3
+BIM2,21486,5000,0.0544,10.89,37.35,686.1,1.0,0.054,1.3
