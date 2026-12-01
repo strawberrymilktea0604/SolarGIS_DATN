@@ -10,7 +10,9 @@ model: yolo11s-obb.pt
 data: modules/module2_uav_thermal_ai/training/ai2a_rgb_panel/data_15m_split.yaml
 imgsz: 1024
 epochs: 150
-batch: 16
+batch: 8          # Hạ từ 16 xuống 8 để tránh OOM trong TaskAlignedAssigner (400-642 tấm pin/ảnh, Mosaic ~1800 hộp) trên L4 24GB; Ultralytics giữ effective batch=64 qua nbs=64
+max_det: 1000     # BẮT BUỘC >= 1000 (100% ảnh Valid subset30 và 93.8% ảnh Valid full có >300 tấm pin, max=642)
+cache: disk       # Ổn định tính lặp lại (deterministic) cho thực nghiệm so sánh
 seed: 42
 deterministic: true
 patience: 30

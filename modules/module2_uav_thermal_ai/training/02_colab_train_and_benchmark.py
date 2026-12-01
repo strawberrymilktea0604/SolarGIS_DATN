@@ -21,8 +21,11 @@ Bám sát 100% Yêu cầu Khảo sát trong Đặc tả V6.1 (Mục 1.1 Nguyên 
      - Chế độ 2 (`Pretrained Backbone Init` công khai từ Ultralytics, tuyệt đối không dùng `.pt` cũ của dự án):
        `150 epochs` + `Cosine Annealing LR`, chống overfitting vượt trội trên các lớp hiếm (`Bypass`, `ModuleOpenCircuit`).
   3. Tối ưu đặc quyền cho **Google Colab Pro (`A100 40GB/80GB` hoặc `L4 24GB`)**:
-     - Tự động nhận diện VRAM & System RAM để bật `cache='ram'`, `workers=8`, `TF32/AMP` và nâng `batch_size` tối ưu.
-     - Tự động bỏ qua các mô hình con trong bảng khảo sát nếu đã có sẵn `best.pt` trên Google Drive (tiết kiệm Compute Units).
+     - Tự động nhận diện VRAM & System RAM để cấu hình `batch_size` an toàn chống OOM cho ảnh dày đặc
+       (`400-642` tấm pin/ảnh ở `1024x1024`, lên tới `~1800` hộp khi ghép Mosaic), `max_det=1000` cho AI 2A,
+       `cache='disk'` trên NVMe cục bộ để bảo toàn tính lặp lại tuyệt đối cho `ablation_4families`, `workers=8`, `TF32/AMP`.
+     - Chỉ bỏ qua các mô hình con trong bảng khảo sát khi đã có cờ hoàn tất `.completed` cùng `best.pt` trên Google Drive
+       (tránh bỏ qua nhầm checkpoint dở dang nếu phiên Colab bị ngắt giữa chừng).
 """
 
 from __future__ import annotations
@@ -53,6 +56,15 @@ DEFAULT_WORK_DIR = Path("/content")
 
 THERMAL_CLASSES = ["SingleHotSpot", "MultiHotSpot", "Bypass", "ModuleOpenCircuit"]
 
+# Mật độ vật thể thực tế:
+# - AI 2A (RGB 1024x1024): avg ~385-460 tấm pin/ảnh, max=634 (subset30 val) / 642 (full test),
+#   100% ảnh Valid subset30 (44/44) và 93.8% ảnh Valid full (136/145) vượt ngưỡng mặc định 300 của YOLO.
+#   -> Bắt buộc nâng max_det=1000 cho mọi mô hình YOLO/TorchVision (trừ RT-DETR có trần kiến trúc 300 queries).
+# - AI 2B (Thermal 640x640): avg ~1.8-5.0 lỗi/ảnh, max=21 lỗi/ảnh -> max_det=300 là dư dả.
+AI2A_MAX_DET = 1000
+AI2B_MAX_DET = 300
+RTDETR_MAX_DET = 300
+
 
 # ==============================================================================
 # 1. TỰ ĐỘNG NHẬN DIỆN CẤU HÌNH PHẦN CỨNG GOOGLE COLAB PRO (A100 / L4 / T4)
@@ -60,6 +72,7 @@ THERMAL_CLASSES = ["SingleHotSpot", "MultiHotSpot", "Bypass", "ModuleOpenCircuit
 def detect_colab_pro_hardware(
     override_batch_ai2a: Optional[int] = None,
     override_batch_ai2b: Optional[int] = None,
+    override_cache: Optional[str] = None,
 ) -> dict:
     gpu_name = "CPU"
     vram_total_gb = 0.0
@@ -76,17 +89,24 @@ def detect_colab_pro_hardware(
     except Exception:
         ram_gb = 16.0
 
+    # Lưu ý quan trọng cho AI 2A (1024x1024, ~400-642 tấm pin/ảnh, Mosaic lên tới ~1800 hộp/ảnh):
+    # TaskAlignedAssigner / RotatedTaskAlignedAssigner cấp phát tensor (batch, max_num_obj, 21504 anchors).
+    # Trên L4 (~22.5 GB VRAM khả dụng), batch=16 gây OOM liên tục -> hạ chuẩn về batch=8 (~10-13 GB VRAM),
+    # Ultralytics tự động giữ nguyên effective batch = 64 qua gradient accumulation (nbs=64).
+    # Mặc định dùng cache='disk' trên NVMe /content để đảm bảo tính lặp lại tuyệt đối cho ablation_4families.
     if vram_total_gb >= 36.0:  # NVIDIA A100 40GB / 80GB (Colab Pro+)
-        b_ai2a, b_ai2b, b_rcnn, workers, cache_mode = 24, 64, 8, 8, "ram"
-    elif vram_total_gb >= 20.0:  # NVIDIA L4 24GB (Colab Pro tiêu chuẩn)
-        b_ai2a, b_ai2b, b_rcnn, workers, cache_mode = 16, 32, 4, 8, ("ram" if ram_gb >= 28.0 else "disk")
+        b_ai2a, b_ai2b, b_rcnn, workers, cache_mode = 16, 64, 8, 8, "disk"
+    elif vram_total_gb >= 20.0:  # NVIDIA L4 24GB (~22.5GB usable - Colab Pro tiêu chuẩn)
+        b_ai2a, b_ai2b, b_rcnn, workers, cache_mode = 8, 32, 4, 8, "disk"
     else:  # NVIDIA T4 15GB hoặc thấp hơn
-        b_ai2a, b_ai2b, b_rcnn, workers, cache_mode = 8, 16, 2, 4, False
+        b_ai2a, b_ai2b, b_rcnn, workers, cache_mode = 4, 16, 2, 4, False
 
     if override_batch_ai2a is not None:
         b_ai2a = override_batch_ai2a
     if override_batch_ai2b is not None:
         b_ai2b = override_batch_ai2b
+    if override_cache is not None:
+        cache_mode = False if override_cache.lower() in ("false", "none", "off") else override_cache.lower()
 
     profile = {
         "gpu_name": gpu_name,
@@ -466,6 +486,7 @@ def benchmark_torchvision_detector(
     epochs: int,
     batch_size: int,
     save_dir: Path,
+    max_det: int = AI2A_MAX_DET,
 ) -> dict:
     """
     Huấn luyện & đo kiểm Họ 2 (`Faster R-CNN ResNet50-FPN v2` hoặc `RetinaNet ResNet50-FPN v2`)
@@ -481,7 +502,7 @@ def benchmark_torchvision_detector(
             weights="DEFAULT",
             min_size=int(imgsz * 0.75),
             max_size=imgsz,
-            box_detections_per_img=500,
+            box_detections_per_img=max_det,
         )
         in_features = model.roi_heads.box_predictor.cls_score.in_features
         model.roi_heads.box_predictor = FastRCNNPredictor(in_features, num_classes_with_bg)
@@ -492,7 +513,7 @@ def benchmark_torchvision_detector(
             weights="DEFAULT",
             min_size=int(imgsz * 0.75),
             max_size=imgsz,
-            detections_per_img=500,
+            detections_per_img=max_det,
         )
         in_ch = model.head.classification_head.conv[0][0].in_channels
         num_anchors = model.head.classification_head.num_anchors
@@ -771,7 +792,8 @@ def common_safe_obb_kwargs(is_thermal: bool, hw: dict, is_scratch: bool = False)
     Siêu tham số chuẩn Đặc tả V6.1 (Mục 1.1 Nguyên tắc #1):
       - Khóa cứng `shear=0.0` và `perspective=0.0` bảo toàn góc vuông 90° OBB.
       - Bật `cos_lr=True` (Cosine Annealing LR) + `warmup_epochs=5.0` (Linear Warm-up).
-      - Tận dụng `cache='ram'` và `workers=8` trên Google Colab Pro.
+      - AI 2A bắt buộc `max_det=1000` (vì ảnh thực tế có tới 634-642 tấm pin/ảnh > ngưỡng mặc định 300).
+      - Mặc định `cache='disk'` trên NVMe cục bộ để cố định kết quả giữa các mô hình trong `ablation_4families`.
     """
     return {
         "seed": 42,
@@ -780,6 +802,7 @@ def common_safe_obb_kwargs(is_thermal: bool, hw: dict, is_scratch: bool = False)
         "warmup_epochs": 5.0 if is_scratch else 3.0,
         "workers": hw["workers"],
         "cache": hw["cache"],
+        "max_det": AI2B_MAX_DET if is_thermal else AI2A_MAX_DET,
         "shear": 0.0,
         "perspective": 0.0,
         "degrees": 15.0,
@@ -795,11 +818,35 @@ def common_safe_obb_kwargs(is_thermal: bool, hw: dict, is_scratch: bool = False)
     }
 
 
-def collect_ultralytics_hbb_skew_recall(eval_model, gt_obb_test_dir: Path, imgsz: int, device: str) -> float:
+def _is_ultralytics_run_done(run_dir: Path) -> bool:
+    """Chỉ coi một run khảo sát là hoàn tất nếu có cả `weights/best.pt` lẫn cờ `.completed` (tránh skip nhầm run bị Stop giữa chừng)."""
+    return (run_dir / "weights" / "best.pt").exists() and (run_dir / ".completed").exists()
+
+
+def _mark_ultralytics_run_done(run_dir: Path) -> None:
+    run_dir.mkdir(parents=True, exist_ok=True)
+    (run_dir / ".completed").write_text("completed\n", encoding="utf-8")
+
+
+def collect_ultralytics_hbb_skew_recall(
+    eval_model,
+    gt_obb_test_dir: Path,
+    imgsz: int,
+    device: str,
+    max_det: int = AI2A_MAX_DET,
+) -> float:
     """Chạy predict HBB/RT-DETR trên tập test và đo Skew-IoU@50 Recall đối chiếu nhãn OBB xoay thật."""
     pred_map: Dict[str, List[Tuple[int, float, Tuple[float, float, float, float]]]] = {}
     img_paths = sorted((gt_obb_test_dir / "images").glob("*"))
-    results = eval_model.predict(source=[str(p) for p in img_paths], imgsz=imgsz, conf=0.25, device=device, verbose=False)
+    results = eval_model.predict(
+        source=[str(p) for p in img_paths],
+        imgsz=imgsz,
+        conf=0.25,
+        max_det=max_det,
+        device=device,
+        stream=True,
+        verbose=False,
+    )
     for img_p, res in zip(img_paths, results):
         items = []
         if res.boxes is not None and len(res.boxes) > 0:
@@ -840,12 +887,15 @@ def run_ai2a_ablation(
     rows: List[Dict] = []
 
     # --- HỌ 1 (HBB) & HỌ 3 (RT-DETR Transformer) ---
+    # Lưu ý: YOLOv8s-HBB dùng max_det=1000 & mosaic=0.50 đồng bộ với YOLO-OBB để so sánh công bằng và tránh OOM;
+    # RT-DETR-L giữ max_det=300 đúng trần kiến trúc 300 object queries (tránh lỗi topk > 300 khi nc=1).
     non_obb_specs = [
-        ("Họ 1: YOLOv8s-HBB (Hộp ngang không xoay)", "yolo", "yolov8s.pt", ablation_epochs, hw["batch_ai2a"], "fam1_yolov8s_hbb"),
-        ("Họ 3: RT-DETR-L (Transformer - Trần 300 queries)", "rtdetr", "rtdetr-l.pt", ablation_epochs, max(4, hw["batch_ai2a"] // 2), "fam3_rtdetr_l"),
+        ("Họ 1: YOLOv8s-HBB (Hộp ngang không xoay)", "yolo", "yolov8s.pt", ablation_epochs, hw["batch_ai2a"], AI2A_MAX_DET, "fam1_yolov8s_hbb"),
+        ("Họ 3: RT-DETR-L (Transformer - Trần 300 queries)", "rtdetr", "rtdetr-l.pt", ablation_epochs, max(4, hw["batch_ai2a"] // 2), RTDETR_MAX_DET, "fam3_rtdetr_l"),
     ]
-    for label, kind, weights_name, ep_cnt, b_sz, run_name in non_obb_specs:
-        best_pt = project_dir / run_name / "weights" / "best.pt"
+    for label, kind, weights_name, ep_cnt, b_sz, model_max_det, run_name in non_obb_specs:
+        run_dir = project_dir / run_name
+        best_pt = run_dir / "weights" / "best.pt"
         if torch.cuda.is_available():
             torch.cuda.reset_peak_memory_stats()
 
@@ -853,16 +903,20 @@ def run_ai2a_ablation(
         model = cls_loader(weights_name)
         params_m, gflops = extract_model_complexity(model, imgsz=1024)
 
-        if not best_pt.exists():
-            print(f"\n=== [AI 2A SURVEY] Đang huấn luyện: {label} ===")
+        if not _is_ultralytics_run_done(run_dir):
+            print(f"\n=== [AI 2A SURVEY] Đang huấn luyện: {label} (batch={b_sz}, max_det={model_max_det}, cache={hw['cache']}) ===")
             model.train(
                 data=yaml_hbb,
                 epochs=ep_cnt,
                 imgsz=1024,
                 batch=b_sz,
+                max_det=model_max_det,
                 device=device,
                 patience=20,
                 cos_lr=True,
+                deterministic=True,
+                mosaic=0.50,
+                close_mosaic=15,
                 workers=hw["workers"],
                 cache=hw["cache"],
                 seed=42,
@@ -870,10 +924,13 @@ def run_ai2a_ablation(
                 name=run_name,
                 exist_ok=True,
             )
+            _mark_ultralytics_run_done(run_dir)
+        else:
+            print(f"[SKIP DONE] Đã hoàn tất trước đó: {run_dir}")
         vram_gb = round(torch.cuda.max_memory_allocated() / (1024.0**3), 2) if torch.cuda.is_available() else 0.0
         eval_m = cls_loader(str(best_pt)) if best_pt.exists() else model
-        m = eval_m.val(data=yaml_hbb, split="test", imgsz=1024, batch=b_sz, device=device)
-        skew_rec = collect_ultralytics_hbb_skew_recall(eval_m, ds_obb / "test", 1024, device)
+        m = eval_m.val(data=yaml_hbb, split="test", imgsz=1024, batch=b_sz, max_det=model_max_det, device=device)
+        skew_rec = collect_ultralytics_hbb_skew_recall(eval_m, ds_obb / "test", 1024, device, max_det=model_max_det)
 
         p, r = float(m.box.mp) * 100.0, float(m.box.mr) * 100.0
         rows.append({
@@ -902,6 +959,7 @@ def run_ai2a_ablation(
                 epochs=rcnn_epochs,
                 batch_size=hw["batch_rcnn"],
                 save_dir=project_dir / f"fam2_{arch_kind}",
+                max_det=AI2A_MAX_DET,
             )
             rows.append({
                 "family_and_model": tv_res["display_name"],
@@ -926,14 +984,15 @@ def run_ai2a_ablation(
         ("Họ 4: YOLO11m-OBB (Pretrained Backbone - Medium)", "yolo11m-obb.pt", True, ablation_epochs, "fam4_y11m_obb_pretrained"),
     ]
     for label, model_spec, is_pre, ep_cnt, run_name in obb_specs:
-        best_pt = project_dir / run_name / "weights" / "best.pt"
+        run_dir = project_dir / run_name
+        best_pt = run_dir / "weights" / "best.pt"
         if torch.cuda.is_available():
             torch.cuda.reset_peak_memory_stats()
 
         model = YOLO(model_spec)
         params_m, gflops = extract_model_complexity(model, imgsz=1024)
-        if not best_pt.exists():
-            print(f"\n=== [AI 2A SURVEY] Đang huấn luyện: {label} ===")
+        if not _is_ultralytics_run_done(run_dir):
+            print(f"\n=== [AI 2A SURVEY] Đang huấn luyện: {label} (batch={hw['batch_ai2a']}, max_det={AI2A_MAX_DET}, cache={hw['cache']}) ===")
             model.train(
                 data=yaml_obb,
                 epochs=ep_cnt,
@@ -947,9 +1006,12 @@ def run_ai2a_ablation(
                 exist_ok=True,
                 **common_safe_obb_kwargs(is_thermal=False, hw=hw, is_scratch=not is_pre),
             )
+            _mark_ultralytics_run_done(run_dir)
+        else:
+            print(f"[SKIP DONE] Đã hoàn tất trước đó: {run_dir}")
         vram_gb = round(torch.cuda.max_memory_allocated() / (1024.0**3), 2) if torch.cuda.is_available() else 0.0
         eval_m = YOLO(str(best_pt)) if best_pt.exists() else model
-        m = eval_m.val(data=yaml_obb, split="test", imgsz=1024, batch=hw["batch_ai2a"], device=device)
+        m = eval_m.val(data=yaml_obb, split="test", imgsz=1024, batch=hw["batch_ai2a"], max_det=AI2A_MAX_DET, device=device)
 
         p, r = float(m.box.mp) * 100.0, float(m.box.mr) * 100.0
         rows.append({
@@ -1018,7 +1080,15 @@ def run_ai2a_full(drive_dir: Path, work_dir: Path, hw: dict, epochs: int, device
     ]
     rows: List[Dict] = []
     for tier_name, y_cfg in eval_targets:
-        m = eval_model.val(data=y_cfg, split="test", imgsz=1024, batch=hw["batch_ai2a"], device=device, plots=True)
+        m = eval_model.val(
+            data=y_cfg,
+            split="test",
+            imgsz=1024,
+            batch=hw["batch_ai2a"],
+            max_det=AI2A_MAX_DET,
+            device=device,
+            plots=True,
+        )
         p, r = float(m.box.mp) * 100.0, float(m.box.mr) * 100.0
         rows.append({
             "eval_tier": tier_name,
@@ -1075,21 +1145,24 @@ def run_ai2b_ablation(
         ("Họ 1: YOLOv8s-HBB (Copy-Paste HBB)", "yolo", "yolov8s.pt", hw["batch_ai2b"], "fam1_yv8s_hbb"),
         ("Họ 3: RT-DETR-L (Transformer)", "rtdetr", "rtdetr-l.pt", max(8, hw["batch_ai2b"] // 2), "fam3_rtdetr_l"),
     ]:
-        best_pt = project_dir / run_name / "weights" / "best.pt"
+        run_dir = project_dir / run_name
+        best_pt = run_dir / "weights" / "best.pt"
         if torch.cuda.is_available():
             torch.cuda.reset_peak_memory_stats()
         cls_loader = RTDETR if kind == "rtdetr" else YOLO
         model = cls_loader(w_spec)
         params_m, gflops = extract_model_complexity(model, imgsz=640)
-        if not best_pt.exists():
+        if not _is_ultralytics_run_done(run_dir):
             print(f"\n=== [AI 2B SURVEY] Đang huấn luyện: {label} ===")
             model.train(
                 data=yaml_hbb,
                 epochs=ablation_epochs,
                 imgsz=640,
                 batch=b_sz,
+                max_det=AI2B_MAX_DET,
                 device=device,
                 cos_lr=True,
+                deterministic=True,
                 patience=25,
                 workers=hw["workers"],
                 cache=hw["cache"],
@@ -1099,9 +1172,12 @@ def run_ai2b_ablation(
                 name=run_name,
                 exist_ok=True,
             )
+            _mark_ultralytics_run_done(run_dir)
+        else:
+            print(f"[SKIP DONE] Đã hoàn tất trước đó: {run_dir}")
         vram_gb = round(torch.cuda.max_memory_allocated() / (1024.0**3), 2) if torch.cuda.is_available() else 0.0
         eval_m = cls_loader(str(best_pt)) if best_pt.exists() else model
-        m = eval_m.val(data=yaml_hbb, split="test", imgsz=640, batch=b_sz, device=device)
+        m = eval_m.val(data=yaml_hbb, split="test", imgsz=640, batch=b_sz, max_det=AI2B_MAX_DET, device=device)
         cls_ap = _extract_4cls_ap(m.box)
         rows.append({
             "family_and_experiment": label,
@@ -1129,6 +1205,7 @@ def run_ai2b_ablation(
             epochs=rcnn_epochs,
             batch_size=max(4, hw["batch_rcnn"] * 2),
             save_dir=project_dir / "fam2_retinanet",
+            max_det=AI2B_MAX_DET,
         )
         c_ap = tv_res["per_cls_ap50"]
         rows.append({
@@ -1157,12 +1234,12 @@ def run_ai2b_ablation(
         ("Họ 4: YOLO11m-OBB (Pretrained + Copy-Paste + Focal)", "yolo11m-obb.pt", True, yaml_cp, True, ablation_epochs, "fam4_y11m_pre_cp_focal"),
     ]
     for label, m_spec, is_pre, d_yaml, use_focal, ep_cnt, run_name in obb_configs:
-        best_pt = project_dir / run_name / "weights" / "best.pt"
+        run_dir = project_dir / run_name
         if torch.cuda.is_available():
             torch.cuda.reset_peak_memory_stats()
         model = YOLO(m_spec)
         params_m, gflops = extract_model_complexity(model, imgsz=640)
-        if not best_pt.exists():
+        if not _is_ultralytics_run_done(run_dir):
             print(f"\n=== [AI 2B SURVEY] Đang huấn luyện: {label} ===")
             tkw = dict(
                 data=d_yaml,
@@ -1181,6 +1258,9 @@ def run_ai2b_ablation(
             if use_focal:
                 tkw["trainer"] = ClassWeightedFocalOBBTrainer
             model.train(**tkw)
+            _mark_ultralytics_run_done(run_dir)
+        else:
+            print(f"[SKIP DONE] Đã hoàn tất trước đó: {run_dir}")
 
         vram_gb = round(torch.cuda.max_memory_allocated() / (1024.0**3), 2) if torch.cuda.is_available() else 0.0
         selected_ckpt, _ = select_rare_class_aware_ai2b_checkpoint(project_dir / run_name)
@@ -1351,14 +1431,15 @@ def main() -> None:
     parser.add_argument("--scratch-epochs", type=int, default=300, help="Số epochs cho Pure Scratch (Random Init) theo Đặc tả V6.1")
     parser.add_argument("--rcnn-epochs", type=int, default=20, help="Số epochs khảo sát Faster R-CNN / RetinaNet")
     parser.add_argument("--full-epochs", type=int, default=150, help="Số epochs huấn luyện Full Dataset")
-    parser.add_argument("--batch-ai2a", type=int, default=None, help="Ghi đè batch AI 2A (mặc định tự tối ưu theo L4/A100)")
-    parser.add_argument("--batch-ai2b", type=int, default=None, help="Ghi đè batch AI 2B (mặc định tự tối ưu theo L4/A100)")
+    parser.add_argument("--batch-ai2a", type=int, default=None, help="Ghi đè batch AI 2A (mặc định: L4=8, A100=16 để chống OOM)")
+    parser.add_argument("--batch-ai2b", type=int, default=None, help="Ghi đè batch AI 2B (mặc định: L4=32, A100=64)")
+    parser.add_argument("--cache", type=str, default=None, choices=["disk", "ram", "false"], help="Chế độ cache ảnh (mặc định 'disk' để ổn định kết quả ablation)")
     parser.add_argument("--device", type=str, default="0")
     parser.add_argument("--skip-torchvision", action="store_true", help="Bỏ qua Faster R-CNN / RetinaNet nếu chỉ muốn chạy Ultralytics")
     parser.add_argument("--resume", action="store_true", help="Tiếp tục từ last.pt trên Google Drive")
     args = parser.parse_args()
 
-    hw = detect_colab_pro_hardware(args.batch_ai2a, args.batch_ai2b)
+    hw = detect_colab_pro_hardware(args.batch_ai2a, args.batch_ai2b, args.cache)
 
     if args.stage in ("ai2a_ablation", "all"):
         run_ai2a_ablation(

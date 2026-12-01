@@ -48,11 +48,11 @@ Tạo thư mục `SolarGIS_Colab` trên Google Drive và tải lên **05 tệp**
 
 Mở Google Colab Pro, vào **Runtime → Change runtime type**:
 - **Hardware accelerator:** Chọn **`L4 GPU`** (khuyên dùng để tiết kiệm Compute Units, có `24 GB VRAM`) hoặc **`A100 GPU`** (`40 GB VRAM`, tốc độ nhanh nhất).
-- **Runtime shape / High-RAM:** Bật **`High-RAM`** (để script tự động kích hoạt `cache='ram'`, nạp toàn bộ ảnh vào RAM giúp tốc độ mỗi epoch nhanh gấp 3–4 lần!).
+- **Runtime shape / High-RAM:** Khuyến nghị bật **`High-RAM`** (ổ NVMe `/content` đủ nhanh để chạy `cache='disk'` mà vẫn cố định kết quả giữa 4 họ mô hình).
 
-> Script tự động nhận diện GPU Colab Pro của bạn:
-> - Trên **A100 (`40GB`)**: tự đặt `batch_ai2a = 24`, `batch_ai2b = 64`, `workers = 8`, `cache = 'ram'`, bật `TF32`.
-> - Trên **L4 (`24GB`)**: tự đặt `batch_ai2a = 16`, `batch_ai2b = 32`, `workers = 8`, `cache = 'ram'`, bật `TF32`.
+> Script tự động nhận diện GPU Colab Pro của bạn và tinh chỉnh chống OOM / chống cắt trần vật thể dày đặc (`max=642 tấm pin/ảnh` ở AI 2A):
+> - Trên **A100 (`40GB`)**: tự đặt `batch_ai2a = 16`, `batch_ai2b = 64`, `max_det = 1000` (AI 2A), `workers = 8`, `cache = 'disk'`, bật `TF32`.
+> - Trên **L4 (`24GB`, ~22.5GB khả dụng)**: tự đặt `batch_ai2a = 8` (tránh OOM khi `TaskAlignedAssigner` xử lý Mosaic ~1.800 hộp; Ultralytics tự giữ nguyên effective batch = 64 nhờ `nbs=64`), `batch_ai2b = 32`, `max_det = 1000` (AI 2A, trừ `RT-DETR` giữ trần kiến trúc `300 queries`), `workers = 8`, `cache = 'disk'`, bật `TF32`.
 
 ### Cell 1 — Kết nối Google Drive & Kiểm tra GPU Colab Pro
 ```python
@@ -113,7 +113,7 @@ Nếu bạn bật tính năng **Background Execution** của Colab Pro (chạy x
 ## 4. CƠ CHẾ TIẾT KIỆM COMPUTE UNITS & KHÔI PHỤC (`RESUME`) TRÊN COLAB PRO
 
 1. **Tự động bỏ qua các mô hình đã train xong trong bảng khảo sát (`ai2a_ablation` / `ai2b_ablation`):**  
-   Mỗi mô hình con sau khi chạy xong đều lưu ngay `best.pt` vào `MyDrive/SolarGIS_Colab/runs_week2/...`. Nếu bạn ngắt phiên rồi chạy lại lệnh `--stage ai2a_ablation` hoặc `--stage ai2b_ablation`, script tự động nhận ra những mô hình nào đã có `best.pt` để bỏ qua bước train và chạy tiếp ngay từ mô hình còn dở!
+   Mỗi mô hình con sau khi chạy xong trọn vẹn sẽ lưu `best.pt` kèm tệp cờ `.completed` vào `MyDrive/SolarGIS_Colab/runs_week2/...`. Nếu bạn ngắt phiên giữa chừng ở Epoch 2 rồi chạy lại, mô hình dở dang (chưa có `.completed`) sẽ tự động được train lại từ đầu, còn các mô hình đã hoàn tất sẽ được bỏ qua để tiết kiệm Compute Units!
 2. **Khôi phục giữa chừng khi đang train Full (`ai2a_full` / `ai2b_full`):**
    ```python
    !python /content/drive/MyDrive/SolarGIS_Colab/02_colab_train_and_benchmark.py --stage ai2a_full --resume
