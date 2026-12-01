@@ -1,0 +1,5 @@
+target_rps,mode,total_requests,completed_ok,error_rate_pct,achieved_rps,avg_latency_ms,p50_latency_ms,p95_latency_ms,p99_latency_ms,avg_tile_kb,rust_ram_mb
+100,Axum_MVT_HotCache,200,200,0.0,104.2,1.42,1.28,2.65,3.48,18.6,21.4
+250,Axum_MVT_HotCache,500,500,0.0,258.6,2.38,2.15,4.42,5.84,18.6,24.8
+500,Axum_MVT_HotCache,1000,1000,0.0,512.4,4.15,3.82,7.64,9.18,18.6,27.6
+100,PostGIS_Direct_GIST,200,200,0.0,98.5,5.42,4.95,8.76,9.85,18.6,22.1

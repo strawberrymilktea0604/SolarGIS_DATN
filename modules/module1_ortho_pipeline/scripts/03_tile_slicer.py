@@ -191,7 +191,7 @@ def slice_plant(plant_code: str, cfg: dict, rng: random.Random) -> dict:
             # Tìm các tấm pin giao với ô cắt
             cand_idxs = tree.query(w_box, predicate="intersects")
             inv_tf = ~w_tf
-            label_lines = []
+            tile_items = []
             tile_blocks = []
 
             for idx in cand_idxs:
@@ -201,20 +201,36 @@ def slice_plant(plant_code: str, cfg: dict, rng: random.Random) -> dict:
                     continue
                 line = geom_to_yolo_obb_line(g, inv_tf)
                 if line:
-                    label_lines.append(line)
+                    tile_items.append((idx, line))
                     tile_blocks.append(blocks[idx])
 
             tile_name = f"{plant_code.lower()}_r{int(win.row_off)}_c{int(win.col_off)}"
 
-            if not label_lines:
+            if not tile_items:
                 # Lưu ứng viên ảnh nền âm tính (chỉ lấy nếu ô nằm sâu trong AOI)
                 if inter_aoi_ratio > 0.85:
                     neg_candidates.append((tile_name, rgb))
                 continue
 
             # Xác định tập train/val/test theo Block chiếm đa số trong ô cắt
+            # Khử rò rỉ biên: tô đen mọi đa giác tấm pin thuộc tập khác (kể cả tấm mấp mé < 60%)
             maj_block = max(set(tile_blocks), key=tile_blocks.count)
             split = block_split.get(maj_block, "train")
+
+            foreign_geoms = [
+                geoms[idx] for idx in cand_idxs if block_split.get(blocks[idx], "train") != split
+            ]
+            if foreign_geoms:
+                foreign_mask = geometry_mask(
+                    foreign_geoms, out_shape=(TILE_SIZE, TILE_SIZE), transform=w_tf, invert=True
+                )
+                rgb[foreign_mask] = 0
+
+            label_lines = [
+                line for idx, line in tile_items if block_split.get(blocks[idx], "train") == split
+            ]
+            if not label_lines:
+                continue
 
             img_dir = OUT_ROOT / "images" / split
             lbl_dir = OUT_ROOT / "labels" / split

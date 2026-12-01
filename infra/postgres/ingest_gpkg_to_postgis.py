@@ -4,20 +4,21 @@
 ingest_gpkg_to_postgis.py
 Nạp siêu tốc toàn bộ đa giác tấm pin từ bộ tệp .gpkg đã hoàn thiện vùng méo của 4 trang trại:
   - thuannam19_completed.gpkg (TN19 - 36.739 tấm pin)
-  - BIM2_completed.gpkg (BIM2 - 21.451 tấm pin)
-  - thuannamduclong_completed.gpkg (TNDL - 50.835 tấm pin)
-  - thientan_completed.gpkg (TT12 - 38.040 tấm pin)
+  - BIM2_completed.gpkg (BIM2 - 21.486 tấm pin)
+  - thuannamduclong_completed.gpkg (TNDL - 50.890 tấm pin)
+  - thientan_completed.gpkg (TT12 - 39.784 tấm pin)
 vào bảng solar_plants, solar_blocks, solar_strings, solar_modules trong PostGIS (EPSG:32649).
 
 Ưu điểm:
 - Đọc trực tiếp chuẩn nhị phân GeoPackage SQLite + WKB (chỉ dùng sqlite3 chuẩn, không cần cài geopandas/fiona/psycopg).
 - Tự động truyền luồng SQL nạp hàng loạt (Batch COPY / INSERT) trực tiếp vào container `solargis_postgis`.
-- Có cờ `--all` để nạp trọn bộ cả 4 nhà máy (~147.065 tấm pin) chỉ bằng 1 lệnh duy nhất.
+- Có cờ `--all` để nạp trọn bộ cả 4 nhà máy (~148.899 tấm pin) chỉ bằng 1 lệnh duy nhất.
 """
 
 from __future__ import print_function
 import argparse
 import binascii
+import math
 import os
 import re
 import sqlite3
@@ -25,10 +26,10 @@ import subprocess
 import sys
 
 PLANT_META = {
-    "TN19": ("Nhà máy Điện mặt trời Thuận Nam 19", 49.0, "data/gpkg/thuannam19_completed.gpkg"),
-    "BIM2": ("Nhà máy Điện mặt trời BIM 2", 250.0, "data/gpkg/BIM2_completed.gpkg"),
-    "TNDL": ("Nhà máy Điện mặt trời Thuận Nam Đức Long", 50.0, "data/gpkg/thuannamduclong_completed.gpkg"),
-    "TT12": ("Nhà máy Điện mặt trời Thiên Tân 1.2", 100.0, "data/gpkg/thientan_completed.gpkg"),
+    "TN19": ("Nhà máy Điện mặt trời Thuận Nam 19", 49.0, "data/gpkg/thuannam19_completed.gpkg", 1),
+    "BIM2": ("Nhà máy Điện mặt trời BIM 2", 250.0, "data/gpkg/BIM2_completed.gpkg", 36740),
+    "TNDL": ("Nhà máy Điện mặt trời Thuận Nam Đức Long", 50.0, "data/gpkg/thuannamduclong_completed.gpkg", 58226),
+    "TT12": ("Nhà máy Điện mặt trời Thiên Tân 1.2", 100.0, "data/gpkg/thientan_completed.gpkg", 109116),
 }
 
 ENVELOPE_BYTE_LEN = {0: 0, 1: 32, 2: 48, 3: 48, 4: 64}
@@ -73,6 +74,39 @@ def normalize_string_code(string_val, module_id):
     return "string1"
 
 
+def compute_locked_pca_axis(pts_row_pin):
+    """
+    Tính vector chỉ phương nội tại PCA (ux, uy) bằng giải tích ma trận hiệp phương sai 2x2
+    và khóa dấu theo hiệp phương sai từng hàng Row_ID: sum_r Cov_r(u, ID_Pin) >= 0.
+    Không phụ thuộc numpy/scipy (chỉ dùng thư viện chuẩn math).
+    """
+    n = len(pts_row_pin)
+    if n < 2:
+        return (1.0, 0.0)
+    mx = sum(p[0] for p in pts_row_pin) / float(n)
+    my = sum(p[1] for p in pts_row_pin) / float(n)
+    sxx = sum((p[0] - mx) ** 2 for p in pts_row_pin)
+    syy = sum((p[1] - my) ** 2 for p in pts_row_pin)
+    sxy = sum((p[0] - mx) * (p[1] - my) for p in pts_row_pin)
+    if (sxx + syy) < 1e-12:
+        return (1.0, 0.0)
+    theta = 0.5 * math.atan2(2.0 * sxy, sxx - syy)
+    ux, uy = math.cos(theta), math.sin(theta)
+
+    by_row = {}
+    for x, y, r_id, p_idx in pts_row_pin:
+        by_row.setdefault(r_id, []).append(((x - mx) * ux + (y - my) * uy, float(p_idx)))
+    cov_sum = 0.0
+    for items in by_row.values():
+        if len(items) >= 2:
+            mu = sum(it[0] for it in items) / float(len(items))
+            mp = sum(it[1] for it in items) / float(len(items))
+            cov_sum += sum((it[0] - mu) * (it[1] - mp) for it in items)
+    if cov_sum < 0.0:
+        ux, uy = -ux, -uy
+    return (round(ux, 6), round(uy, 6))
+
+
 def ingest_single_gpkg(gpkg_path, plant_code, container_name="solargis_postgis", db_user="solargis", db_name="solargis_db"):
     plant_code = plant_code.upper()
     if plant_code not in PLANT_META:
@@ -81,7 +115,7 @@ def ingest_single_gpkg(gpkg_path, plant_code, container_name="solargis_postgis",
     if not os.path.exists(gpkg_path):
         raise IOError("Không tìm thấy file GeoPackage: {}".format(gpkg_path))
 
-    plant_name, capacity_mwp, _ = PLANT_META[plant_code]
+    plant_name, capacity_mwp, _, mvt_base = PLANT_META[plant_code]
     prefix = plant_code.lower()
 
     print("=================================================================")
@@ -98,9 +132,14 @@ def ingest_single_gpkg(gpkg_path, plant_code, container_name="solargis_postgis",
     except Exception:
         pass
 
-    rows = cur.execute(
-        "SELECT fid, geom, ID_Pin, Row_ID, Tam_X, Tam_Y, layer, String_ID, module_id, is_distorted_recovered FROM modules"
-    ).fetchall()
+    col_names = [c[1] for c in cur.execute('PRAGMA table_info("modules")').fetchall()]
+    has_mvt_id = "mvt_id" in col_names
+    select_cols = (
+        "SELECT fid, geom, ID_Pin, Row_ID, Tam_X, Tam_Y, layer, String_ID, module_id, is_distorted_recovered, mvt_id FROM modules"
+        if has_mvt_id
+        else "SELECT fid, geom, ID_Pin, Row_ID, Tam_X, Tam_Y, layer, String_ID, module_id, is_distorted_recovered, NULL FROM modules"
+    )
+    rows = cur.execute(select_cols).fetchall()
     conn.close()
 
     print("      Đã đọc {} tấm pin từ bảng 'modules'.".format(len(rows)))
@@ -108,11 +147,12 @@ def ingest_single_gpkg(gpkg_path, plant_code, container_name="solargis_postgis",
     # Tập hợp danh sách block và string duy nhất
     blocks_set = set()
     strings_set = set()
+    string_pts_map = {}
     seen_module_ids = set()
     clean_modules = []
 
-    for r in rows:
-        fid, geom_blob, id_pin, row_id, tam_x, tam_y, layer_val, string_val, mod_id, is_rec = r
+    for idx_pos, r in enumerate(rows):
+        fid, geom_blob, id_pin, row_id, tam_x, tam_y, layer_val, string_val, mod_id, is_rec, raw_mvt_id = r
         wkb_hex = gpkg_blob_to_wkb_hex(geom_blob)
         if not wkb_hex:
             continue
@@ -123,13 +163,14 @@ def ingest_single_gpkg(gpkg_path, plant_code, container_name="solargis_postgis",
         r_id = max(1, min(6, r_id))
         p_idx = int(id_pin) if id_pin is not None else int(fid)
         p_idx = max(1, p_idx)
+        mvt_id_val = int(raw_mvt_id) if raw_mvt_id is not None else (mvt_base + idx_pos)
 
         if not mod_id:
             mod_id = "{}_{}_{}_{:05d}".format(prefix, b_code, s_code, p_idx)
         else:
             mod_id = str(mod_id).strip()
 
-        # Nếu có trùng module_id (như 483 tấm ở Thiên Tân 1.2), gắn hậu tố fid để không mất tấm pin nào
+        # Nếu có trùng module_id, gắn hậu tố fid để không mất tấm pin nào
         if mod_id in seen_module_ids:
             mod_id = "{}_dup{}".format(mod_id, fid)
         seen_module_ids.add(mod_id)
@@ -137,7 +178,11 @@ def ingest_single_gpkg(gpkg_path, plant_code, container_name="solargis_postgis",
         rec_bool = "t" if (is_rec and int(is_rec) != 0) else "f"
         blocks_set.add(b_code)
         strings_set.add((b_code, s_code))
-        clean_modules.append((mod_id, b_code, s_code, r_id, p_idx, rec_bool, wkb_hex))
+        if tam_x is not None and tam_y is not None:
+            string_pts_map.setdefault((b_code, s_code), []).append((float(tam_x), float(tam_y), r_id, p_idx))
+        clean_modules.append((mvt_id_val, mod_id, b_code, s_code, r_id, p_idx, rec_bool, wkb_hex))
+
+    string_pca_map = {k: compute_locked_pca_axis(v) for k, v in string_pts_map.items()}
 
     print("[2/4] Chuẩn bị luồng nạp tốc độ cao (COPY) cho {} Blocks, {} Strings, {} Modules...".format(
         len(blocks_set), len(strings_set), len(clean_modules)
@@ -146,19 +191,25 @@ def ingest_single_gpkg(gpkg_path, plant_code, container_name="solargis_postgis",
     sql_lines = [
         "BEGIN;",
         "CREATE TEMP TABLE tmp_ingest_modules (",
+        "    mvt_id BIGINT,",
         "    module_id VARCHAR(64),",
         "    block_code VARCHAR(32),",
         "    string_code VARCHAR(32),",
         "    row_id SMALLINT,",
         "    pin_index INT,",
         "    is_distorted_recovered BOOLEAN,",
+        "    pca_u_x DOUBLE PRECISION,",
+        "    pca_u_y DOUBLE PRECISION,",
         "    wkb_hex TEXT",
         ") ON COMMIT DROP;",
-        "COPY tmp_ingest_modules (module_id, block_code, string_code, row_id, pin_index, is_distorted_recovered, wkb_hex) FROM STDIN;",
+        "COPY tmp_ingest_modules (mvt_id, module_id, block_code, string_code, row_id, pin_index, is_distorted_recovered, pca_u_x, pca_u_y, wkb_hex) FROM STDIN;",
     ]
 
     for m in clean_modules:
-        sql_lines.append("{}\t{}\t{}\t{}\t{}\t{}\t{}".format(m[0], m[1], m[2], m[3], m[4], m[5], m[6]))
+        ux, uy = string_pca_map.get((m[2], m[3]), (1.0, 0.0))
+        sql_lines.append("{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}".format(
+            m[0], m[1], m[2], m[3], m[4], m[5], m[6], ux, uy, m[7]
+        ))
     sql_lines.append("\\.")
 
     if aoi_wkb_hex:
@@ -199,27 +250,35 @@ ON CONFLICT (plant_id, block_code) DO UPDATE SET
     geom = EXCLUDED.geom;
 
 -- 4. Upsert danh sách Strings vào solar_strings
-INSERT INTO solar_strings (block_id, string_code, expected_modules, geom)
+-- Lưu trực tiếp vector chỉ phương nội tại PCA (pca_axis_u_x, pca_axis_u_y) đã khóa hướng từng hàng Row_ID
+INSERT INTO solar_strings (block_id, string_code, row_count, expected_modules, pca_axis_u_x, pca_axis_u_y, geom)
 SELECT
-    b.id,
+    b.id AS block_id,
     t.string_code,
-    COUNT(*)::INT,
-    ST_ConvexHull(ST_Collect(ST_SetSRID(ST_GeomFromWKB(decode(t.wkb_hex, 'hex')), 32649)))::GEOMETRY(Polygon, 32649)
+    MAX(t.row_id)::SMALLINT AS row_count,
+    COUNT(*)::INT AS expected_modules,
+    MAX(t.pca_u_x) AS pca_axis_u_x,
+    MAX(t.pca_u_y) AS pca_axis_u_y,
+    ST_ConvexHull(ST_Collect(ST_SetSRID(ST_GeomFromWKB(decode(t.wkb_hex, 'hex')), 32649)))::GEOMETRY(Polygon, 32649) AS geom
 FROM tmp_ingest_modules t
 JOIN solar_plants p ON p.plant_code = '{plant_code}'
 JOIN solar_blocks b ON b.plant_id = p.id AND b.block_code = t.block_code
 GROUP BY b.id, t.string_code
 ON CONFLICT (block_id, string_code) DO UPDATE SET
+    row_count = EXCLUDED.row_count,
     expected_modules = EXCLUDED.expected_modules,
+    pca_axis_u_x = EXCLUDED.pca_axis_u_x,
+    pca_axis_u_y = EXCLUDED.pca_axis_u_y,
     geom = EXCLUDED.geom;
 
--- 5. Nạp toàn bộ tấm pin vào solar_modules
+-- 5. Nạp toàn bộ tấm pin vào solar_modules (giữ nguyên khóa nguyên mvt_id đồng bộ 1-1 với .gpkg & spatial_grid_index)
 INSERT INTO solar_modules (
-    module_id, plant_id, block_id, string_id, row_id, pin_index,
+    mvt_id, module_id, plant_id, block_id, string_id, row_id, pin_index,
     is_distorted_recovered, current_health_status, current_coa_class,
     centroid_geom, geom
 )
 SELECT
+    t.mvt_id,
     t.module_id,
     p.id,
     b.id,
@@ -236,9 +295,17 @@ JOIN solar_plants p ON p.plant_code = '{plant_code}'
 JOIN solar_blocks b ON b.plant_id = p.id AND b.block_code = t.block_code
 JOIN solar_strings s ON s.block_id = b.id AND s.string_code = t.string_code
 ON CONFLICT (module_id) DO UPDATE SET
+    mvt_id = EXCLUDED.mvt_id,
+    row_id = EXCLUDED.row_id,
+    pin_index = EXCLUDED.pin_index,
     is_distorted_recovered = EXCLUDED.is_distorted_recovered,
     centroid_geom = EXCLUDED.centroid_geom,
     geom = EXCLUDED.geom;
+
+SELECT setval(
+    pg_get_serial_sequence('solar_modules', 'mvt_id'),
+    GREATEST((SELECT COALESCE(MAX(mvt_id), 1) FROM solar_modules), 1)
+);
 
 COMMIT;
 ANALYZE solar_modules;
@@ -277,7 +344,7 @@ def main():
     args = parser.parse_args()
 
     if args.all:
-        for code, (_, _, default_path) in PLANT_META.items():
+        for code, (_, _, default_path, _) in PLANT_META.items():
             if os.path.exists(default_path):
                 ingest_single_gpkg(default_path, code, container_name=args.container)
             else:

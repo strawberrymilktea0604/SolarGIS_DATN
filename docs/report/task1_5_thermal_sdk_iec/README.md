@@ -1,32 +1,41 @@
-# Đầu việc 1.5 (Module 2 — AI 2B): Chuẩn hóa Bộ nhãn 4 Lớp Lỗi Nhiệt, DJI Thermal SDK Native (`libdirp.dll`) & Phân hạng CoA 1/2/3 theo IEC TS 62446-3
+# Đầu việc 1.5 (Module 2 — AI 2B): Chuẩn hóa Bộ nhãn 4 Lớp Lỗi Nhiệt YOLO-OBB, DJI Thermal SDK Native (`libdirp`) & Phân hạng CoA 1/2/3 theo IEC TS 62446-3
 
-## 1. Xác nhận tích hợp Native DJI Thermal SDK (`dirp_api.h`)
-- Thư mục `infra/dji_tsdk/` đã nạp thành công trọn bộ thư viện native **`libdirp.dll` + `libv_dirp.dll` + `libv_girp.dll` + `libv_iirp.dll` + `libv_list.ini`** (`native_sdk_ready = True`, được `.gitignore` chặn đẩy binary lên GitHub).
-- Luồng gọi trong [dji_dirp_decoder.py](../../../modules/module2_uav_thermal_ai/preprocessing/dji_dirp_decoder.py) tuân thủ nghiêm ngặt `dirp_api.h`:
+## 1. Xác nhận tích hợp Native DJI Thermal SDK (`dirp_api.h`) đa nền tảng
+- Thư mục `infra/dji_tsdk/` đã được tổ chức sạch theo hệ điều hành (`infra/dji_tsdk/windows/` gồm `libdirp.dll` + `libv_*.dll` + `libv_list.ini`, và `infra/dji_tsdk/linux/` gồm `libdirp.so` + `libv_*.so` + `libv_list.ini` cho Docker).
+- [dji_dirp_decoder.py](../../../modules/module2_uav_thermal_ai/preprocessing/dji_dirp_decoder.py) tự động nhận diện hệ điều hành (`native_sdk_ready = True`) và tuân thủ nghiêm ngặt `dirp_api.h`:
   1. `dirp_create_from_rjpeg` → đọc độ phân giải `(640, 512)`.
   2. Gọi **`dirp_get_measurement_params(handle, &params)`** trước để đọc cấu hình gốc trong R-JPEG.
   3. Ghi đè đủ **4 trường vật lý chuẩn IEC TS 62446-3**: `emissivity = 0.85` (mặt kính cường lực mặt trước), `distance = min(recorded_agl_m, 25.0)` (kẹp trần `25.0m`), `humidity = 70.0%`, `reflection = reflected_temp_c` (`5.0°C`).
-  4. `dirp_set_measurement_params` → `dirp_measure_ex` trả về ma trận `float32` (`512×640`, °C).
+  4. `dirp_set_measurement_params` → `dirp_measure_ex` trả về ma trận nhiệt độ `float32` (`512×640`, °C).
 
 ---
 
-## 2. Kết quả Chuẩn hóa Bộ nhãn 4 Lớp Lỗi Nhiệt & Chia tập Cách ly 15m (`Dataset SolarGIS - Thermal`)
-- **Khớp ảnh R-JPEG gốc `_T.JPG` từ `Dataset gốc`:** **2.789 / 2.789 ảnh (100%, 0 lỗi)** trên 6 dải bay (`31M_T3`, `35M_T3`, `35M_T4`, `35M_T5`, `TNDL_GSD3_T2`, `TT_GSD3_T1`).
-- **Chuẩn hóa 1.955 nhãn `nhan_tay.json` sang 4 lớp chuẩn (`0: SingleHotSpot`, `1: MultiHotSpot`, `2: Bypass`, `3: ModuleOpenCircuit`) & trạng thái QC:**
-  - `HUMAN_CONFIRMED` (`tt = "dung"`): **798 nhãn** (`SingleHotSpot: 670`, `MultiHotSpot: 93`, `Bypass: 35`)
-  - `PENDING_QC` (`tt = null`): **463 nhãn**
-  - `QC_REJECTED` (`tt = "sai"`): **694 nhãn** *(được lọc bỏ khỏi tập nhãn dương tính)*
-  - Các tấm pin không có hộp lỗi mặc định thuộc **`CoA 1 = Normal`**.
-- **Chia tập cách ly không gian 15m theo Thermal Camera Ground Footprint (`0% rò rỉ`):**
+## 2. Kết quả Chuẩn hóa 3.000 Ảnh / 12.390 Nhãn 4 Lớp Lỗi Nhiệt & Chia tập Cách ly 15m
+- **Kiểm tra & chuẩn hóa 100% file nhãn `.txt` 9 cột YOLO-OBB (`Dataset SolarGIS - Thermal`):**
+  - Tổng số file nhãn hợp lệ: **3.000 / 3.000 (100%)** gồm **12.390 hộp OBB** (`0: SingleHotSpot = 7.031`, `1: MultiHotSpot = 2.245`, `2: Bypass = 2.698`, `3: ModuleOpenCircuit = 416`) và **156 ảnh không có lỗi** (file `.txt` rỗng → mặc định `CoA 1 = Normal`).
+  - Tự động kẹp sạch **1.850 hộp OBB** nằm sát mép ảnh có 1–2 đỉnh xoay nhô nhẹ ra ngoài (`[-0.076, 1.075]`) về chuẩn `[0.0, 1.0]`.
+- **Khớp ảnh R-JPEG gốc `_T.JPG` trong `Dataset gốc`:** **3.000 / 3.000 ảnh (100%, 0 lỗi)** trên cả 4 nhà máy (`TN19`, `TNDL`, `BIM2`, `TT12`).
+- **Chia tập cách ly 15m theo Thermal Camera Ground Footprint (`0% chồng lấn`, áp dụng Phương án A trên `TN19` để đảm bảo cả 4 lớp lỗi đều có mặt trong `Train` và `Test`):**
 
-| Nhà máy | Train | Valid | Test | Giữ lại | Loại (chạm đệm 15m) | Gap thực Train–Valid / Valid–Test |
-| :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **TN19** | 1.099 | 275 | 455 | 1.829 | 395 | **15,28m / 15,14m** |
-| **TNDL** | 170 | 42 | 71 | 283 | 75 | **15,57m / 20,71m** |
-| **TT12** | 78 | 20 | 32 | 130 | 77 | **17,34m / 17,52m** |
-| **Tổng cộng** | **1.347 (60,08%)** | **337 (15,03%)** | **558 (24,89%)** | **2.242** | **547** | **Tất cả ≥ 15,0m (0% chồng lấn)** |
+| Nhà máy | Thứ tự dải không gian | Train | Valid | Test | Giữ lại | Loại (đệm 15m) | Gap thực tối thiểu |
+| :---: | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **TN19** | `Test \| 15m \| Train \| 15m \| Valid` *(Option A)* | 1.191 | 394 | 393 | 1.978 | 527 | **15,23m / 16,40m** |
+| **TT12** | `Train \| 15m \| Valid \| 15m \| Test` | 141 | 35 | 56 | 232 | 108 | **16,46m / 18,11m** |
+| **BIM2** | `Train \| 15m \| Valid \| 15m \| Test` | 45 | 11 | 22 | 78 | 27 | **41,37m / 18,22m** |
+| **TNDL** | `Train \| 15m \| Valid \| 15m \| Test` | 11 | 2 | 5 | 18 | 32 | **48,87m / 15,14m** |
+| **Tổng cộng** | — | **1.388 (60,19%)** | **442 (19,17%)** | **476 (20,64%)** | **2.306** | **694** | **Tất cả ≥ 15,0m (0% rò rỉ)** |
 
-Chi tiết: [metrics/thermal_split_manifest_15m.csv](metrics/thermal_split_manifest_15m.csv), [metrics/thermal_4class_standardized_annotations.csv](metrics/thermal_4class_standardized_annotations.csv), [metrics/thermal_dataset_standardization_summary.json](metrics/thermal_dataset_standardization_summary.json).
+#### Phân bố 4 lớp lỗi nhiệt trên từng tập chia (Đã áp dụng Phương án A)
+| Tập chia | Số ảnh | Ảnh Normal (`CoA 1`) | Tổng hộp OBB | `0: SingleHotSpot` | `1: MultiHotSpot` | `2: Bypass` | `3: ModuleOpenCircuit` |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Train** | 1.388 | 27 | 6.404 | 4.587 | 1.258 | **539** | **20** |
+| **Valid** | 442 | 22 | 796 | 113 | 51 | **632** | 0 *(cụm đơn 43,6m chỉ cắt được tối đa 1 đệm 15m)* |
+| **Test** | 476 | 40 | 1.759 | 1.090 | 237 | **414** | **18** |
+| *Buffer 15m dropped* | 694 | 67 | 3.431 | 1.241 | 699 | 1.113 | 378 |
+
+- **Khóa cứng 2 tham số cấm của YOLO-OBB:** Đã khóa `shear: 0.0` và `perspective: 0.0` (được kiểm thử tự động trong `verify_task1_5.py` `[TEST 5]`) tại [train_ai2a_obb.yaml](../../../modules/module2_uav_thermal_ai/training/ai2a_rgb_panel/train_ai2a_obb.yaml) và [train_ai2b_obb.yaml](../../../modules/module2_uav_thermal_ai/training/ai2b_thermal_fault/train_ai2b_obb.yaml).
+
+![Kiểm chứng 4 lớp lỗi nhiệt YOLO-OBB và đo nhiệt độ thật bằng Native DJI SDK](figures/thermal_4class_obb_iec_overlay.png)
 
 ---
 
@@ -58,7 +67,7 @@ Chi tiết: [metrics/thermal_split_manifest_15m.csv](metrics/thermal_split_manif
 | `BIM2_20M` | `DJI_M2EA` | 573,60 *(Sai lệch)* | 70,09 / 13,65 | **75,63 / 14,59** *(+5,54°C / +6,9%)* |
 | `TT12_GSD1_T1` | `DJI_ZH20T` | 580,40 *(Sai lệch)* | 56,66 / 13,27 | **61,34 / 14,27** *(+4,68°C / +7,5%)* |
 
-- **Chứng minh triệt tiêu bậc nhất sai số `reflected_temp_c` trực tiếp trên `libdirp.dll`:** Khi quét `T_refl` từ `-20°C` đến `+25°C` (biến thiên **45°C**), `T_p99.8` tuyệt đối lệch **4,69°C** (`58,32°C → 53,63°C`), nhưng hiệu số vi sai `ΔT_measured = T_max - T_median` chỉ biến thiên **0,65°C** (`13,65°C → 14,30°C`, triệt tiêu **> 86%** sai số hệ thống).
+- **Triệt tiêu bậc nhất sai số `reflected_temp_c` trực tiếp trên `libdirp.dll`:** Khi `T_refl` quét `45°C` (`-20°C → +25°C`), `T_p99.8` tuyệt đối lệch `4,69°C` (`58,32°C → 53,63°C`), nhưng hiệu số vi sai `ΔT_measured = T_max - T_median` chỉ biến thiên **`0,65°C`** (`13,65°C → 14,30°C`, triệt tiêu **> 86%**).
 
 ![Đối sánh 3 phương pháp đọc nhiệt độ bằng Native DJI Thermal SDK](figures/thermal_3method_comparison.png)
 
@@ -66,7 +75,7 @@ Chi tiết: [metrics/thermal_split_manifest_15m.csv](metrics/thermal_split_manif
 
 ## 5. Lệnh tái lập cục bộ
 ```bash
-# Bước 1: Chuẩn hóa 1.955 nhãn 4 lớp lỗi nhiệt & chia tập cách ly 15m cho 2.789 ảnh _T.JPG
+# Bước 1: Chuẩn hóa 3.000 ảnh / 12.390 nhãn 4 lớp YOLO-OBB & chia tập cách ly 15m
 python modules/module2_uav_thermal_ai/preprocessing/thermal_label_standardizer.py
 
 # Bước 2: Chạy unit test & benchmark đối sánh 3 phương pháp bằng Native DJI Thermal SDK

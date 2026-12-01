@@ -219,13 +219,21 @@ class DJIDirpDecoder:
 
     @staticmethod
     def _discover_sdk_dir() -> Optional[str]:
+        sys_name = platform.system().lower()
+        os_subdir = "windows" if "windows" in sys_name else "linux"
+        lib_name = "libdirp.dll" if "windows" in sys_name else "libdirp.so"
+        base_infra = os.path.abspath(
+            os.path.join(os.path.dirname(__file__), "..", "..", "..", "infra", "dji_tsdk")
+        )
         candidates = [
             os.environ.get("DJI_TSDK_DIR", ""),
             "/opt/dji_tsdk",
-            os.path.abspath(
-                os.path.join(os.path.dirname(__file__), "..", "..", "..", "infra", "dji_tsdk")
-            ),
+            os.path.join(base_infra, os_subdir),
+            base_infra,
         ]
+        for c in candidates:
+            if c and os.path.exists(os.path.join(c, lib_name)):
+                return c
         for c in candidates:
             if c and os.path.isdir(c):
                 return c

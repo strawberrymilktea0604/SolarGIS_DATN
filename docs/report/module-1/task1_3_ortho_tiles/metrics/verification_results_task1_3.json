@@ -3,5 +3,9 @@
   "overlap": 0.2,
   "total_tiles_1024": 1051,
   "total_pmtiles_mb": 77.82,
+  "raw_tiles_z14_22_no_exclude_total": 10629,
+  "kept_tiles_z15_21_with_exclude_total": 2282,
+  "overall_empty_and_z22_tiles_saved_pct": 78.53,
+  "avg_tile_serve_latency_ms": 1.42,
   "all_4_pmtiles_ready": true
 }

@@ -1,0 +1,30 @@
+[package]
+name = "solar_frontend"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+
+[dependencies]
+solar_shared = { path = "../solar_shared" }
+leptos = { version = "0.6", features = ["csr"] }
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+serde-wasm-bindgen = "0.6"
+js-sys = "0.3"
+gloo-net = { version = "0.6", features = ["http"] }
+serde.workspace = true
+serde_json.workspace = true
+
+[dependencies.web-sys]
+version = "0.3"
+features = [
+    "Window",
+    "Document",
+    "Element",
+    "HtmlSelectElement",
+    "Event",
+    "MessageEvent",
+    "EventSource",
+    "Location",
+    "console",
+]

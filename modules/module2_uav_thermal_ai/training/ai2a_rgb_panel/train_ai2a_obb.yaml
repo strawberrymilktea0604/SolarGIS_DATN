@@ -1,0 +1,34 @@
+# ==============================================================================
+# Module 2 - AI 2A (RGB Solar Panel YOLO-OBB) Training Config
+# Khóa cứng 2 tham số CẤM của YOLO-OBB: shear=0.0, perspective=0.0
+# để KHÔNG làm méo góc vuông 90° của đa giác OBB tấm pin mặt trời.
+# ==============================================================================
+
+task: obb
+mode: train
+model: yolo11s-obb.pt
+data: modules/module2_uav_thermal_ai/training/ai2a_rgb_panel/data_15m_split.yaml
+imgsz: 1024
+epochs: 150
+batch: 8          # Hạ từ 16 xuống 8 để tránh OOM trong TaskAlignedAssigner (400-642 tấm pin/ảnh, Mosaic ~1800 hộp) trên L4 24GB; Ultralytics giữ effective batch=64 qua nbs=64
+max_det: 1000     # BẮT BUỘC >= 1000 (100% ảnh Valid subset30 và 93.8% ảnh Valid full có >300 tấm pin, max=642)
+cache: disk       # Ổn định tính lặp lại (deterministic) cho thực nghiệm so sánh
+seed: 42
+deterministic: true
+patience: 30
+
+# --- KHÓA CỨNG 2 THAM SỐ CẤM CHO YOLO-OBB ---
+shear: 0.0        # BẮT BUỘC = 0.0 (cấm cắt nghiêng làm méo góc vuông 90° của OBB)
+perspective: 0.0  # BẮT BUỘC = 0.0 (cấm biến dạng phối cảnh làm méo hình chữ nhật OBB)
+
+# --- Augmentation an toàn giữ nguyên góc vuông 90° ---
+degrees: 15.0
+translate: 0.1
+scale: 0.25
+fliplr: 0.5
+flipud: 0.5
+mosaic: 0.5
+close_mosaic: 15
+hsv_h: 0.015
+hsv_s: 0.4
+hsv_v: 0.3
