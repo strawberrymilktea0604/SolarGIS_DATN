@@ -13,7 +13,7 @@ use serde::Deserialize;
 use solar_shared::{CampaignProgressEvent, ModuleFaultStateItem};
 use wasm_bindgen::{prelude::Closure, JsCast, JsValue};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 struct PlantCatalogItem {
     code: &'static str,
     label: &'static str,
