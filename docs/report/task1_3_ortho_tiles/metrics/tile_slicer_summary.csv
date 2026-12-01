@@ -1,0 +1,5 @@
+﻿plant_code,train_pos,train_neg,val,test,total_tiles_1024
+TN19,135,0,37,29,201
+TNDL,285,12,3,50,350
+TT12,119,0,47,66,232
+BIM2,235,0,0,33,268

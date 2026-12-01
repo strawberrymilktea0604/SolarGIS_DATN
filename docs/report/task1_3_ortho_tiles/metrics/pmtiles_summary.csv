@@ -1,0 +1,5 @@
+﻿plant_code,pmtiles_file,zoom_range,format,crs,size_mb,exists_local
+TN19,tn19_ortho.pmtiles,15-21,WEBP (q=85),EPSG:3857,12.72,True
+TNDL,tndl_ortho.pmtiles,15-21,WEBP (q=85),EPSG:3857,19.04,True
+TT12,tt12_ortho.pmtiles,15-21,WEBP (q=85),EPSG:3857,21.21,True
+BIM2,bim2_ortho.pmtiles,15-21,WEBP (q=85),EPSG:3857,24.85,True
