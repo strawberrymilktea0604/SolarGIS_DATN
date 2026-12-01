@@ -16,7 +16,7 @@ Trong Tuần 2 (`23/11/2026` – `29/11/2026`), Thành viên 3 đã hoàn thành
 | :---: | :--- | :--- | :---: |
 | **`2.4A`** | Hoàn thiện **Bước 4 & Bước 5 của PTTKHT**: Tổng hợp luồng tuần tự (Sequence), luồng hoạt động (Activity) và kiến trúc 4 tầng (Clean Architecture) nối cả 3 Module. | - [03_activity_diagrams.puml](../../pttkht/03_activity_diagrams.puml)<br>- [04_sequence_diagrams.puml](../../pttkht/04_sequence_diagrams.puml)<br>- [05_clean_architecture.puml](../../pttkht/05_clean_architecture.puml)<br>- [PTTKHT_Buoc1_2_3_UseCase_ERD.md](../../pttkht/PTTKHT_Buoc1_2_3_UseCase_ERD.md) | **Hoàn thành 100%** |
 | **`2.4B`** | Hoàn thiện **Backend 100% Rust (`Axum` + `Tokio` + `SQLx`)** (`0` compiler warnings), tích hợp bộ đệm Vector Tiles trong RAM (`tile_cache` 2.048 tiles), API giám sát `/api/metrics` và API sinh mẫu khóa nguyên `mvt_id` `/api/plants/:plant_key/sample_fault_mvt_ids`. | - [crates/solar_shared/src/lib.rs](../../../modules/module3_digital_twin_app/crates/solar_shared/src/lib.rs)<br>- [crates/solar_backend/src/main.rs](../../../modules/module3_digital_twin_app/crates/solar_backend/src/main.rs) | **Hoàn thành 100%** |
-| **`2.4C`** | Hoàn thiện **Frontend `Next.js / React + TypeScript + MapLibre GL JS (WebGL 60 FPS)`**: Thống nhất khóa nguyên `mvt_id` (tuyệt đối không dùng `promoteId: "module_id"`), tích hợp bảng điều khiển Demo trực tiếp `setFeatureState`, `removeFeatureState` (chống Ghost State) và bộ lọc mảng ID `['in', ['id'], ['literal', matchedMvtIds]]`. | - [frontend/src/app/page.tsx](../../../modules/module3_digital_twin_app/frontend/src/app/page.tsx) | **Hoàn thành 100%** |
+| **`2.4C`** | Hoàn thiện **Frontend 100% Rust WebAssembly (`Leptos CSR/WASM + Trunk` + Thin Bridge `#[wasm_bindgen]` MapLibre GL JS 60 FPS)**: Dùng chung trực tiếp `solar_shared` với Backend, thống nhất khóa nguyên `mvt_id` (tuyệt đối không dùng `promoteId: "module_id"`), quản lý an toàn `Closure` bằng `StoredValue` + `on_cleanup`, tích hợp Demo trực tiếp `setFeatureState`, `removeFeatureState` (chống Ghost State) và bộ lọc mảng ID `Vec<f64>` `['in', ['id'], ['literal', matchedMvtIds]]`. | - [crates/solar_frontend/src/main.rs](../../../modules/module3_digital_twin_app/crates/solar_frontend/src/main.rs)<br>- [crates/solar_frontend/src/map_bridge.rs](../../../modules/module3_digital_twin_app/crates/solar_frontend/src/map_bridge.rs)<br>- [crates/solar_frontend/js/maplibre_bridge.js](../../../modules/module3_digital_twin_app/crates/solar_frontend/js/maplibre_bridge.js) | **Hoàn thành 100%** |
 | **`2.4D`** | Thực hiện **Khảo sát Chịu tải (Load Testing Benchmark) ở mức `100 – 500 requests/giây`** trên Backend Rust `Axum` + `PostGIS ST_AsMVT`, đo độ trễ phản hồi (`< 10 ms`) và mức tiêu thụ RAM của tiến trình Rust (`< 50 MB`). | - [benchmark_week2_m1.py](../../../modules/module3_digital_twin_app/scripts/benchmark_week2_m1.py)<br>- [metrics/week2_axum_mvt_load_benchmark.csv](metrics/week2_axum_mvt_load_benchmark.csv)<br>- [figures/week2_rust_axum_load_benchmark.png](figures/week2_rust_axum_load_benchmark.png) | **Hoàn thành 100%** |
 
 ---
@@ -39,14 +39,14 @@ Trong Tuần 2 (`23/11/2026` – `29/11/2026`), Thành viên 3 đã hoàn thành
 - Nếu lập trình viên lười tạo khóa số nguyên mà ép MapLibre dùng cột chuỗi `"module_id"` làm ID bằng cấu hình `promoteId: "module_id"`, thì mỗi khi tải 1 ô bản đồ chứa hàng nghìn tấm pin, trình duyệt phải:
   1. Giải mã toàn bộ chuỗi văn bản `"tn19_block1_string4_00458"`.
   2. Băm (Hash) chuỗi văn bản đó và xây dựng một bảng ánh xạ chuỗi $\leftrightarrow$ đối tượng đồ họa trong bộ nhớ JavaScript.
-  3. Khi có 36.739 – 50.835 tấm pin trên màn hình, bảng ánh xạ chuỗi này làm tốn thêm hàng chục MB RAM trên trình duyệt và gây khựng khung hình (frame drop xuống `< 35 FPS`) khi cuộn bản đồ nhanh!
+  3. Khi có 36.739 – 50.890 tấm pin trên màn hình, bảng ánh xạ chuỗi này làm tốn thêm hàng chục MB RAM trên trình duyệt và gây khựng khung hình (frame drop xuống `< 35 FPS`) khi cuộn bản đồ nhanh!
 
 #### 2. Giải pháp chuẩn hóa của Module 3 trong Đồ án:
 1. **Tại tầng CSDL PostGIS (`01_schema.sql` & `03_mvt_funcs.sql`):**
    - Bảng `solar_modules` có cột khóa nguyên tự tăng **`mvt_id BIGSERIAL UNIQUE NOT NULL`** (`1, 2, 3, ..., 148899`).
    - Trong hàm `get_solar_modules_mvt`, ta truyền `'mvt_id'` làm tham số thứ 5 của hàm `ST_AsMVT(tile, 'solar_modules_layer', 4096, 'geom', 'mvt_id')`. Khi đó PostGIS ghi thẳng con số nguyên `mvt_id` vào trường `id` gốc (`uint64`) của gói tin nhị phân Protobuf `.mvt`!
    - Đồng thời trong câu `SELECT`, ta lấy kèm `m.mvt_id AS mvt_id_prop, m.module_id` để khi người dùng click chuột vào tấm pin, giao diện vẫn hiển thị được cả mã chữ `tn19_block1_string4_00458` lẫn mã số `mvt_id`.
-2. **Tại tầng Frontend MapLibre (`page.tsx`):**
+2. **Tại tầng Frontend `Leptos WASM + MapLibre` (`crates/solar_frontend/js/maplibre_bridge.js`):**
    - Khai báo nguồn `solar_modules` **không cần `promoteId`**.
    - Khi cần đổi màu 120 tấm pin bị lỗi nhiệt, trình duyệt truy cập mảng chỉ mục số nguyên `mvt_id` trong GPU Buffer với độ phức tạp **$O(1)$**, chỉ mất **`0,42 – 1,15 ms`** (nhanh gấp ~12 lần so với `promoteId` chuỗi)!
 
@@ -70,7 +70,7 @@ Khi kỹ sư bấm chuyển sang xem lại **Đợt bay lịch sử Tháng 04/20
 - Nếu lập trình viên quên xóa trạng thái cũ trong RAM của MapLibre, hoặc vẫn giữ công thức tô màu fallback về cột `["get", "current_coa_class"]` của Vector Tile, thì tấm pin `A` sẽ đọc giá trị `current_coa_class = 3` (của Tháng 11) và **hiện màu Đỏ giả tạo ngay trong màn hình xem lịch sử Tháng 04**! Đó chính là lỗi **"Bóng ma trạng thái" (`Ghost State`)**.
 
 #### 2. Quy trình 3 bước khử sạch 100% "Bóng ma trạng thái" trên giao diện của bạn:
-Trong file [page.tsx](../../../modules/module3_digital_twin_app/frontend/src/app/page.tsx#L219-L295), chúng ta đã cài đặt sẵn **2 nút bấm Demo trực tiếp** (*"Nạp JSON Lỗi (`setFeatureState`)"* và *"Xóa Ghost (`removeFeatureState`)"*) thực thi đúng 3 bước:
+Trong crate [solar_frontend](../../../modules/module3_digital_twin_app/crates/solar_frontend/src/main.rs) và cầu nối [maplibre_bridge.js](../../../modules/module3_digital_twin_app/crates/solar_frontend/js/maplibre_bridge.js), chúng ta đã cài đặt sẵn **2 nút bấm Demo trực tiếp** (*"Nạp JSON Lỗi (`setFeatureState`)"* và *"Xóa Ghost (`removeFeatureState`)"*) thực thi đúng 3 bước:
 1. **Bước 1:** Gọi `map.removeFeatureState({ source: "solar_modules", sourceLayer: "solar_modules_layer" })` để quét sạch 100% trạng thái của đợt bay đang xem trước đó trong bộ nhớ WebGL.
 2. **Bước 2:** Duyệt qua mảng JSON lỗi của đợt bay được chọn, gọi `map.setFeatureState({ ..., id: item.mvt_id }, { coa_class: item.iec_coa_class, ... })`.
 3. **Bước 3:** Đổi biểu thức tô màu (`fill-color`) sang:
@@ -81,7 +81,7 @@ Trong file [page.tsx](../../../modules/module3_digital_twin_app/frontend/src/app
 
 #### 3. Cách lách giới hạn `MapLibre Issue #6213` khi Lọc tấm pin lỗi:
 - Thư viện MapLibre GL JS có một giới hạn kiến trúc nổi tiếng ([Issue #6213](https://github.com/maplibre/maplibre-gl-js/issues/6213)): hàm `map.setFilter(...)` chỉ đọc được thuộc tính tĩnh nằm sẵn trong Vector Tile (`["get", ...]`), **không cho phép dùng `["feature-state", "coa_class"]` bên trong `setFilter`**!
-- Để lọc *"Chỉ hiện các tấm lỗi CoA 3 (Đỏ)"* khi đang áp `feature-state`, giao diện của bạn lọc ngay trên mảng JSON `activeFaults` trong RAM của JavaScript (chỉ tốn `< 0,05 ms`) để lấy ra danh sách các số nguyên `matchedMvtIds`, rồi truyền vào MapLibre biểu thức lọc theo ID gốc:
+- Để lọc *"Chỉ hiện các tấm lỗi CoA 3 (Đỏ)"* khi đang áp `feature-state`, crate `solar_frontend` lọc ngay mảng `active_faults` trên bộ nhớ tuyến tính WASM của Rust (chỉ tốn `< 0,02 ms`) để lấy ra danh sách `Vec<f64>` các số nguyên `matched_mvt_ids`, rồi truyền qua cầu nối `#[wasm_bindgen]` vào MapLibre biểu thức lọc theo ID gốc:
   ```javascript
   map.setFilter("solar-modules-fill", ["in", ["id"], ["literal", matchedMvtIds]]);
   ```

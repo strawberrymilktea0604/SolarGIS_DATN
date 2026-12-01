@@ -178,6 +178,12 @@ def process_plant(plant_code: str, gpkg_in: str, gpkg_out: str) -> dict | None:
             print(f"  [{plant_code}] Không mở được raster '{raster_layer}': {e}")
 
     prefix = f"{plant_code.lower()}_"
+    gdf["layer"] = (
+        gdf["layer"]
+        .astype(str)
+        .str.replace("thientan_master — ", "", regex=False)
+        .str.strip()
+    )
     gdf["module_id"] = gdf["module_id"].apply(
         lambda s: s if str(s).lower().startswith(prefix) else f"{prefix}{s}"
     )
@@ -190,6 +196,7 @@ def process_plant(plant_code: str, gpkg_in: str, gpkg_out: str) -> dict | None:
     rejected_raster = 0
     angles_deg, du_all, dv_all = [], [], []
     zigzag_strings = 0
+    reverse_strings = 0
 
     try:
         # Tách cụm không gian độc lập bằng DBSCAN (eps=5.0m) để xử lý triệt để trùng String_ID giữa các bàn pin rời rạc
@@ -241,7 +248,12 @@ def process_plant(plant_code: str, gpkg_in: str, gpkg_out: str) -> dict | None:
                     u = -u
 
             v = np.array([-u[1], u[0]])
-            angles_deg.append(float(np.degrees(np.arctan2(u[1], u[0]))))
+            raw_deg = float(np.degrees(np.arctan2(u[1], u[0])))
+            if abs(raw_deg) > 90.0:
+                reverse_strings += 1
+            # Đưa góc nghiêng hình học dãy bàn pin về miền chuẩn (-90°, +90°] tránh nhiễu wrap-around ±180°
+            axial_deg = ((raw_deg + 90.0) % 180.0) - 90.0
+            angles_deg.append(float(axial_deg))
 
             s_work = s_grp.copy()
             s_work["_u"] = (coords - center) @ u
@@ -431,13 +443,69 @@ def process_plant(plant_code: str, gpkg_in: str, gpkg_out: str) -> dict | None:
     if out_path.exists():
         out_path.unlink()
 
-        # Chuẩn hóa gọn tên Block trong module_id (bỏ tiền tố thừa 'thientan_master — ' nếu có) & khử trùng 100%
+    # Chuẩn hóa module_id của các tấm khôi phục về đúng chuẩn DATA_CONTRACT.md:
+    # {plant_code_lower}_block{B}_string{S}_{pin_index:05d} (giữ nguyên 100% module_id gốc QGIS),
+    # đồng thời đánh lại ID_Pin tăng dần liên tục dọc trục PCA u trong từng (layer, String_ID, Row_ID)
+    out_gdf["layer"] = (
+        out_gdf["layer"]
+        .astype(str)
+        .str.replace("thientan_master — ", "", regex=False)
+        .str.strip()
+    )
     out_gdf["module_id"] = (
         out_gdf["module_id"]
         .astype(str)
         .str.replace("thientan_master — ", "", regex=False)
         .str.replace(" ", "_", regex=False)
     )
+
+    # Đánh lại ID_Pin đơn điệu dọc trục PCA u và gán mã chuẩn 5 chữ số cho các tấm bù vùng méo
+    for (blk_val, str_val), grp_idx in out_gdf.groupby(["layer", "String_ID"]).groups.items():
+        sub = out_gdf.loc[grp_idx]
+        # Tìm chỉ số 5 chữ số lớn nhất đang có trong (block, string) của tấm gốc QGIS
+        max_seq = 0
+        for mid in sub.loc[~sub["is_distorted_recovered"], "module_id"]:
+            tail = str(mid).rsplit("_", 1)[-1]
+            if tail.isdigit():
+                max_seq = max(max_seq, int(tail))
+
+        pts = np.column_stack([sub["Tam_X"].values, sub["Tam_Y"].values])
+        if len(pts) >= 2:
+            c = pts - pts.mean(axis=0)
+            _, _, vt = np.linalg.svd(c, full_matrices=False)
+            u_vec = vt[0]
+            orig_sub = sub[~sub["is_distorted_recovered"]]
+            if len(orig_sub) >= 2:
+                cov_sum = 0.0
+                for _, r_sub in orig_sub.groupby("Row_ID"):
+                    if len(r_sub) >= 2:
+                        ur = (np.column_stack([r_sub["Tam_X"].values, r_sub["Tam_Y"].values]) - pts.mean(axis=0)) @ u_vec
+                        idr = r_sub["ID_Pin"].values.astype(float)
+                        cov_sum += float(np.sum((ur - ur.mean()) * (idr - idr.mean())))
+                if cov_sum < 0:
+                    u_vec = -u_vec
+            elif u_vec[0] < 0:
+                u_vec = -u_vec
+        else:
+            u_vec = np.array([1.0, 0.0])
+
+        # Sắp xếp từng hàng theo tọa độ dọc trục u để cấp ID_Pin liên tục 1..N_row (không bao giờ trùng ID_Pin=1,1,1)
+        for _, r_idx in sub.groupby("Row_ID").groups.items():
+            r_pts = np.column_stack([out_gdf.loc[r_idx, "Tam_X"].values, out_gdf.loc[r_idx, "Tam_Y"].values])
+            order = np.argsort(r_pts @ u_vec)
+            sorted_r_idx = r_idx[order]
+            out_gdf.loc[sorted_r_idx, "ID_Pin"] = np.arange(1, len(sorted_r_idx) + 1, dtype=int)
+
+        # Cấp module_id chuẩn {plant}_block{B}_string{S}_{seq:05d} cho các tấm khôi phục vùng méo
+        rec_sub_idx = sub.index[sub["is_distorted_recovered"]]
+        if len(rec_sub_idx) > 0:
+            rec_pts = np.column_stack([out_gdf.loc[rec_sub_idx, "Tam_X"].values, out_gdf.loc[rec_sub_idx, "Tam_Y"].values])
+            rec_order = np.argsort(rec_pts @ u_vec)
+            blk_clean = str(blk_val).lower().replace(" ", "")
+            str_clean = str(str_val).lower().replace(" ", "")
+            for step_i, ridx in enumerate(rec_sub_idx[rec_order], start=1):
+                out_gdf.at[ridx, "module_id"] = f"{prefix}{blk_clean}_{str_clean}_{max_seq + step_i:05d}"
+
     dup_mask = out_gdf.duplicated(subset=["module_id"], keep=False)
     if dup_mask.any():
         dup_counts = out_gdf.groupby("module_id").cumcount()
@@ -453,9 +521,10 @@ def process_plant(plant_code: str, gpkg_in: str, gpkg_out: str) -> dict | None:
 
     return {
         "plant_code": plant_code,
-        "mean_angle_deg": round(float(np.mean(angles_deg)), 2) if angles_deg else 0.0,
+        "mean_angle_deg": round(float(np.median(angles_deg)), 2) if angles_deg else 0.0,
         "median_du_m": round(float(np.median(du_all)), 3) if du_all else 0.0,
         "median_dv_m": round(float(np.median(dv_all)), 3) if dv_all else 0.0,
+        "reverse_strings": reverse_strings,
         "zigzag_strings": zigzag_strings,
         "original_modules": len(gdf),
         "recovered_in_row": len(in_row_recovered),
@@ -467,6 +536,28 @@ def process_plant(plant_code: str, gpkg_in: str, gpkg_out: str) -> dict | None:
     }
 
 
+def assign_global_mvt_ids():
+    """Gán khóa nguyên mvt_id toàn cục duy nhất (1..N_total) xuyên suốt 4 file .gpkg."""
+    next_mvt_id = 1
+    for code in ["TN19", "BIM2", "TNDL", "TT12"]:
+        out_path = Path(PLANTS[code][1])
+        if not out_path.exists():
+            continue
+        gdf = gpd.read_file(out_path, layer="modules")
+        aoi_gdf = None
+        try:
+            aoi_gdf = gpd.read_file(out_path, layer="aoi_boundary")
+        except Exception:
+            pass
+        n = len(gdf)
+        gdf["mvt_id"] = np.arange(next_mvt_id, next_mvt_id + n, dtype=np.int64)
+        next_mvt_id += n
+        out_path.unlink()
+        gdf.to_file(out_path, layer="modules", driver="GPKG")
+        if aoi_gdf is not None:
+            aoi_gdf.to_file(out_path, layer="aoi_boundary", driver="GPKG")
+
+
 def main():
     results = []
     for code, (g_in, g_out) in PLANTS.items():
@@ -474,6 +565,8 @@ def main():
         res = process_plant(code, g_in, g_out)
         if res:
             results.append(res)
+
+    assign_global_mvt_ids()
 
     df = pd.DataFrame(results)
     print("\n=== BẢNG TỔNG HỢP PCA V3 (CẤM CHỒNG ĐÈ + LỌC PIXEL ẢNH NỀN) ===")

@@ -25,7 +25,7 @@ logging.basicConfig(
     level=os.environ.get("LOG_LEVEL", "INFO"),
     format="%(asctime)s [%(levelname)s] [solargis-worker] %(message)s",
 )
-logger = logging.getLogger("solargis.redis_worker")D
+logger = logging.getLogger("solargis.redis_worker")
 
 REDIS_URL = os.environ.get("REDIS_URL", "redis://localhost:6379")
 DATABASE_URL = os.environ.get("DATABASE_URL")

@@ -1,0 +1,5 @@
+﻿plant_code,plant_name,uav_camera_model,crs_epsg,ortho_planned_alt_m,gsd_ortho_rgb_cm,low_flight_planned_alt_m,recorded_agl_by_tier,min_recorded_agl_m,gsd_low_rgb_cm,gsd_thermal_min_agl_cm,blocks,strings,original_qgis_modules,pca_recovered_modules,total_completed_modules,unique_module_ids,mvt_id_range
+TN19,Thuận Nam 19,DJI_ZH20T,32649,87.0,1.05,31 / 35 / 42,31M T1: 31.01m | 31M T2: 31.01m | 31M T3: 31.01m | 35M T1: 34.93m | 35M T2: 34.95m | 35M T3: 34.96m | 35M T4: 34.95m | 35M T5: 34.93m | 35M T6: 34.92m | 42M T1: 41.92m | 42M T2: 41.93m | 42M T3: 41.98m | 42M T4: 41.94m,30.87,1.044,2.744,6,148,36544,195,36739,True,1..36739
+TNDL,Thuận Nam Đức Long,DJI_ZH20T,32649,87.0,1.05,30 / 35,GSD3 T1: 30.34m | GSD3 T2: 35.00m,29.61,1.001,2.632,7,124,50566,324,50890,True,58226..109115
+TT12,Thiên Tân 1.2,DJI_ZH20T,32649,87.0,1.05,39,GSD1 T1: 38.98m | GSD1 T2: 39.02m | GSD1 T3: 39.01m | GSD1 T4: 39.83m | GSD1 T5: 39.03m | GSD1 T6: 39.02m,38.51,1.302,3.423,8,149,31780,8004,39784,True,109116..148899
+BIM2,BIM 2,DJI_M2EA + DJI_P1,32649,100.0,1.25,20 / 30,20M: 19.96m | GSD3 T1: 30.34m | GSD3 T2: 29.93m,19.69,0.35,2.625,2,34,21136,350,21486,True,36740..58225

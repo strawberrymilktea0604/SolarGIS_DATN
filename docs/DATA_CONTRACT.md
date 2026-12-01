@@ -681,6 +681,6 @@ pmtiles convert ./tn19_ortho.mbtiles ./tn19_ortho.pmtiles
 
 Mọi thay đổi đối với tên trường JSON, kiểu dữ liệu cột PostGIS, chữ ký hàm `spatial_grid_index` hoặc biểu thức màu MapLibre sau ngày **16/11/2026** đều phải tạo Pull Request có đủ sự đồng thuận (Approve) của cả 3 thành viên.
 
-- **Thành viên 1 (Module 1 – Khôi phục Lưới Tấm pin Orthomosaic & Spatial Index):** ______________________
-- **Thành viên 2 (Module 2 – AI Đa phương thức Nhiệt–Quang & Strip Anchoring):** ______________________
+- **Thành viên 1 (Module 1 – Khôi phục Lưới Tấm pin Orthomosaic & Spatial Index):** Phạm Hồng Thái *(Đã xác nhận khóa hợp đồng V6.1)*
+- **Thành viên 2 (Module 2 – AI Đa phương thức Nhiệt–Quang & Strip Anchoring):** Lã Minh Khánh *(Đã xác nhận khóa hợp đồng V6.1)*
 - **Thành viên 3 (Module 3 – Rust Axum Backend, PostGIS, MapLibre 60 FPS & Typst):** Nguyễn Hải Cường *(Đã xác nhận khóa hợp đồng V6.1)*

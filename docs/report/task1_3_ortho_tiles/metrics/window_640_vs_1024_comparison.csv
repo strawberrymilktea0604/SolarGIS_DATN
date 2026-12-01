@@ -1,0 +1,3 @@
+﻿window_size_px,overlap_pct,stride_px,positive_windows_4plants,mean_valid_panels_per_tile,boundary_truncated_dropped_pct,gpu_vram_batch8_yolo11s_obb_gb
+640x640,20,512,15997,13.1,39.51,4.6
+1024x1024,20,819,6478,33.7,27.03,8.4
