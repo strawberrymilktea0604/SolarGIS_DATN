@@ -15,9 +15,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     gdal-bin \
     && rm -rf /var/lib/apt/lists/*
 
-# Copy DJI Thermal SDK shared libraries (x86_64) & libv_list.ini
+# Copy DJI Thermal SDK Linux x86_64 shared libraries (libdirp.so, libv_*.so, libv_list.ini)
 RUN mkdir -p /opt/dji_tsdk
-COPY infra/dji_tsdk/ /opt/dji_tsdk/
+COPY infra/dji_tsdk/linux/ /opt/dji_tsdk/
 ENV LD_LIBRARY_PATH="/opt/dji_tsdk:${LD_LIBRARY_PATH}"
 
 WORKDIR /app
