@@ -64,17 +64,19 @@ drive.mount('/content/drive')
 ```
 
 ### Phương án A (Khuyên dùng cho Colab Pro — Chạy nền tự động từ A-Z bằng 1 lệnh duy nhất)
-Nếu bạn bật tính năng **Background Execution** của Colab Pro (chạy xuyên đêm không cần mở trình duyệt):
+Nếu bạn bật tính năng **Background Execution** của Colab Pro (chạy xuyên đêm không cần mở trình duyệt). Luôn kèm sẵn `--resume`: lần đầu chưa có checkpoint sẽ tự train từ Epoch 1; nếu bị ngắt/bấm dừng ở bất kỳ mô hình nào, chạy lại đúng lệnh này sẽ nối tiếp ngay từ Epoch đang dở:
 ```python
 !python /content/drive/MyDrive/SolarGIS_Colab/02_colab_train_and_benchmark.py \
     --stage all \
     --ablation-epochs 80 \
     --scratch-epochs 300 \
     --rcnn-epochs 20 \
-    --full-epochs 150
+    --full-epochs 150 \
+    --resume
 ```
 
 ### Phương án B — Chạy tách từng Cell để theo dõi trực tiếp từng bảng kết quả
+*(Mọi lệnh đều kèm sẵn `--resume` để nếu bấm dừng hoặc rớt mạng giữa chừng, chỉ cần bấm chạy lại đúng cell đó là nối tiếp ngay Epoch đang dở — có thể thêm `--skip-torchvision` ở Cell 2 / Cell 4 nếu muốn bỏ qua Faster R-CNN / RetinaNet để tiết kiệm Compute Units.)*
 
 ```python
 # Cell 2: Khảo sát 4 Họ Kiến trúc + Pure Scratch 300ep cho AI 2A (Đầu việc 2.2)
@@ -82,14 +84,16 @@ Nếu bạn bật tính năng **Background Execution** của Colab Pro (chạy x
     --stage ai2a_ablation \
     --ablation-epochs 80 \
     --scratch-epochs 300 \
-    --rcnn-epochs 20
+    --rcnn-epochs 20 \
+    --resume
 ```
 
 ```python
 # Cell 3: Huấn luyện Full Dataset AI 2A (150 epochs, 1024x1024, ProbIoU) + Đo 3 tầng độ cao 31m/35m/42m
 !python /content/drive/MyDrive/SolarGIS_Colab/02_colab_train_and_benchmark.py \
     --stage ai2a_full \
-    --full-epochs 150
+    --full-epochs 150 \
+    --resume
 ```
 
 ```python
@@ -98,27 +102,32 @@ Nếu bạn bật tính năng **Background Execution** của Colab Pro (chạy x
     --stage ai2b_ablation \
     --ablation-epochs 80 \
     --scratch-epochs 300 \
-    --rcnn-epochs 20
+    --rcnn-epochs 20 \
+    --resume
 ```
 
 ```python
 # Cell 5: Huấn luyện Full Dataset AI 2B (150 epochs, 640x640, Copy-Paste + Class-Weighted Focal) + Xuất Confusion Matrix & 3 độ cao
 !python /content/drive/MyDrive/SolarGIS_Colab/02_colab_train_and_benchmark.py \
     --stage ai2b_full \
-    --full-epochs 150
+    --full-epochs 150 \
+    --resume
 ```
 
 ---
 
-## 4. CƠ CHẾ TIẾT KIỆM COMPUTE UNITS & KHÔI PHỤC (`RESUME`) TRÊN COLAB PRO
+## 4. CƠ CHẾ TIẾT KIỆM COMPUTE UNITS & KHÔI PHỤC (`--resume`) TOÀN DIỆN TRÊN COLAB PRO
 
-1. **Tự động bỏ qua các mô hình đã train xong trong bảng khảo sát (`ai2a_ablation` / `ai2b_ablation`):**  
-   Mỗi mô hình con sau khi chạy xong trọn vẹn sẽ lưu `best.pt` kèm tệp cờ `.completed` vào `MyDrive/SolarGIS_Colab/runs_week2/...`. Nếu bạn ngắt phiên giữa chừng ở Epoch 2 rồi chạy lại, mô hình dở dang (chưa có `.completed`) sẽ tự động được train lại từ đầu, còn các mô hình đã hoàn tất sẽ được bỏ qua để tiết kiệm Compute Units!
-2. **Khôi phục giữa chừng khi đang train Full (`ai2a_full` / `ai2b_full`):**
-   ```python
-   !python /content/drive/MyDrive/SolarGIS_Colab/02_colab_train_and_benchmark.py --stage ai2a_full --resume
-   !python /content/drive/MyDrive/SolarGIS_Colab/02_colab_train_and_benchmark.py --stage ai2b_full --resume
-   ```
+Script hỗ trợ **nối tiếp đúng Epoch đang dở (`--resume`) cho TẤT CẢ 4 GIAI ĐOẠN** (`ai2a_ablation`, `ai2a_full`, `ai2b_ablation`, `ai2b_full`), áp dụng cho cả Ultralytics (`YOLO-HBB`, `RT-DETR`, `YOLO-OBB`, `ClassWeightedFocalOBBTrainer`) lẫn TorchVision (`Faster R-CNN`, `RetinaNet`):
+
+1. **Cách hoạt động tự động khi truyền `--resume`:**
+   - **Mô hình đã hoàn tất trọn vẹn** (có `weights/best.pt` + tệp cờ `.completed`, hoặc `*_best.pth` với TorchVision): tự động in `[SKIP DONE]` và bỏ qua ngay.
+   - **Mô hình bị dừng / rớt Colab giữa chừng ở Epoch `k`:**
+     - **Ultralytics (`YOLO` / `RT-DETR`):** Tự động kiểm tra `weights/last.pt` trên Google Drive; nếu còn trạng thái `optimizer` (`epoch >= 0`), nạp `last.pt` và chạy tiếp `resume=True` từ **Epoch `k + 1`** (trước đó script tự giải nén lại bộ dữ liệu lên `/content/` và chuẩn hóa OBB nên ngay cả khi Colab cấp runtime mới tinh vẫn nối tiếp trơn tru). Nếu `last.pt` thực chất đã chạy xong hết epochs nhưng thiếu `.completed`, script tự nhận diện (`[RESUME->DONE]`) và không train lại.
+     - **TorchVision (`Faster R-CNN` / `RetinaNet`):** Tự động lưu nguyên tử file trạng thái `*_last_state.pth` (gồm `epoch`, `model`, `optimizer`, `scheduler`, `scaler`) lên Google Drive sau **mỗi epoch** $\rightarrow$ khi chạy lại với `--resume` sẽ nối tiếp ngay từ **Epoch `k + 1`** và tự dọn `*_last_state.pth` sau khi hoàn tất.
+   - **Lần chạy đầu tiên chưa có checkpoint:** Truyền sẵn `--resume` vẫn hoàn toàn bình thường (tự động train mới từ Epoch 1).
+2. **Khi nào muốn ép train lại từ Epoch 1 (không nối tiếp)?**
+   - Chỉ cần **bỏ cờ `--resume`** khỏi lệnh chạy (nếu mô hình đã có `.completed` mà vẫn muốn train đè lại, xóa thêm thư mục run tương ứng trong `MyDrive/SolarGIS_Colab/runs_week2/...`).
 
 ---
 

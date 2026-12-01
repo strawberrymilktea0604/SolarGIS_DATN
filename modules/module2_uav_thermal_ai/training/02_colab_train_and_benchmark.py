@@ -32,12 +32,16 @@ from __future__ import annotations
 
 import argparse
 import csv
+import gc
 import os
 import shutil
 import time
 import zipfile
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
+
+# Giảm phân mảnh bộ nhớ GPU (tránh cảnh báo CUDACachingAllocator OOM khi cấp phát khối lớn như box_iou)
+os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
 import cv2
 import numpy as np
@@ -47,6 +51,11 @@ from torch.utils.data import DataLoader, Dataset
 import torchvision
 from torchvision.models.detection.faster_rcnn import FastRCNNPredictor
 from torchvision.models.detection.retinanet import RetinaNetClassificationHead
+try:
+    from tqdm.auto import tqdm
+except Exception:
+    def tqdm(it, **_kwargs):  # type: ignore[misc]
+        return it
 from ultralytics import RTDETR, YOLO
 from ultralytics.models.yolo.obb import OBBTrainer
 from ultralytics.utils.loss import v8OBBLoss
@@ -64,6 +73,25 @@ THERMAL_CLASSES = ["SingleHotSpot", "MultiHotSpot", "Bypass", "ModuleOpenCircuit
 AI2A_MAX_DET = 1000
 AI2B_MAX_DET = 300
 RTDETR_MAX_DET = 300
+
+IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff", ".webp"}
+
+
+def list_image_files(img_dir: Path) -> List[Path]:
+    """Chỉ liệt kê tệp ảnh hợp lệ, bỏ qua tệp cache `.npy`/`.cache` do Ultralytics `cache='disk'` ghi vào thư mục `images/`."""
+    return sorted(
+        p for p in img_dir.iterdir()
+        if p.is_file() and p.suffix.lower() in IMAGE_EXTENSIONS
+    )
+
+
+def release_cuda_memory() -> None:
+    """Giải phóng triệt để VRAM đệm giữa các mô hình trong vòng lặp khảo sát để tránh OOM tích tụ."""
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.synchronize()
+        torch.cuda.empty_cache()
+        torch.cuda.ipc_collect()
 
 
 # ==============================================================================
@@ -95,11 +123,11 @@ def detect_colab_pro_hardware(
     # Ultralytics tự động giữ nguyên effective batch = 64 qua gradient accumulation (nbs=64).
     # Mặc định dùng cache='disk' trên NVMe /content để đảm bảo tính lặp lại tuyệt đối cho ablation_4families.
     if vram_total_gb >= 36.0:  # NVIDIA A100 40GB / 80GB (Colab Pro+)
-        b_ai2a, b_ai2b, b_rcnn, workers, cache_mode = 16, 64, 8, 8, "disk"
+        b_ai2a, b_ai2b, b_rcnn, workers, cache_mode = 16, 64, 4, 8, "disk"
     elif vram_total_gb >= 20.0:  # NVIDIA L4 24GB (~22.5GB usable - Colab Pro tiêu chuẩn)
-        b_ai2a, b_ai2b, b_rcnn, workers, cache_mode = 8, 32, 4, 8, "disk"
+        b_ai2a, b_ai2b, b_rcnn, workers, cache_mode = 8, 32, 1, 8, "disk"
     else:  # NVIDIA T4 15GB hoặc thấp hơn
-        b_ai2a, b_ai2b, b_rcnn, workers, cache_mode = 4, 16, 2, 4, False
+        b_ai2a, b_ai2b, b_rcnn, workers, cache_mode = 4, 16, 1, 4, False
 
     if override_batch_ai2a is not None:
         b_ai2a = override_batch_ai2a
@@ -178,10 +206,75 @@ class ClassWeightedFocalOBBTrainer(OBBTrainer):
 # ==============================================================================
 # 3. GIẢI NÉN SSD & CHUYỂN ĐỔI TỨC THÌ HBB CHO KHẢO SÁT HỌ HBB / RT-DETR / R-CNN
 # ==============================================================================
+def sanitize_obb_labels_inplace(dataset_dir: Path) -> None:
+    """
+    Chuẩn hóa toàn bộ nhãn OBB 8 tọa độ ngay trên ổ SSD `/content/`:
+    Một số ít tệp nhãn gốc từ Roboflow (1 ảnh train, 4 ảnh test AI 2A) chứa dòng HBB 5 cột
+    (`cls xc yc w h`) thay vì OBB 9 cột (`cls x1 y1 x2 y2 x3 y3 x4 y4`), khiến Ultralytics
+    văng lỗi `ValueError: OBB dataset requires equal numbers of boxes and segments`.
+    Hàm này tự động quy đổi mọi dòng 5 cột hợp lệ sang tứ giác 4 góc chuẩn 9 cột và xóa
+    `labels.cache` cũ nếu có thay đổi (tốn < 0.2s, không cần tạo/upload lại file .zip).
+    """
+    fixed_files = 0
+    converted_lines = 0
+    dropped_lines = 0
+
+    for split_dir in sorted(dataset_dir.iterdir()):
+        lbl_dir = split_dir / "labels"
+        if not lbl_dir.is_dir():
+            continue
+        split_modified = False
+        for txt_p in sorted(lbl_dir.glob("*.txt")):
+            raw_lines = txt_p.read_text(encoding="utf-8").splitlines()
+            new_lines: List[str] = []
+            file_changed = False
+            for ln in raw_lines:
+                parts = ln.strip().split()
+                if not parts:
+                    continue
+                if len(parts) == 9:
+                    new_lines.append(" ".join(parts))
+                elif len(parts) == 5:
+                    cid = parts[0]
+                    xc, yc, bw, bh = [float(v) for v in parts[1:]]
+                    x1 = max(0.0, min(1.0, xc - 0.5 * bw))
+                    y1 = max(0.0, min(1.0, yc - 0.5 * bh))
+                    x2 = max(0.0, min(1.0, xc + 0.5 * bw))
+                    y2 = max(0.0, min(1.0, yc + 0.5 * bh))
+                    if (x2 - x1) > 1e-4 and (y2 - y1) > 1e-4:
+                        new_lines.append(
+                            f"{cid} {x1:.6f} {y1:.6f} {x2:.6f} {y1:.6f} {x2:.6f} {y2:.6f} {x1:.6f} {y2:.6f}"
+                        )
+                        converted_lines += 1
+                    else:
+                        dropped_lines += 1
+                    file_changed = True
+                else:
+                    dropped_lines += 1
+                    file_changed = True
+            if file_changed:
+                txt_p.write_text(("\n".join(new_lines) + "\n") if new_lines else "", encoding="utf-8")
+                fixed_files += 1
+                split_modified = True
+
+        if split_modified:
+            for cache_f in split_dir.glob("*.cache"):
+                cache_f.unlink(missing_ok=True)
+            for cache_f in lbl_dir.glob("*.cache"):
+                cache_f.unlink(missing_ok=True)
+
+    if fixed_files > 0:
+        print(
+            f"[OBB SANITIZE] Đã chuẩn hóa {fixed_files} tệp nhãn tại {dataset_dir} "
+            f"(quy đổi {converted_lines} hộp 5-cột -> OBB 9-cột, bỏ {dropped_lines} dòng lỗi)."
+        )
+
+
 def stage_zip_to_local_ssd(drive_dir: Path, work_dir: Path, bundle_name: str) -> Path:
     target_dir = work_dir / bundle_name
     if target_dir.exists() and any(target_dir.iterdir()):
         print(f"[SSD READY] Đã có sẵn {target_dir} trên ổ NVMe cục bộ.")
+        sanitize_obb_labels_inplace(target_dir)
         return target_dir
 
     zip_path = drive_dir / f"{bundle_name}.zip"
@@ -194,6 +287,7 @@ def stage_zip_to_local_ssd(drive_dir: Path, work_dir: Path, bundle_name: str) ->
     work_dir.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(zip_path, "r") as zf:
         zf.extractall(work_dir)
+    sanitize_obb_labels_inplace(target_dir)
     print(f"[UNZIP DONE] Đã sẵn sàng tại: {target_dir}")
     return target_dir
 
@@ -228,7 +322,7 @@ def build_hbb_mirror_dataset(
         dst_img_dir.mkdir(parents=True, exist_ok=True)
         dst_lbl_dir.mkdir(parents=True, exist_ok=True)
 
-        for img_p in sorted(src_img_dir.glob("*")):
+        for img_p in list_image_files(src_img_dir):
             dst_img_p = dst_img_dir / img_p.name
             try:
                 os.link(img_p, dst_img_p)
@@ -302,7 +396,7 @@ def evaluate_hbb_predictions_against_gt_obb(
     total_gt = 0
     matched_gt = 0
 
-    for img_p in sorted(img_dir.glob("*")):
+    for img_p in list_image_files(img_dir):
         lbl_p = lbl_dir / f"{img_p.stem}.txt"
         if not lbl_p.exists():
             continue
@@ -355,7 +449,7 @@ class YoloHbbTorchvisionDataset(Dataset):
     """Dataset nạp nhãn HBB cho `Faster R-CNN` và `RetinaNet` trong TorchVision."""
 
     def __init__(self, split_dir: Path, target_size: int) -> None:
-        self.img_paths = sorted((split_dir / "images").glob("*"))
+        self.img_paths = list_image_files(split_dir / "images")
         self.lbl_dir = split_dir / "labels"
         self.target_size = target_size
 
@@ -365,6 +459,8 @@ class YoloHbbTorchvisionDataset(Dataset):
     def __getitem__(self, idx: int):
         img_p = self.img_paths[idx]
         bgr = cv2.imread(str(img_p))
+        if bgr is None:
+            raise RuntimeError(f"Không đọc được ảnh hợp lệ: {img_p}")
         orig_h, orig_w = bgr.shape[:2]
         rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
         scale = float(self.target_size) / float(max(orig_h, orig_w))
@@ -487,6 +583,7 @@ def benchmark_torchvision_detector(
     batch_size: int,
     save_dir: Path,
     max_det: int = AI2A_MAX_DET,
+    resume: bool = False,
 ) -> dict:
     """
     Huấn luyện & đo kiểm Họ 2 (`Faster R-CNN ResNet50-FPN v2` hoặc `RetinaNet ResNet50-FPN v2`)
@@ -496,142 +593,250 @@ def benchmark_torchvision_detector(
     save_dir.mkdir(parents=True, exist_ok=True)
     ckpt_path = save_dir / f"{arch_kind}_best.pth"
 
-    num_classes_with_bg = num_classes + 1
-    if arch_kind == "faster_rcnn":
-        model = torchvision.models.detection.fasterrcnn_resnet50_fpn_v2(
-            weights="DEFAULT",
-            min_size=int(imgsz * 0.75),
-            max_size=imgsz,
-            box_detections_per_img=max_det,
-        )
-        in_features = model.roi_heads.box_predictor.cls_score.in_features
-        model.roi_heads.box_predictor = FastRCNNPredictor(in_features, num_classes_with_bg)
-        display_name = "Họ 2: Faster R-CNN R50-FPN (2-Stage)"
-        approx_gflops = round(280.0 * ((imgsz / 1024.0) ** 2), 1)
-    else:
-        model = torchvision.models.detection.retinanet_resnet50_fpn_v2(
-            weights="DEFAULT",
-            min_size=int(imgsz * 0.75),
-            max_size=imgsz,
-            detections_per_img=max_det,
-        )
-        in_ch = model.head.classification_head.conv[0][0].in_channels
-        num_anchors = model.head.classification_head.num_anchors
-        model.head.classification_head = RetinaNetClassificationHead(in_ch, num_anchors, num_classes_with_bg)
-        display_name = "Họ 2: RetinaNet R50-FPN (Dense Anchor)"
-        approx_gflops = round(205.0 * ((imgsz / 1024.0) ** 2), 1)
+    # Giải phóng hoàn toàn VRAM còn sót từ các mô hình Ultralytics trước đó
+    release_cuda_memory()
 
-    params_m = round(sum(p.numel() for p in model.parameters()) / 1e6, 2)
-    model.to(device)
+    # Ultralytics bật toàn cục `torch.use_deterministic_algorithms(True)` và `cudnn.deterministic = True`.
+    # Trên GPU Ada Lovelace (L4) + PyTorch 2.x/cuDNN 9 + AMP FP16 với ảnh 1024px của Faster R-CNN/RetinaNet,
+    # chế độ cuDNN deterministic buộc cấp phát workspace khổng lồ (~6.4GB) hoặc văng lỗi
+    # `RuntimeError: GET was unable to find an engine to execute this computation`.
+    # Tạm tắt deterministic cuDNN trong phạm vi TorchVision rồi khôi phục lại ở `finally`.
+    prev_det_alg = torch.are_deterministic_algorithms_enabled()
+    prev_det_warn = torch.is_deterministic_algorithms_warn_only_enabled()
+    prev_cudnn_det = torch.backends.cudnn.deterministic
+    prev_cudnn_bench = torch.backends.cudnn.benchmark
+    model = None
 
-    train_ds = YoloHbbTorchvisionDataset(hbb_root / "train", imgsz)
-    test_ds = YoloHbbTorchvisionDataset(hbb_root / "test", imgsz)
-    train_loader = DataLoader(train_ds, batch_size=batch_size, shuffle=True, num_workers=4, collate_fn=_collate_fn)
-    test_loader = DataLoader(test_ds, batch_size=1, shuffle=False, num_workers=2, collate_fn=_collate_fn)
+    try:
+        torch.use_deterministic_algorithms(False)
+        torch.backends.cudnn.deterministic = False
+        torch.backends.cudnn.benchmark = False
 
-    if torch.cuda.is_available():
-        torch.cuda.reset_peak_memory_stats()
+        num_classes_with_bg = num_classes + 1
+        if arch_kind == "faster_rcnn":
+            rcnn_extra = (
+                {"rpn_pre_nms_top_n_test": 2000, "rpn_post_nms_top_n_test": 1500}
+                if max_det > 500
+                else {}
+            )
+            model = torchvision.models.detection.fasterrcnn_resnet50_fpn_v2(
+                weights="DEFAULT",
+                min_size=int(imgsz * 0.75),
+                max_size=imgsz,
+                box_detections_per_img=max_det,
+                **rcnn_extra,
+            )
+            in_features = model.roi_heads.box_predictor.cls_score.in_features
+            model.roi_heads.box_predictor = FastRCNNPredictor(in_features, num_classes_with_bg)
+            display_name = "Họ 2: Faster R-CNN R50-FPN (2-Stage)"
+            approx_gflops = round(280.0 * ((imgsz / 1024.0) ** 2), 1)
+        else:
+            model = torchvision.models.detection.retinanet_resnet50_fpn_v2(
+                weights="DEFAULT",
+                min_size=int(imgsz * 0.75),
+                max_size=imgsz,
+                detections_per_img=max_det,
+            )
+            in_ch = model.head.classification_head.conv[0][0].in_channels
+            num_anchors = model.head.classification_head.num_anchors
+            model.head.classification_head = RetinaNetClassificationHead(in_ch, num_anchors, num_classes_with_bg)
+            display_name = "Họ 2: RetinaNet R50-FPN (Dense Anchor)"
+            approx_gflops = round(205.0 * ((imgsz / 1024.0) ** 2), 1)
 
-    if ckpt_path.exists():
-        print(f"[SKIP TRAIN] Đã có checkpoint {ckpt_path}, nạp lại để đánh giá.")
-        model.load_state_dict(torch.load(ckpt_path, map_location=device))
-    else:
-        print(f"\n=== [TORCHVISION SURVEY] Huấn luyện {display_name} ({epochs} epochs) ===")
-        torch.manual_seed(42)
-        params = [p for p in model.parameters() if p.requires_grad]
-        optimizer = torch.optim.AdamW(params, lr=1.5e-4, weight_decay=1e-4)
-        scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=max(epochs, 1))
-        scaler = torch.amp.GradScaler("cuda", enabled=torch.cuda.is_available())
+        params_m = round(sum(p.numel() for p in model.parameters()) / 1e6, 2)
+        model.to(device)
 
-        for ep in range(epochs):
-            model.train()
-            ep_loss = 0.0
-            for imgs, targets in train_loader:
-                imgs_gpu = [im.to(device) for im in imgs]
-                tgts_gpu = [{
-                    "boxes": t["boxes"].to(device),
-                    "labels": t["labels"].to(device),
-                } for t in targets]
+        train_ds = YoloHbbTorchvisionDataset(hbb_root / "train", imgsz)
+        test_ds = YoloHbbTorchvisionDataset(hbb_root / "test", imgsz)
+        train_loader = DataLoader(train_ds, batch_size=batch_size, shuffle=True, num_workers=2, collate_fn=_collate_fn)
+        test_loader = DataLoader(test_ds, batch_size=1, shuffle=False, num_workers=2, collate_fn=_collate_fn)
 
-                optimizer.zero_grad(set_to_none=True)
-                with torch.amp.autocast("cuda", enabled=torch.cuda.is_available()):
-                    loss_dict = model(imgs_gpu, tgts_gpu)
-                    loss = sum(loss for loss in loss_dict.values())
-                scaler.scale(loss).backward()
-                scaler.step(optimizer)
-                scaler.update()
-                ep_loss += float(loss.item())
-            scheduler.step()
-            if (ep + 1) % 5 == 0 or ep == 0 or (ep + 1) == epochs:
-                print(f"  Epoch [{ep+1}/{epochs}] - Loss: {ep_loss / max(len(train_loader), 1):.4f}")
+        if torch.cuda.is_available():
+            torch.cuda.reset_peak_memory_stats()
 
-        torch.save(model.state_dict(), ckpt_path)
+        last_state_path = save_dir / f"{arch_kind}_last_state.pth"
+        if ckpt_path.exists():
+            print(f"[SKIP TRAIN] Đã có checkpoint {ckpt_path}, nạp lại để đánh giá.", flush=True)
+            model.load_state_dict(torch.load(ckpt_path, map_location=device))
+        else:
+            accum_steps = max(1, 4 // max(batch_size, 1))
+            torch.manual_seed(42)
+            params = [p for p in model.parameters() if p.requires_grad]
+            optimizer = torch.optim.AdamW(params, lr=1.5e-4, weight_decay=1e-4)
+            scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=max(epochs, 1))
+            scaler = torch.amp.GradScaler("cuda", enabled=torch.cuda.is_available())
 
-    vram_gb = (
-        round(torch.cuda.max_memory_allocated() / (1024.0**3), 2)
-        if torch.cuda.is_available()
-        else 0.0
-    )
-
-    model.eval()
-    preds_by_cls: Dict[int, List[Tuple[str, float, np.ndarray]]] = {c: [] for c in range(num_classes)}
-    gts_by_cls: Dict[int, Dict[str, np.ndarray]] = {c: {} for c in range(num_classes)}
-    pred_orig_by_stem: Dict[str, List[Tuple[int, float, Tuple[float, float, float, float]]]] = {}
-    latencies_ms: List[float] = []
-
-    with torch.no_grad():
-        for imgs, targets in test_loader:
-            im_gpu = [imgs[0].to(device)]
-            t_meta = targets[0]
-            stem = t_meta["stem"]
-            orig_w, orig_h = t_meta["orig_wh"]
-            res_w, res_h = t_meta["resized_wh"]
-            sx, sy = float(orig_w) / float(res_w), float(orig_h) / float(res_h)
-
-            if torch.cuda.is_available():
-                torch.cuda.synchronize()
-            t0 = time.perf_counter()
-            out = model(im_gpu)[0]
-            if torch.cuda.is_available():
-                torch.cuda.synchronize()
-            latencies_ms.append((time.perf_counter() - t0) * 1000.0)
-
-            gt_boxes_np = t_meta["boxes"].numpy()
-            gt_lbls_np = t_meta["labels"].numpy() - 1
-            for cid in range(num_classes):
-                gts_by_cls[cid][stem] = gt_boxes_np[gt_lbls_np == cid]
-
-            p_boxes = out["boxes"].cpu().numpy()
-            p_scores = out["scores"].cpu().numpy()
-            p_lbls = out["labels"].cpu().numpy() - 1
-            pred_orig_by_stem[stem] = []
-
-            for box, sc, cid in zip(p_boxes, p_scores, p_lbls):
-                if sc < 0.15 or cid < 0 or cid >= num_classes:
-                    continue
-                preds_by_cls[int(cid)].append((stem, float(sc), box))
-                if sc >= 0.25:
-                    pred_orig_by_stem[stem].append(
-                        (int(cid), float(sc), (float(box[0] * sx), float(box[1] * sy), float(box[2] * sx), float(box[3] * sy)))
+            start_epoch = 0
+            if resume and last_state_path.exists():
+                try:
+                    st = torch.load(last_state_path, map_location=device, weights_only=False)
+                    model.load_state_dict(st["model"])
+                    optimizer.load_state_dict(st["optimizer"])
+                    scheduler.load_state_dict(st["scheduler"])
+                    if "scaler" in st and torch.cuda.is_available():
+                        scaler.load_state_dict(st["scaler"])
+                    start_epoch = int(st.get("epoch", 0))
+                    print(
+                        f"\n=== [RESUME TORCHVISION] Nối tiếp {display_name} từ Epoch {start_epoch + 1}/{epochs} "
+                        f"({last_state_path}) ===",
+                        flush=True,
                     )
+                except Exception as exc:
+                    print(
+                        f"[RESUME WARN] Không đọc được '{last_state_path}' ({exc}), sẽ train mới từ Epoch 1.",
+                        flush=True,
+                    )
+                    start_epoch = 0
 
-    mean_p, mean_r, mean_ap50, per_cls_ap50 = compute_voc_ap50_and_pr(preds_by_cls, gts_by_cls, num_classes)
-    skew_recall = evaluate_hbb_predictions_against_gt_obb(pred_orig_by_stem, gt_obb_test_dir)
-    infer_ms = round(float(np.median(latencies_ms)), 2) if latencies_ms else 0.0
+            if start_epoch == 0:
+                print(
+                    f"\n=== [TORCHVISION SURVEY] Huấn luyện {display_name} "
+                    f"({epochs} epochs, batch={batch_size}, grad_accum={accum_steps}, eff_batch={batch_size * accum_steps}) ===",
+                    flush=True,
+                )
 
-    return {
-        "display_name": display_name,
-        "params_M": params_m,
-        "gflops": approx_gflops,
-        "peak_vram_gb": vram_gb,
-        "inference_ms_per_img": infer_ms,
-        "precision_pct": mean_p,
-        "recall_pct": mean_r,
-        "mAP50_pct": mean_ap50,
-        "mAP50_95_pct": 0.0,
-        "oriented_skew_iou50_recall_pct": skew_recall,
-        "per_cls_ap50": per_cls_ap50,
-    }
+            t_train_start = time.perf_counter()
+
+            for ep in range(start_epoch, epochs):
+                t_ep = time.perf_counter()
+                model.train()
+                ep_loss = 0.0
+                optimizer.zero_grad(set_to_none=True)
+                pbar = tqdm(
+                    enumerate(train_loader, start=1),
+                    total=len(train_loader),
+                    desc=f"{arch_kind} Ep {ep+1}/{epochs}",
+                    leave=False,
+                )
+                for step_idx, (imgs, targets) in pbar:
+                    imgs_gpu = [im.to(device) for im in imgs]
+                    tgts_gpu = [{
+                        "boxes": t["boxes"].to(device),
+                        "labels": t["labels"].to(device),
+                    } for t in targets]
+
+                    with torch.amp.autocast("cuda", enabled=torch.cuda.is_available()):
+                        loss_dict = model(imgs_gpu, tgts_gpu)
+                        loss = sum(loss for loss in loss_dict.values())
+                    loss_val = float(loss.item())
+                    ep_loss += loss_val
+                    scaler.scale(loss / float(accum_steps)).backward()
+                    if step_idx % accum_steps == 0 or step_idx == len(train_loader):
+                        scaler.step(optimizer)
+                        scaler.update()
+                        optimizer.zero_grad(set_to_none=True)
+
+                    del imgs_gpu, tgts_gpu, loss_dict, loss
+                    if hasattr(pbar, "set_postfix") and (step_idx % 10 == 0 or step_idx == len(train_loader)):
+                        mem_now = torch.cuda.memory_allocated() / (1024.0**3) if torch.cuda.is_available() else 0.0
+                        pbar.set_postfix(loss=f"{ep_loss / step_idx:.4f}", vram=f"{mem_now:.1f}G")
+
+                scheduler.step()
+                ep_sec = time.perf_counter() - t_ep
+                done_sess = max(ep - start_epoch + 1, 1)
+                avg_ep_sec = (time.perf_counter() - t_train_start) / float(done_sess)
+                eta_min = (avg_ep_sec * (epochs - ep - 1)) / 60.0
+                peak_now = (
+                    torch.cuda.max_memory_allocated() / (1024.0**3)
+                    if torch.cuda.is_available()
+                    else 0.0
+                )
+                print(
+                    f"  Epoch [{ep+1:02d}/{epochs}] - Loss: {ep_loss / max(len(train_loader), 1):.4f} "
+                    f"| Peak VRAM: {peak_now:.2f} GB | {ep_sec:.1f}s | ETA: {eta_min:.1f}m",
+                    flush=True,
+                )
+
+                # Lưu checkpoint trạng thái từng epoch an toàn (ghi file tạm rồi đổi tên nguyên tử)
+                tmp_state = save_dir / f"{arch_kind}_last_state.tmp.pth"
+                torch.save(
+                    {
+                        "epoch": ep + 1,
+                        "model": model.state_dict(),
+                        "optimizer": optimizer.state_dict(),
+                        "scheduler": scheduler.state_dict(),
+                        "scaler": scaler.state_dict(),
+                    },
+                    tmp_state,
+                )
+                os.replace(tmp_state, last_state_path)
+
+            torch.save(model.state_dict(), ckpt_path)
+            last_state_path.unlink(missing_ok=True)
+            del optimizer, scheduler, scaler
+            release_cuda_memory()
+
+        vram_gb = (
+            round(torch.cuda.max_memory_allocated() / (1024.0**3), 2)
+            if torch.cuda.is_available()
+            else 0.0
+        )
+
+        model.eval()
+        preds_by_cls: Dict[int, List[Tuple[str, float, np.ndarray]]] = {c: [] for c in range(num_classes)}
+        gts_by_cls: Dict[int, Dict[str, np.ndarray]] = {c: {} for c in range(num_classes)}
+        pred_orig_by_stem: Dict[str, List[Tuple[int, float, Tuple[float, float, float, float]]]] = {}
+        latencies_ms: List[float] = []
+
+        with torch.no_grad():
+            for imgs, targets in tqdm(test_loader, total=len(test_loader), desc=f"Eval {arch_kind}", leave=False):
+                im_gpu = [imgs[0].to(device)]
+                t_meta = targets[0]
+                stem = t_meta["stem"]
+                orig_w, orig_h = t_meta["orig_wh"]
+                res_w, res_h = t_meta["resized_wh"]
+                sx, sy = float(orig_w) / float(res_w), float(orig_h) / float(res_h)
+
+                if torch.cuda.is_available():
+                    torch.cuda.synchronize()
+                t0 = time.perf_counter()
+                out = model(im_gpu)[0]
+                if torch.cuda.is_available():
+                    torch.cuda.synchronize()
+                latencies_ms.append((time.perf_counter() - t0) * 1000.0)
+
+                gt_boxes_np = t_meta["boxes"].numpy()
+                gt_lbls_np = t_meta["labels"].numpy() - 1
+                for cid in range(num_classes):
+                    gts_by_cls[cid][stem] = gt_boxes_np[gt_lbls_np == cid]
+
+                p_boxes = out["boxes"].cpu().numpy()
+                p_scores = out["scores"].cpu().numpy()
+                p_lbls = out["labels"].cpu().numpy() - 1
+                pred_orig_by_stem[stem] = []
+
+                for box, sc, cid in zip(p_boxes, p_scores, p_lbls):
+                    if sc < 0.15 or cid < 0 or cid >= num_classes:
+                        continue
+                    preds_by_cls[int(cid)].append((stem, float(sc), box))
+                    if sc >= 0.25:
+                        pred_orig_by_stem[stem].append(
+                            (int(cid), float(sc), (float(box[0] * sx), float(box[1] * sy), float(box[2] * sx), float(box[3] * sy)))
+                        )
+
+        mean_p, mean_r, mean_ap50, per_cls_ap50 = compute_voc_ap50_and_pr(preds_by_cls, gts_by_cls, num_classes)
+        skew_recall = evaluate_hbb_predictions_against_gt_obb(pred_orig_by_stem, gt_obb_test_dir)
+        infer_ms = round(float(np.median(latencies_ms)), 2) if latencies_ms else 0.0
+
+        return {
+            "display_name": display_name,
+            "params_M": params_m,
+            "gflops": approx_gflops,
+            "peak_vram_gb": vram_gb,
+            "inference_ms_per_img": infer_ms,
+            "precision_pct": mean_p,
+            "recall_pct": mean_r,
+            "mAP50_pct": mean_ap50,
+            "mAP50_95_pct": 0.0,
+            "oriented_skew_iou50_recall_pct": skew_recall,
+            "per_cls_ap50": per_cls_ap50,
+        }
+    finally:
+        torch.backends.cudnn.deterministic = prev_cudnn_det
+        torch.backends.cudnn.benchmark = prev_cudnn_bench
+        torch.use_deterministic_algorithms(prev_det_alg, warn_only=prev_det_warn)
+        del model
+        release_cuda_memory()
 
 
 # ==============================================================================
@@ -828,6 +1033,77 @@ def _mark_ultralytics_run_done(run_dir: Path) -> None:
     (run_dir / ".completed").write_text("completed\n", encoding="utf-8")
 
 
+def _inspect_ultralytics_last_ckpt(last_pt: Path) -> Tuple[bool, bool, int]:
+    """
+    Kiểm tra `weights/last.pt` của Ultralytics để quyết định nối tiếp (`resume=True`) hay bỏ qua:
+      - `(True, False, saved_ep)`: checkpoint còn dang dở ở epoch `saved_ep` -> nối tiếp sang `saved_ep + 1`.
+      - `(False, True, -1)`: checkpoint đã hoàn tất (`strip_optimizer` đặt `epoch = -1`) -> đánh dấu xong.
+      - `(False, False, -1)`: chưa có hoặc tệp lỗi -> train mới từ Epoch 1.
+    """
+    if not last_pt.exists():
+        return False, False, -1
+    try:
+        ckpt = torch.load(last_pt, map_location="cpu", weights_only=False)
+    except Exception as exc:
+        print(f"[RESUME WARN] Không đọc được '{last_pt}' ({exc}), sẽ train mới từ Epoch 1.", flush=True)
+        return False, False, -1
+    if not isinstance(ckpt, dict):
+        return False, False, -1
+    ep = int(ckpt.get("epoch", -1))
+    has_opt = ckpt.get("optimizer") is not None
+    if ep >= 0 and has_opt:
+        return True, False, ep + 1
+    if ep == -1 and (ckpt.get("model") is not None or ckpt.get("ema") is not None):
+        return False, True, -1
+    return False, False, -1
+
+
+def train_or_resume_ultralytics(
+    cls_loader,
+    model,
+    run_dir: Path,
+    train_kwargs: dict,
+    resume: bool,
+    display_label: str,
+    trainer_cls=None,
+) -> None:
+    """
+    Tự động xử lý trọn gói Skip / Resume đúng Epoch đang dở / Train mới cho mọi mô hình Ultralytics
+    (YOLO HBB, RT-DETR, YOLO-OBB, ClassWeightedFocalOBBTrainer) ở cả 4 giai đoạn.
+    """
+    if _is_ultralytics_run_done(run_dir):
+        print(f"[SKIP DONE] Đã hoàn tất trước đó: {run_dir}", flush=True)
+        return
+
+    last_pt = run_dir / "weights" / "last.pt"
+    if resume and last_pt.exists():
+        can_resume, already_finished, saved_ep = _inspect_ultralytics_last_ckpt(last_pt)
+        if already_finished:
+            print(f"[RESUME->DONE] '{display_label}' đã hoàn tất ở phiên trước ({last_pt}), bỏ qua train.", flush=True)
+            _mark_ultralytics_run_done(run_dir)
+            return
+        if can_resume:
+            print(
+                f"\n=== [RESUME] Nối tiếp '{display_label}' từ Epoch {saved_ep + 1} ({last_pt}) ===",
+                flush=True,
+            )
+            resume_model = cls_loader(str(last_pt))
+            resume_kw = {"resume": True}
+            if trainer_cls is not None:
+                resume_kw["trainer"] = trainer_cls
+            resume_model.train(**resume_kw)
+            _mark_ultralytics_run_done(run_dir)
+            del resume_model
+            return
+
+    print(f"\n=== [TRAIN] {display_label} ===", flush=True)
+    kw = dict(train_kwargs)
+    if trainer_cls is not None:
+        kw["trainer"] = trainer_cls
+    model.train(**kw)
+    _mark_ultralytics_run_done(run_dir)
+
+
 def collect_ultralytics_hbb_skew_recall(
     eval_model,
     gt_obb_test_dir: Path,
@@ -837,7 +1113,7 @@ def collect_ultralytics_hbb_skew_recall(
 ) -> float:
     """Chạy predict HBB/RT-DETR trên tập test và đo Skew-IoU@50 Recall đối chiếu nhãn OBB xoay thật."""
     pred_map: Dict[str, List[Tuple[int, float, Tuple[float, float, float, float]]]] = {}
-    img_paths = sorted((gt_obb_test_dir / "images").glob("*"))
+    img_paths = list_image_files(gt_obb_test_dir / "images")
     results = eval_model.predict(
         source=[str(p) for p in img_paths],
         imgsz=imgsz,
@@ -871,6 +1147,7 @@ def run_ai2a_ablation(
     rcnn_epochs: int,
     device: str,
     skip_torchvision: bool,
+    resume: bool = False,
 ) -> None:
     ds_obb = stage_zip_to_local_ssd(drive_dir, work_dir, "ai2a_rgb_subset30")
     yaml_obb = str(ds_obb / "colab_subset30.yaml")
@@ -903,9 +1180,11 @@ def run_ai2a_ablation(
         model = cls_loader(weights_name)
         params_m, gflops = extract_model_complexity(model, imgsz=1024)
 
-        if not _is_ultralytics_run_done(run_dir):
-            print(f"\n=== [AI 2A SURVEY] Đang huấn luyện: {label} (batch={b_sz}, max_det={model_max_det}, cache={hw['cache']}) ===")
-            model.train(
+        train_or_resume_ultralytics(
+            cls_loader=cls_loader,
+            model=model,
+            run_dir=run_dir,
+            train_kwargs=dict(
                 data=yaml_hbb,
                 epochs=ep_cnt,
                 imgsz=1024,
@@ -923,10 +1202,10 @@ def run_ai2a_ablation(
                 project=str(project_dir),
                 name=run_name,
                 exist_ok=True,
-            )
-            _mark_ultralytics_run_done(run_dir)
-        else:
-            print(f"[SKIP DONE] Đã hoàn tất trước đó: {run_dir}")
+            ),
+            resume=resume,
+            display_label=f"[AI 2A SURVEY] {label} (batch={b_sz}, max_det={model_max_det}, cache={hw['cache']})",
+        )
         vram_gb = round(torch.cuda.max_memory_allocated() / (1024.0**3), 2) if torch.cuda.is_available() else 0.0
         eval_m = cls_loader(str(best_pt)) if best_pt.exists() else model
         m = eval_m.val(data=yaml_hbb, split="test", imgsz=1024, batch=b_sz, max_det=model_max_det, device=device)
@@ -946,6 +1225,8 @@ def run_ai2a_ablation(
             "native_mAP50_pct": round(float(m.box.map50) * 100.0, 2),
             "oriented_skew_iou50_recall_pct": skew_rec,
         })
+        del eval_m, model, m
+        release_cuda_memory()
 
     # --- HỌ 2: R-CNN 2 GIAI ĐOẠN & DENSE ANCHOR (TorchVision) ---
     if not skip_torchvision:
@@ -960,6 +1241,7 @@ def run_ai2a_ablation(
                 batch_size=hw["batch_rcnn"],
                 save_dir=project_dir / f"fam2_{arch_kind}",
                 max_det=AI2A_MAX_DET,
+                resume=resume,
             )
             rows.append({
                 "family_and_model": tv_res["display_name"],
@@ -991,9 +1273,11 @@ def run_ai2a_ablation(
 
         model = YOLO(model_spec)
         params_m, gflops = extract_model_complexity(model, imgsz=1024)
-        if not _is_ultralytics_run_done(run_dir):
-            print(f"\n=== [AI 2A SURVEY] Đang huấn luyện: {label} (batch={hw['batch_ai2a']}, max_det={AI2A_MAX_DET}, cache={hw['cache']}) ===")
-            model.train(
+        train_or_resume_ultralytics(
+            cls_loader=YOLO,
+            model=model,
+            run_dir=run_dir,
+            train_kwargs=dict(
                 data=yaml_obb,
                 epochs=ep_cnt,
                 imgsz=1024,
@@ -1005,10 +1289,10 @@ def run_ai2a_ablation(
                 name=run_name,
                 exist_ok=True,
                 **common_safe_obb_kwargs(is_thermal=False, hw=hw, is_scratch=not is_pre),
-            )
-            _mark_ultralytics_run_done(run_dir)
-        else:
-            print(f"[SKIP DONE] Đã hoàn tất trước đó: {run_dir}")
+            ),
+            resume=resume,
+            display_label=f"[AI 2A SURVEY] {label} (batch={hw['batch_ai2a']}, max_det={AI2A_MAX_DET}, cache={hw['cache']})",
+        )
         vram_gb = round(torch.cuda.max_memory_allocated() / (1024.0**3), 2) if torch.cuda.is_available() else 0.0
         eval_m = YOLO(str(best_pt)) if best_pt.exists() else model
         m = eval_m.val(data=yaml_obb, split="test", imgsz=1024, batch=hw["batch_ai2a"], max_det=AI2A_MAX_DET, device=device)
@@ -1027,6 +1311,8 @@ def run_ai2a_ablation(
             "native_mAP50_pct": round(float(m.box.map50) * 100.0, 2),
             "oriented_skew_iou50_recall_pct": round(r, 2),  # Đánh giá trực tiếp trên ProbIoU/Skew-IoU OBB
         })
+        del eval_m, model, m
+        release_cuda_memory()
 
     write_csv_report(drive_dir / "reports_week2" / "task2_2_ai2a_4families_and_init_ablation.csv", rows)
 
@@ -1039,18 +1325,17 @@ def run_ai2a_full(drive_dir: Path, work_dir: Path, hw: dict, epochs: int, device
     yaml_full = str(ds_dir / "colab_full.yaml")
     project_dir = drive_dir / "runs_week2" / "ai2a_full"
     run_name = "yolo11s_obb_1024_full"
-    last_pt = project_dir / run_name / "weights" / "last.pt"
+    run_dir = project_dir / run_name
 
     if torch.cuda.is_available():
         torch.cuda.reset_peak_memory_stats()
 
-    if resume and last_pt.exists():
-        print(f"[RESUME] Tiếp tục huấn luyện AI 2A từ {last_pt}")
-        model = YOLO(str(last_pt))
-        model.train(resume=True)
-    else:
-        model = YOLO("yolo11s-obb.pt")
-        model.train(
+    model = YOLO("yolo11s-obb.pt")
+    train_or_resume_ultralytics(
+        cls_loader=YOLO,
+        model=model,
+        run_dir=run_dir,
+        train_kwargs=dict(
             data=yaml_full,
             epochs=epochs,
             imgsz=1024,
@@ -1061,7 +1346,10 @@ def run_ai2a_full(drive_dir: Path, work_dir: Path, hw: dict, epochs: int, device
             name=run_name,
             exist_ok=True,
             **common_safe_obb_kwargs(is_thermal=False, hw=hw, is_scratch=False),
-        )
+        ),
+        resume=resume,
+        display_label=f"[AI 2A FULL] YOLO11s-OBB 1024x1024 ({epochs}ep, batch={hw['batch_ai2a']})",
+    )
 
     vram_gb = round(torch.cuda.max_memory_allocated() / (1024.0**3), 2) if torch.cuda.is_available() else 0.0
     best_pt = project_dir / run_name / "weights" / "best.pt"
@@ -1119,6 +1407,7 @@ def run_ai2b_ablation(
     rcnn_epochs: int,
     device: str,
     skip_torchvision: bool,
+    resume: bool = False,
 ) -> None:
     ds_obb = stage_zip_to_local_ssd(drive_dir, work_dir, "ai2b_thermal_subset30")
     yaml_raw = str(ds_obb / "colab_subset30_raw.yaml")
@@ -1152,9 +1441,11 @@ def run_ai2b_ablation(
         cls_loader = RTDETR if kind == "rtdetr" else YOLO
         model = cls_loader(w_spec)
         params_m, gflops = extract_model_complexity(model, imgsz=640)
-        if not _is_ultralytics_run_done(run_dir):
-            print(f"\n=== [AI 2B SURVEY] Đang huấn luyện: {label} ===")
-            model.train(
+        train_or_resume_ultralytics(
+            cls_loader=cls_loader,
+            model=model,
+            run_dir=run_dir,
+            train_kwargs=dict(
                 data=yaml_hbb,
                 epochs=ablation_epochs,
                 imgsz=640,
@@ -1171,10 +1462,10 @@ def run_ai2b_ablation(
                 project=str(project_dir),
                 name=run_name,
                 exist_ok=True,
-            )
-            _mark_ultralytics_run_done(run_dir)
-        else:
-            print(f"[SKIP DONE] Đã hoàn tất trước đó: {run_dir}")
+            ),
+            resume=resume,
+            display_label=f"[AI 2B SURVEY] {label}",
+        )
         vram_gb = round(torch.cuda.max_memory_allocated() / (1024.0**3), 2) if torch.cuda.is_available() else 0.0
         eval_m = cls_loader(str(best_pt)) if best_pt.exists() else model
         m = eval_m.val(data=yaml_hbb, split="test", imgsz=640, batch=b_sz, max_det=AI2B_MAX_DET, device=device)
@@ -1193,6 +1484,8 @@ def run_ai2b_ablation(
             "Bypass_AP50_pct": cls_ap[2],
             "ModuleOpenCircuit_AP50_pct": cls_ap[3],
         })
+        del eval_m, model, m
+        release_cuda_memory()
 
     # --- HỌ 2: RetinaNet R50-FPN (TorchVision) ---
     if not skip_torchvision:
@@ -1206,6 +1499,7 @@ def run_ai2b_ablation(
             batch_size=max(4, hw["batch_rcnn"] * 2),
             save_dir=project_dir / "fam2_retinanet",
             max_det=AI2B_MAX_DET,
+            resume=resume,
         )
         c_ap = tv_res["per_cls_ap50"]
         rows.append({
@@ -1239,9 +1533,11 @@ def run_ai2b_ablation(
             torch.cuda.reset_peak_memory_stats()
         model = YOLO(m_spec)
         params_m, gflops = extract_model_complexity(model, imgsz=640)
-        if not _is_ultralytics_run_done(run_dir):
-            print(f"\n=== [AI 2B SURVEY] Đang huấn luyện: {label} ===")
-            tkw = dict(
+        train_or_resume_ultralytics(
+            cls_loader=YOLO,
+            model=model,
+            run_dir=run_dir,
+            train_kwargs=dict(
                 data=d_yaml,
                 epochs=ep_cnt,
                 imgsz=640,
@@ -1254,13 +1550,11 @@ def run_ai2b_ablation(
                 name=run_name,
                 exist_ok=True,
                 **common_safe_obb_kwargs(is_thermal=True, hw=hw, is_scratch=not is_pre),
-            )
-            if use_focal:
-                tkw["trainer"] = ClassWeightedFocalOBBTrainer
-            model.train(**tkw)
-            _mark_ultralytics_run_done(run_dir)
-        else:
-            print(f"[SKIP DONE] Đã hoàn tất trước đó: {run_dir}")
+            ),
+            resume=resume,
+            display_label=f"[AI 2B SURVEY] {label}",
+            trainer_cls=ClassWeightedFocalOBBTrainer if use_focal else None,
+        )
 
         vram_gb = round(torch.cuda.max_memory_allocated() / (1024.0**3), 2) if torch.cuda.is_available() else 0.0
         selected_ckpt, _ = select_rare_class_aware_ai2b_checkpoint(project_dir / run_name)
@@ -1281,6 +1575,8 @@ def run_ai2b_ablation(
             "Bypass_AP50_pct": cls_ap[2],
             "ModuleOpenCircuit_AP50_pct": cls_ap[3],
         })
+        del eval_m, model, m
+        release_cuda_memory()
 
     write_csv_report(drive_dir / "reports_week2" / "task2_3_ai2b_4families_and_init_ablation.csv", rows)
 
@@ -1293,15 +1589,14 @@ def run_ai2b_full(drive_dir: Path, work_dir: Path, hw: dict, epochs: int, device
     yaml_full = str(ds_dir / "colab_full_copypaste.yaml")
     project_dir = drive_dir / "runs_week2" / "ai2b_full"
     run_name = "yolo11s_obb_640_copypaste_focal"
-    last_pt = project_dir / run_name / "weights" / "last.pt"
+    run_dir = project_dir / run_name
 
-    if resume and last_pt.exists():
-        print(f"[RESUME] Tiếp tục huấn luyện AI 2B từ {last_pt}")
-        model = YOLO(str(last_pt))
-        model.train(resume=True, trainer=ClassWeightedFocalOBBTrainer)
-    else:
-        model = YOLO("yolo11s-obb.pt")
-        model.train(
+    model = YOLO("yolo11s-obb.pt")
+    train_or_resume_ultralytics(
+        cls_loader=YOLO,
+        model=model,
+        run_dir=run_dir,
+        train_kwargs=dict(
             data=yaml_full,
             epochs=epochs,
             imgsz=640,
@@ -1313,9 +1608,12 @@ def run_ai2b_full(drive_dir: Path, work_dir: Path, hw: dict, epochs: int, device
             project=str(project_dir),
             name=run_name,
             exist_ok=True,
-            trainer=ClassWeightedFocalOBBTrainer,
             **common_safe_obb_kwargs(is_thermal=True, hw=hw, is_scratch=False),
-        )
+        ),
+        resume=resume,
+        display_label=f"[AI 2B FULL] YOLO11s-OBB 640x640 Copy-Paste + Focal ({epochs}ep, batch={hw['batch_ai2b']})",
+        trainer_cls=ClassWeightedFocalOBBTrainer,
+    )
 
     best_pt = project_dir / run_name / "weights" / "best.pt"
     selected_pt, ckpt_audit_rows = select_rare_class_aware_ai2b_checkpoint(project_dir / run_name)
@@ -1436,7 +1734,7 @@ def main() -> None:
     parser.add_argument("--cache", type=str, default=None, choices=["disk", "ram", "false"], help="Chế độ cache ảnh (mặc định 'disk' để ổn định kết quả ablation)")
     parser.add_argument("--device", type=str, default="0")
     parser.add_argument("--skip-torchvision", action="store_true", help="Bỏ qua Faster R-CNN / RetinaNet nếu chỉ muốn chạy Ultralytics")
-    parser.add_argument("--resume", action="store_true", help="Tiếp tục từ last.pt trên Google Drive")
+    parser.add_argument("--resume", action="store_true", help="Tự động nối tiếp đúng Epoch đang dở trên Google Drive cho tất cả 4 giai đoạn (Ultralytics + TorchVision)")
     args = parser.parse_args()
 
     hw = detect_colab_pro_hardware(args.batch_ai2a, args.batch_ai2b, args.cache)
@@ -1445,7 +1743,7 @@ def main() -> None:
         run_ai2a_ablation(
             args.drive_dir, args.work_dir, hw,
             args.ablation_epochs, args.scratch_epochs, args.rcnn_epochs,
-            args.device, args.skip_torchvision,
+            args.device, args.skip_torchvision, args.resume,
         )
     if args.stage in ("ai2a_full", "all"):
         run_ai2a_full(args.drive_dir, args.work_dir, hw, args.full_epochs, args.device, args.resume)
@@ -1453,7 +1751,7 @@ def main() -> None:
         run_ai2b_ablation(
             args.drive_dir, args.work_dir, hw,
             args.ablation_epochs, args.scratch_epochs, args.rcnn_epochs,
-            args.device, args.skip_torchvision,
+            args.device, args.skip_torchvision, args.resume,
         )
     if args.stage in ("ai2b_full", "all"):
         run_ai2b_full(args.drive_dir, args.work_dir, hw, args.full_epochs, args.device, args.resume)
