@@ -1,0 +1,154 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+check_sync_artifacts.py — Công cụ kiểm tra & đồng bộ các tệp dữ liệu lớn bị .gitignore
+trước khi chạy huấn luyện Tuần 2, khởi chạy WebGL 60 FPS (Module 3) hoặc build Docker.
+
+Tính năng:
+  1. Kiểm tra file `.env` (hỗ trợ `--init-env` tự sao chép từ `.env.example` nếu chưa có).
+  2. Kiểm tra bộ thư viện gốc `infra/dji_tsdk/linux/` & `windows/` (`libdirp` + `libv_*` + `libv_list.ini`).
+  3. Kiểm tra 04 tệp lưới chuẩn `.gpkg` tại `data/gpkg/` (`148.899` tấm pin, `mvt_id = 1..148899`).
+  4. Kiểm tra & tự động đồng bộ 04 gói bản đồ nền `.pmtiles` giữa `data/artifacts/`,
+     thư mục `--from-dir` (VD: thư mục tải từ Google Drive) và thư mục phục vụ WebGL
+     `modules/module3_digital_twin_app/crates/solar_frontend/public/tiles/`.
+"""
+
+import argparse
+import shutil
+import sqlite3
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+
+REQUIRED_GPKGS = [
+    ("TN19", "thuannam19_completed.gpkg", 36739),
+    ("BIM2", "BIM2_completed.gpkg", 21486),
+    ("TNDL", "thuannamduclong_completed.gpkg", 50890),
+    ("TT12", "thientan_completed.gpkg", 39784),
+]
+
+REQUIRED_PMTILES = [
+    "tn19_ortho.pmtiles",
+    "bim2_ortho.pmtiles",
+    "tndl_ortho.pmtiles",
+    "tt12_ortho.pmtiles",
+]
+
+TSDK_LINUX = ["libdirp.so", "libv_dirp.so", "libv_girp.so", "libv_iirp.so", "libv_list.ini"]
+TSDK_WIN = ["libdirp.dll", "libv_dirp.dll", "libv_girp.dll", "libv_iirp.dll", "libv_list.ini"]
+
+
+def check_and_sync(from_dir: Path | None = None, init_env: bool = False) -> int:
+    print("=" * 76)
+    print("SOLARGIS DIGITAL TWIN — KIỂM TRA ĐỒNG BỘ DỮ LIỆU & HẠ TẦNG LIÊN MÁY")
+    print("=" * 76)
+    missing_items: list[str] = []
+
+    # 1. Kiểm tra .env
+    env_file = ROOT / ".env"
+    env_example = ROOT / ".env.example"
+    if not env_file.exists() and init_env and env_example.exists():
+        shutil.copy2(env_example, env_file)
+        print("[AUTO-INIT] Đã khởi tạo '.env' từ '.env.example' (hãy cập nhật POSTGRES_PASSWORD).")
+    if env_file.exists():
+        print("[OK] 1. Cấu hình môi trường: Đã có file '.env'")
+    else:
+        print("[WARN] 1. Chưa có file '.env' -> Chạy: cp .env.example .env (hoặc thêm cờ --init-env)")
+        missing_items.append(".env")
+
+    # 2. Kiểm tra DJI Thermal SDK (Linux Docker & Windows Host)
+    linux_dir = ROOT / "infra" / "dji_tsdk" / "linux"
+    win_dir = ROOT / "infra" / "dji_tsdk" / "windows"
+    miss_linux = [f for f in TSDK_LINUX if not (linux_dir / f).exists()]
+    miss_win = [f for f in TSDK_WIN if not (win_dir / f).exists()]
+    if not miss_linux and not miss_win:
+        print("[OK] 2. DJI Thermal SDK (dirp): Đủ 100% binary Linux (.so) & Windows (.dll) + libv_list.ini")
+    else:
+        if miss_linux:
+            print(f"[MISSING] 2a. Thiếu file SDK Linux cho Dockerfile.worker: {miss_linux}")
+            missing_items.extend([f"infra/dji_tsdk/linux/{f}" for f in miss_linux])
+        if miss_win:
+            print(f"[MISSING] 2b. Thiếu file SDK Windows: {miss_win}")
+            missing_items.extend([f"infra/dji_tsdk/windows/{f}" for f in miss_win])
+
+    # 3. Kiểm tra & đồng bộ 4 file .gpkg
+    gpkg_dir = ROOT / "data" / "gpkg"
+    gpkg_dir.mkdir(parents=True, exist_ok=True)
+    gpkg_ok_all = True
+    for code, fname, exp_cnt in REQUIRED_GPKGS:
+        dst = gpkg_dir / fname
+        if not dst.exists() and from_dir and (from_dir / fname).exists():
+            shutil.copy2(from_dir / fname, dst)
+            print(f"  [SYNCED] Đã chép {fname} từ {from_dir} -> data/gpkg/")
+        if dst.exists():
+            con = sqlite3.connect(dst)
+            cur = con.cursor()
+            cnt = cur.execute('SELECT COUNT(*) FROM "modules"').fetchone()[0]
+            cols = [r[1] for r in cur.execute('PRAGMA table_info("modules")').fetchall()]
+            con.close()
+            has_mvt = "mvt_id" in cols
+            status = "OK" if (cnt == exp_cnt and has_mvt) else "WARN"
+            print(f"  [{status}] GPKG {code}: {fname} ({cnt:,}/{exp_cnt:,} tấm pin, mvt_id={has_mvt})")
+        else:
+            gpkg_ok_all = False
+            print(f"  [MISSING] GPKG {code}: Chưa có data/gpkg/{fname} (tải từ Google Drive nhóm)")
+            missing_items.append(f"data/gpkg/{fname}")
+    if gpkg_ok_all:
+        print("[OK] 3. Bộ lưới chuẩn 4 trang trại (.gpkg): Đủ 4/4 nhà máy (148,899 tấm pin)")
+
+    # 4. Kiểm tra & tự động đồng bộ 4 gói .pmtiles sang cả data/artifacts/ và public/tiles/
+    art_dir = ROOT / "data" / "artifacts"
+    web_tiles_dir = ROOT / "modules" / "module3_digital_twin_app" / "crates" / "solar_frontend" / "public" / "tiles"
+    art_dir.mkdir(parents=True, exist_ok=True)
+    web_tiles_dir.mkdir(parents=True, exist_ok=True)
+
+    pm_ok_all = True
+    for fname in REQUIRED_PMTILES:
+        p_art = art_dir / fname
+        p_web = web_tiles_dir / fname
+        p_ext = (from_dir / fname) if from_dir else None
+
+        src_found = next((p for p in [p_art, p_web, p_ext] if p is not None and p.exists()), None)
+        if src_found is not None:
+            if not p_art.exists():
+                shutil.copy2(src_found, p_art)
+                print(f"  [SYNCED] {fname} -> data/artifacts/")
+            if not p_web.exists():
+                shutil.copy2(src_found, p_web)
+                print(f"  [SYNCED] {fname} -> crates/solar_frontend/public/tiles/")
+            mb = p_art.stat().st_size / 1e6
+            print(f"  [OK] PMTiles: {fname} ({mb:.2f} MB) — Đã đồng bộ cho cả Axum Backend & Leptos Frontend")
+        else:
+            pm_ok_all = False
+            print(
+                f"  [MISSING] PMTiles: Chưa có '{fname}' "
+                f"(Cần tải từ Google Drive của TV1 đặt vào data/artifacts/ nếu chạy WebGL Module 3)"
+            )
+            missing_items.append(f"data/artifacts/{fname}")
+
+    if pm_ok_all:
+        print("[OK] 4. Bản đồ nền trực giao (.pmtiles): Đủ 4/4 nhà máy")
+
+    print("=" * 76)
+    if not missing_items:
+        print("[READY 100%] Môi trường đã đủ toàn bộ tệp dữ liệu và thư viện liên máy!")
+    else:
+        print(f"[INFO] Còn {len(missing_items)} mục cục bộ (bị chặn bởi .gitignore) cần chép từ Drive nếu dùng tới:")
+        for item in missing_items:
+            print(f"   - {item}")
+        print("Gợi ý: Tải thư mục dữ liệu từ Google Drive về máy rồi chạy:")
+        print("   python infra/check_sync_artifacts.py --from-dir <duong_dan_thu_muc_Drive> --init-env")
+    print("=" * 76)
+    return 0
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Kiểm tra & đồng bộ các tệp .gpkg / .pmtiles / DJI SDK liên máy")
+    parser.add_argument("--from-dir", type=Path, default=None, help="Thư mục nguồn (VD: bản tải từ Google Drive) để tự chép vào đúng chỗ")
+    parser.add_argument("--init-env", action="store_true", help="Tự tạo file .env từ .env.example nếu chưa có")
+    args = parser.parse_args()
+    check_and_sync(from_dir=args.from_dir, init_env=args.init_env)
+
+
+if __name__ == "__main__":
+    main()

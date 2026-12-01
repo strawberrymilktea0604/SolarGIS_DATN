@@ -1,0 +1,217 @@
+{
+  "seed": 42,
+  "subset_ratio": 0.3,
+  "ai2a_rgb": {
+    "subset30": {
+      "train": {
+        "images": 173,
+        "empty_background_images": 0,
+        "total_boxes": 66452,
+        "per_class": {
+          "0": 66452
+        }
+      },
+      "valid": {
+        "images": 44,
+        "empty_background_images": 0,
+        "total_boxes": 20160,
+        "per_class": {
+          "0": 20160
+        }
+      },
+      "test": {
+        "images": 73,
+        "empty_background_images": 0,
+        "total_boxes": 28082,
+        "per_class": {
+          "0": 28082
+        }
+      }
+    },
+    "full": {
+      "train": {
+        "images": 577,
+        "empty_background_images": 0,
+        "total_boxes": 222003,
+        "per_class": {
+          "0": 222003
+        }
+      },
+      "valid": {
+        "images": 145,
+        "empty_background_images": 0,
+        "total_boxes": 66654,
+        "per_class": {
+          "0": 66654
+        }
+      },
+      "test": {
+        "images": 244,
+        "empty_background_images": 0,
+        "total_boxes": 92620,
+        "per_class": {
+          "0": 92620
+        }
+      },
+      "test_31m": {
+        "images": 185,
+        "empty_background_images": 0,
+        "total_boxes": 67727,
+        "per_class": {
+          "0": 67727
+        }
+      },
+      "test_35m": {
+        "images": 59,
+        "empty_background_images": 0,
+        "total_boxes": 24893,
+        "per_class": {
+          "0": 24893
+        }
+      },
+      "test_42m": {
+        "images": 47,
+        "empty_background_images": 2,
+        "total_boxes": 14627,
+        "per_class": {
+          "0": 14627
+        }
+      }
+    },
+    "test_42m_note": "GSD-rescaled 42m (scale=31/42) from 47 TN19 31m nadir test frames",
+    "zips": {
+      "subset30_zip_mb": 139.51,
+      "full_zip_mb": 594.63
+    }
+  },
+  "ai2b_thermal": {
+    "subset30": {
+      "train_raw": {
+        "images": 419,
+        "empty_background_images": 9,
+        "total_boxes": 1972,
+        "per_class": {
+          "0": 1433,
+          "1": 352,
+          "2": 167,
+          "3": 20
+        }
+      },
+      "train_copypaste": {
+        "images": 515,
+        "empty_background_images": 9,
+        "total_boxes": 2563,
+        "per_class": {
+          "0": 1623,
+          "1": 414,
+          "2": 343,
+          "3": 183
+        }
+      },
+      "valid": {
+        "images": 135,
+        "empty_background_images": 7,
+        "total_boxes": 252,
+        "per_class": {
+          "0": 42,
+          "1": 18,
+          "2": 192,
+          "3": 0
+        }
+      },
+      "test": {
+        "images": 147,
+        "empty_background_images": 12,
+        "total_boxes": 586,
+        "per_class": {
+          "0": 368,
+          "1": 80,
+          "2": 120,
+          "3": 18
+        }
+      },
+      "copypaste_stats": {
+        "augmented_images_created": 96,
+        "pasted_ModuleOpenCircuit": 161,
+        "pasted_Bypass": 134
+      }
+    },
+    "full_copypaste": {
+      "train": {
+        "images": 1688,
+        "empty_background_images": 27,
+        "total_boxes": 8372,
+        "per_class": {
+          "0": 5292,
+          "1": 1430,
+          "2": 1138,
+          "3": 512
+        }
+      },
+      "valid": {
+        "images": 442,
+        "empty_background_images": 22,
+        "total_boxes": 796,
+        "per_class": {
+          "0": 113,
+          "1": 51,
+          "2": 632,
+          "3": 0
+        }
+      },
+      "test": {
+        "images": 476,
+        "empty_background_images": 40,
+        "total_boxes": 1759,
+        "per_class": {
+          "0": 1090,
+          "1": 237,
+          "2": 414,
+          "3": 18
+        }
+      },
+      "test_31m": {
+        "images": 272,
+        "empty_background_images": 0,
+        "total_boxes": 1308,
+        "per_class": {
+          "0": 988,
+          "1": 158,
+          "2": 162,
+          "3": 0
+        }
+      },
+      "test_35m": {
+        "images": 65,
+        "empty_background_images": 0,
+        "total_boxes": 131,
+        "per_class": {
+          "0": 19,
+          "1": 10,
+          "2": 102,
+          "3": 0
+        }
+      },
+      "test_42m": {
+        "images": 128,
+        "empty_background_images": 40,
+        "total_boxes": 309,
+        "per_class": {
+          "0": 75,
+          "1": 69,
+          "2": 147,
+          "3": 18
+        }
+      }
+    },
+    "full_copypaste_stats": {
+      "augmented_images_created": 300,
+      "pasted_ModuleOpenCircuit": 492,
+      "pasted_Bypass": 466
+    },
+    "zips": {
+      "subset30_zip_mb": 242.62,
+      "full_copypaste_zip_mb": 617.61
+    }
+  }
+}

@@ -13,6 +13,12 @@
 *.mbtiles
 *.webp
 *.vrt
+*.zip
+*.tar
+*.tar.gz
+*.tgz
+*.7z
+*.rar
 *.gpkg-shm
 *.gpkg-wal
 data/gpkg/*.gpkg
@@ -23,7 +29,7 @@ data/raw/*
 data/artifacts/*
 !data/artifacts/.gitkeep
 !data/artifacts/audit_pca_summary.csv
-modules/module3_digital_twin_app/frontend/public/tiles/*.pmtiles
+modules/module3_digital_twin_app/crates/solar_frontend/public/tiles/*.pmtiles
 
 # AI weights and native libraries
 *.pt
@@ -39,6 +45,10 @@ modules/module3_digital_twin_app/frontend/public/tiles/*.pmtiles
 *.dylib
 infra/dji_tsdk/*
 !infra/dji_tsdk/.gitkeep
+!infra/dji_tsdk/linux/
+!infra/dji_tsdk/linux/**
+!infra/dji_tsdk/windows/
+!infra/dji_tsdk/windows/**
 runs/
 wandb/
 mlruns/
@@ -76,6 +86,8 @@ env/
 
 # Rust
 **/target/
+**/.stage/
+**/dist/
 **/*.rs.bk
 Cargo.lock
 

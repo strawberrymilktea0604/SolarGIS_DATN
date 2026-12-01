@@ -1,6 +1,7 @@
 {
   "all_epsg_32649": true,
   "all_unique_module_ids": true,
+  "all_unique_mvt_ids": true,
   "plants": {
     "TN19": {
       "epsg": 32649,
@@ -8,7 +9,12 @@
       "recovered_pca": 195,
       "total_completed": 36739,
       "unique_module_id": true,
-      "mean_angle_deg": 4.51
+      "mvt_id_range": [
+        1,
+        36739
+      ],
+      "mean_angle_deg": -0.36,
+      "reverse_strings_caught": 4
     },
     "TNDL": {
       "epsg": 32649,
@@ -16,7 +22,12 @@
       "recovered_pca": 324,
       "total_completed": 50890,
       "unique_module_id": true,
-      "mean_angle_deg": -0.38
+      "mvt_id_range": [
+        58226,
+        109115
+      ],
+      "mean_angle_deg": -0.38,
+      "reverse_strings_caught": 0
     },
     "TT12": {
       "epsg": 32649,
@@ -24,7 +35,12 @@
       "recovered_pca": 8004,
       "total_completed": 39784,
       "unique_module_id": true,
-      "mean_angle_deg": 1.18
+      "mvt_id_range": [
+        109116,
+        148899
+      ],
+      "mean_angle_deg": -0.52,
+      "reverse_strings_caught": 13
     },
     "BIM2": {
       "epsg": 32649,
@@ -32,7 +48,12 @@
       "recovered_pca": 350,
       "total_completed": 21486,
       "unique_module_id": true,
-      "mean_angle_deg": -0.62
+      "mvt_id_range": [
+        36740,
+        58225
+      ],
+      "mean_angle_deg": -0.64,
+      "reverse_strings_caught": 0
     }
   }
 }

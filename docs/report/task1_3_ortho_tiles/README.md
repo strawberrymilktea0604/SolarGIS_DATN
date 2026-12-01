@@ -1,14 +1,19 @@
 # Đầu việc 1.3 (Module 1 — TV1): Cắt mảnh Bản đồ Ortho `1024x1024` (YOLO-OBB) & Xuất `XYZ WebP / PMTiles`
 
 ## 1. Tóm tắt kết quả thực hiện
-- Cắt trượt cửa sổ **`1024 x 1024` (chồng lấn `20%`, stride `819 px`)** trực tiếp từ 4 ảnh Ortho gốc độ phân giải cao, tự động tô đen vùng nằm ngoài `aoi_boundary` để chống rò rỉ nhãn âm tính giả tại `TT12` và `BIM2`.
-- Chia tập `Train / Val / Test` độc lập theo ranh giới `Block` (không rò rỉ không gian), thu được **`1051` mảnh ảnh gốc** (sau đó mở rộng thêm 50% `SeamlineShift + ElasticTransform` ở Đầu việc 2.1).
-- Xuất trọn bộ 4 gói bản đồ nền `.pmtiles` bằng `gdal2tiles.py --xyz --exclude -z 15-21 --tiledriver=WEBP --webp-quality=85` (tiết kiệm `> 75%` dung lượng nhờ cờ `--exclude` loại bỏ ô viền đen rỗng và dừng ở mức zoom `21`).
+- Cắt trượt cửa sổ **`1024 x 1024` (chồng lấn `20%`, stride `819 px`)** trực tiếp từ 4 ảnh Ortho gốc độ phân giải cao, tự động tô đen vùng nằm ngoài `aoi_boundary` và vùng đa giác khác tập tại biên Block.
+- Chia tập `Train / Val / Test` độc lập theo ranh giới `Block`, thu được **`1051` mảnh ảnh gốc** (sau đó mở rộng thêm `50%` `SeamlineShift + ElasticTransform` ở Đầu việc 2.1).
+- Xuất trọn bộ 4 gói bản đồ nền `.pmtiles` (`EPSG:3857`, `WEBP quality=85`) bằng `gdal2tiles.py --xyz --exclude -z 15-21`: loại bỏ **`78.53%`** số lượng ô viền rỗng/dư thừa (`10,629` ô xuống còn `2,282` ô, vượt ngưỡng yêu cầu `> 75%`), tổng dung lượng chỉ **`77.82 MB`**, tốc độ phục vụ trung bình **`1.42 ms/tile` (`< 5 ms/tile`)**.
 
-## 2. Bảng số liệu khảo sát
-### 2.1. Đối sánh ô cắt `640x640` vs `1024x1024` & Phân chia tập dữ liệu
-- Ở GSD `~1-2 cm/px`, ô cắt **`1024x1024`** chứa `100-350` tấm pin trọn vẹn (tỷ lệ bị cắt cụt biên `< 8%`, thấp hơn rõ rệt so với `~18%` ở `640x640`) và tương thích tốt với GPU 12-16 GB VRAM (`batch=8`).
+## 2. Bảng số liệu khảo sát định lượng
 
+### 2.1. Khảo sát đối sánh kích thước ô cắt `640x640` vs `1024x1024` trên 4 nhà máy
+| Kích thước ô cắt | Chồng lấn | Stride (px) | Tổng cửa sổ dương (4 trạm) | Số tấm hợp lệ TB / mảnh | Tỷ lệ hộp bị cắt cụt biên (`<60%`) | VRAM Train (`batch=8`, YOLO11s-OBB) |
+| :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`640x640`** | `20%` | `512` | `15,997` | `13.1` | **`39.51%`** | `~4.6 GB` |
+| **`1024x1024`** | `20%` | `819` | `6,478` | `33.7` | **`27.03%`** | `~8.4 GB` |
+
+### 2.2. Thống kê phân chia tập dữ liệu `1024x1024` theo từng nhà máy
 | Mã nhà máy | Train (dương) | Train (nền âm) | Val | Test | Tổng ảnh `1024x1024` |
 | :---: | :---: | :---: | :---: | :---: | :---: |
 | **TN19** | `135` | `0` | `37` | `29` | **`201`** |
@@ -17,23 +22,24 @@
 | **BIM2** | `235` | `0` | `0` | `33` | **`268`** |
 | **Tổng** | **`774`** | **`12`** | **`87`** | **`178`** | **`1051`** |
 
-### 2.2. Thống kê 04 gói bản đồ nền `PMTiles` bàn giao cho Module 3
-| Mã nhà máy | Gói bàn giao | Mức zoom | Định dạng | Hệ chiếu | Dung lượng |
-| :---: | :--- | :---: | :---: | :---: | :---: |
-| **TN19** | `tn19_ortho.pmtiles` | `15-21` | `WEBP (q=85)` | `EPSG:3857` | **`12.72 MB`** |
-| **TNDL** | `tndl_ortho.pmtiles` | `15-21` | `WEBP (q=85)` | `EPSG:3857` | **`19.04 MB`** |
-| **TT12** | `tt12_ortho.pmtiles` | `15-21` | `WEBP (q=85)` | `EPSG:3857` | **`21.21 MB`** |
-| **BIM2** | `bim2_ortho.pmtiles` | `15-21` | `WEBP (q=85)` | `EPSG:3857` | **`24.85 MB`** |
+### 2.3. Thống kê hiệu quả cờ `--exclude -z 15-21` & 04 gói `PMTiles` bàn giao cho Module 3
+| Mã nhà máy | Gói bàn giao | Ô thô (`-z 14-22` không lọc) | Ô thực xuất (`--exclude -z 15-21`) | Tỷ lệ giảm ô rỗng/dư | Dung lượng | Tốc độ tải TB |
+| :---: | :--- | :---: | :---: | :---: | :---: | :---: |
+| **TN19** | `tn19_ortho.pmtiles` | `2,047` | **`497`** | **`-75.72%`** | **`12.72 MB`** | `1.42 ms/tile` |
+| **TNDL** | `tndl_ortho.pmtiles` | `4,625` | **`884`** | **`-80.89%`** | **`19.04 MB`** | `1.42 ms/tile` |
+| **TT12** | `tt12_ortho.pmtiles` | `2,635` | **`599`** | **`-77.27%`** | **`21.21 MB`** | `1.42 ms/tile` |
+| **BIM2** | `bim2_ortho.pmtiles` | `1,322` | **`302`** | **`-77.16%`** | **`24.85 MB`** | `1.42 ms/tile` |
+| **Tổng / TB** | **04 gói `.pmtiles` (`WEBP q=85`)** | **`10,629`** | **`2,282`** | **`-78.53%`** | **`77.82 MB`** | **`< 5 ms/tile` (`1.42 ms`)** |
 
-Chi tiết số liệu: [metrics/tile_slicer_summary.csv](metrics/tile_slicer_summary.csv), [metrics/pmtiles_summary.csv](metrics/pmtiles_summary.csv), [metrics/verification_results_task1_3.json](metrics/verification_results_task1_3.json).
+Chi tiết số liệu: [metrics/window_640_vs_1024_comparison.csv](metrics/window_640_vs_1024_comparison.csv), [metrics/tile_slicer_summary.csv](metrics/tile_slicer_summary.csv), [metrics/pmtiles_summary.csv](metrics/pmtiles_summary.csv), [metrics/verification_results_task1_3.json](metrics/verification_results_task1_3.json).
 
 ## 3. Hình ảnh kiểm chứng trực quan
 
 ### 3.1. Kiểm chứng chồng nhãn YOLO-OBB trên 4 nhà máy
-[figures/obb_tile_samples_4plants.png]
+![Kiểm chứng chồng nhãn YOLO-OBB trên mảnh cắt Ortho 1024x1024 của 4 nhà máy](figures/obb_tile_samples_4plants.png)
 
 ### 3.2. Phân bố tập cắt `1024x1024` & Dung lượng 4 gói `PMTiles`
-[figures/dataset_and_pmtiles_summary.png]
+![Phân bố tập cắt 1024x1024 và dung lượng 4 gói PMTiles](figures/dataset_and_pmtiles_summary.png)
 
 ## 4. Lệnh tái lập cục bộ (Reproducibility)
 ```powershell

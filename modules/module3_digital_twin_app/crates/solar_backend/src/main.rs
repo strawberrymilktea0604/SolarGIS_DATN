@@ -181,9 +181,13 @@ async fn main() -> anyhow::Result<()> {
         cache_hits: Arc::new(AtomicU64::new(0)),
     };
 
-    // Phục vụ trực tiếp các file tĩnh `.pmtiles` tại route `/tiles` (ưu tiên `TILES_DIR`, fallback `frontend/public/tiles` hoặc `data/artifacts`)
+    // Phục vụ trực tiếp các file tĩnh `.pmtiles` tại route `/tiles` (ưu tiên `TILES_DIR`, fallback `crates/solar_frontend/public/tiles` hoặc `data/artifacts`)
     let tiles_dir = std::env::var("TILES_DIR").unwrap_or_else(|_| {
-        for candidate in &["frontend/public/tiles", "../../data/artifacts", "/app/data/artifacts"] {
+        for candidate in &[
+            "crates/solar_frontend/public/tiles",
+            "../../data/artifacts",
+            "/app/data/artifacts",
+        ] {
             if std::path::Path::new(candidate).exists() {
                 return candidate.to_string();
             }
