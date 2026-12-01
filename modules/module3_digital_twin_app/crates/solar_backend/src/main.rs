@@ -401,13 +401,13 @@ async fn trigger_mock_run_10pairs(
             r#"
             INSERT INTO raw_image_pairs (
                 id, campaign_id, strip_id, strip_sequence_idx,
-                rgb_path, thermal_path, recorded_agl_m,
+                rgb_path, thermal_path, recorded_agl_m, lrf_target_distance_m,
                 gimbal_yaw, gimbal_pitch, rtk_fix_flag,
                 dewarp_applied_in_camera, camera_center_geom
             )
             VALUES (
                 $1, $2, $3, $4,
-                $5, $6, 30.9,
+                $5, $6, 30.9, 31.1,
                 -89.4, -90.0, 50,
                 TRUE, ST_SetSRID(ST_MakePoint($7, $8), 32649)
             )
@@ -432,6 +432,7 @@ async fn trigger_mock_run_10pairs(
             "gps_x_utm": x_utm,
             "gps_y_utm": y_utm,
             "recorded_agl_m": 30.9,
+            "lrf_target_distance_m": 31.1,
             "gimbal_yaw": -89.4,
             "gimbal_pitch": -90.0,
             "rtk_fix_flag": 50,

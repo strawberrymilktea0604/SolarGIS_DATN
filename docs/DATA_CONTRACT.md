@@ -683,4 +683,4 @@ Mọi thay đổi đối với tên trường JSON, kiểu dữ liệu cột Pos
 
 - **Thành viên 1 (Module 1 – Khôi phục Lưới Tấm pin Orthomosaic & Spatial Index):** ______________________
 - **Thành viên 2 (Module 2 – AI Đa phương thức Nhiệt–Quang & Strip Anchoring):** ______________________
-- **Thành viên 3 (Module 3 – Rust Axum Backend, PostGIS, MapLibre 60 FPS & Typst):** ______________________
+- **Thành viên 3 (Module 3 – Rust Axum Backend, PostGIS, MapLibre 60 FPS & Typst):** Nguyễn Hải Cường *(Đã xác nhận khóa hợp đồng V6.1)*
