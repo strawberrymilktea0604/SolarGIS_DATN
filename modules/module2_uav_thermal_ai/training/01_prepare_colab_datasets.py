@@ -405,7 +405,22 @@ def copy_split_pair(src_img: Path, src_lbl: Path, dst_split_dir: Path) -> None:
     lbl_dst.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(src_img, img_dst)
     if src_lbl.exists():
-        shutil.copy2(src_lbl, lbl_dst)
+        # Chuẩn hóa mọi dòng 5-cột HBB (nếu lẫn trong nhãn gốc) sang 9-cột OBB
+        out_lines: List[str] = []
+        for ln in src_lbl.read_text(encoding="utf-8").splitlines():
+            parts = ln.strip().split()
+            if len(parts) == 9:
+                out_lines.append(" ".join(parts))
+            elif len(parts) == 5:
+                cid = parts[0]
+                xc, yc, bw, bh = [float(v) for v in parts[1:]]
+                x1, y1 = max(0.0, min(1.0, xc - 0.5 * bw)), max(0.0, min(1.0, yc - 0.5 * bh))
+                x2, y2 = max(0.0, min(1.0, xc + 0.5 * bw)), max(0.0, min(1.0, yc + 0.5 * bh))
+                if (x2 - x1) > 1e-4 and (y2 - y1) > 1e-4:
+                    out_lines.append(
+                        f"{cid} {x1:.6f} {y1:.6f} {x2:.6f} {y1:.6f} {x2:.6f} {y2:.6f} {x1:.6f} {y2:.6f}"
+                    )
+        lbl_dst.write_text(("\n".join(out_lines) + "\n") if out_lines else "", encoding="utf-8")
     else:
         lbl_dst.write_text("", encoding="utf-8")
 
