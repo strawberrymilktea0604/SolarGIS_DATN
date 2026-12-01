@@ -1,3 +1,4 @@
+from sklearn.cluster import DBSCAN
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List, Literal, Tuple
@@ -82,33 +83,48 @@ class _PlantIndexData:
 
         self.kdtree = cKDTree(np.asarray(centroids, dtype=np.float64))
 
-        # Trích xuất điểm neo biên 2 đầu của từng String (TABLE_CORNER) phục vụ Bidirectional Strip Anchoring
+        # Trích xuất điểm neo biên đầu/cuối từng bàn pin vật lý (tách cụm DBSCAN eps=3.0m tránh trùng String_ID)
         self.landmarks: List[BoundaryLandmark] = []
         lm_points = []
+        cluster_idx = 0
         for (blk, sid), grp in gdf.groupby(["layer", "String_ID"]):
-            if len(grp) < 2:
+            if len(grp) < 4:
                 continue
-            pts = np.column_stack([grp["Tam_X"].values, grp["Tam_Y"].values])
-            centered = pts - pts.mean(axis=0)
-            _, _, vt = np.linalg.svd(centered, full_matrices=False)
-            u = vt[0]
-            u_proj = centered @ u
-
+            pts_all = np.column_stack([grp["Tam_X"].values, grp["Tam_Y"].values])
+            labels = DBSCAN(eps=3.0, min_samples=2).fit_predict(pts_all)
             blk_clean = str(blk).replace("thientan_master — ", "")
-            for tag, pos in [("START", int(np.argmin(u_proj))), ("END", int(np.argmax(u_proj)))]:
-                r = grp.iloc[pos]
-                pt = (float(r["Tam_X"]), float(r["Tam_Y"]))
-                self.landmarks.append(
-                    BoundaryLandmark(
-                        landmark_id=f"{plant_code}_{blk_clean}_{sid}_{tag}",
-                        landmark_type="TABLE_CORNER",
-                        block_code=blk_clean,
-                        string_code=str(sid),
-                        pin_index_anchor=int(r["ID_Pin"]),
-                        point_utm=pt,
-                    )
+            valid_cids = sorted(c for c in set(labels) if c >= 0)
+            has_multi_clusters = len(valid_cids) > 1
+
+            for cid in valid_cids:
+                sub = grp.iloc[np.where(labels == cid)[0]]
+                if len(sub) < 4:
+                    continue
+                pts = np.column_stack([sub["Tam_X"].values, sub["Tam_Y"].values])
+                centered = pts - pts.mean(axis=0)
+                _, _, vt = np.linalg.svd(centered, full_matrices=False)
+                u = vt[0]
+                u_proj = centered @ u
+
+                lm_type: Literal["TABLE_CORNER", "AISLE_GAP_EDGE", "BLOCK_BOUNDARY"] = (
+                    "AISLE_GAP_EDGE" if has_multi_clusters else "TABLE_CORNER"
                 )
-                lm_points.append(Point(pt[0], pt[1]))
+
+                for tag, pos in [("START", int(np.argmin(u_proj))), ("END", int(np.argmax(u_proj)))]:
+                    r = sub.iloc[pos]
+                    pt = (float(r["Tam_X"]), float(r["Tam_Y"]))
+                    self.landmarks.append(
+                        BoundaryLandmark(
+                            landmark_id=f"{plant_code}_{blk_clean}_{sid}_c{cluster_idx}_{tag}",
+                            landmark_type=lm_type,
+                            block_code=blk_clean,
+                            string_code=str(sid),
+                            pin_index_anchor=int(r["ID_Pin"]),
+                            point_utm=pt,
+                        )
+                    )
+                    lm_points.append(Point(pt[0], pt[1]))
+                cluster_idx += 1
 
         self.landmark_tree = STRtree(lm_points) if lm_points else None
 

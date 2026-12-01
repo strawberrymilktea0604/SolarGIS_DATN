@@ -1,0 +1,38 @@
+{
+  "all_epsg_32649": true,
+  "all_unique_module_ids": true,
+  "plants": {
+    "TN19": {
+      "epsg": 32649,
+      "original_modules": 36544,
+      "recovered_pca": 195,
+      "total_completed": 36739,
+      "unique_module_id": true,
+      "mean_angle_deg": 4.51
+    },
+    "TNDL": {
+      "epsg": 32649,
+      "original_modules": 50566,
+      "recovered_pca": 324,
+      "total_completed": 50890,
+      "unique_module_id": true,
+      "mean_angle_deg": -0.38
+    },
+    "TT12": {
+      "epsg": 32649,
+      "original_modules": 31780,
+      "recovered_pca": 8004,
+      "total_completed": 39784,
+      "unique_module_id": true,
+      "mean_angle_deg": 1.18
+    },
+    "BIM2": {
+      "epsg": 32649,
+      "original_modules": 21136,
+      "recovered_pca": 350,
+      "total_completed": 21486,
+      "unique_module_id": true,
+      "mean_angle_deg": -0.62
+    }
+  }
+}
