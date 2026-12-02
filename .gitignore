@@ -50,6 +50,8 @@ infra/dji_tsdk/*
 !infra/dji_tsdk/windows/
 !infra/dji_tsdk/windows/**
 runs/
+runs_*/
+weights_final/
 wandb/
 mlruns/
 

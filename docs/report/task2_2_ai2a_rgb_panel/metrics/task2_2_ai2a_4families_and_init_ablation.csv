@@ -1,0 +1,10 @@
+﻿family_and_model,box_representation,params_M,gflops_at_640,gflops_at_1024,train_batch_size,peak_vram_gb,vram_per_img_gb,inference_ms_per_img,precision_pct,recall_pct,f1_pct,native_mAP50_pct,oriented_skew_iou50_recall_pct
+Họ 1: YOLOv8s-HBB (Hộp ngang không xoay),HBB (4-DoF),11.14,28.65,73.34,8,9.21,1.15,8.21,99.12,99.2,99.16,98.98,96.96
+Họ 2: Faster R-CNN R50-FPN (2-Stage),Anchor HBB,43.26,109.4,280.0,1,5.23,5.23,57.77,99.63,93.81,96.63,93.03,91.51
+Họ 2: RetinaNet R50-FPN (Dense Anchor),Anchor HBB,36.35,80.1,205.0,1,4.17,4.17,30.3,99.68,71.76,83.45,71.2,70.57
+Họ 3: RT-DETR-L (Transformer - Trần 300 queries),HBB (4-DoF),32.81,107.99,271.1,4,6.78,1.7,34.74,93.63,70.69,80.56,69.34,68.18
+Họ 4: YOLO11s-OBB (Pure Scratch 300ep + Cosine LR),OBB (5-DoF ProbIoU),9.71,22.53,57.69,8,9.77,1.22,9.52,98.56,99.11,98.83,98.97,99.11
+Họ 4: YOLOv8s-OBB (Pretrained Backbone),OBB (5-DoF ProbIoU),11.42,29.63,75.86,8,9.22,1.15,8.45,98.83,99.23,99.03,98.96,99.23
+Họ 4: YOLO11n-OBB (Pretrained Backbone - Nano),OBB (5-DoF ProbIoU),2.66,6.69,17.12,8,7.73,0.97,4.34,98.79,98.92,98.85,98.96,98.92
+Họ 4: YOLO11s-OBB (Pretrained Backbone - Đề xuất),OBB (5-DoF ProbIoU),9.71,22.53,57.69,8,9.91,1.24,9.1,98.54,99.34,98.94,98.97,99.34
+Họ 4: YOLO11m-OBB (Pretrained Backbone - Medium),OBB (5-DoF ProbIoU),20.9,71.88,184.02,8,14.69,1.84,21.86,98.54,99.47,99.0,98.98,99.47

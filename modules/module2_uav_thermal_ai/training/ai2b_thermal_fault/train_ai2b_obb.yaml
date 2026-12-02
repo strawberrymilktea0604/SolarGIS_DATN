@@ -15,8 +15,8 @@ seed: 42
 deterministic: true
 cos_lr: true
 warmup_epochs: 3.0
-patience: 75      # Nới rộng patience tránh dừng sớm chỉ theo 3 lớp có mặt trong Valid (Valid có 0 hộp ModuleOpenCircuit)
-save_period: 25   # Lưu định kỳ mỗi 25 epochs phục vụ chọn checkpoint kết hợp Val mAP + hội tụ Train/Val Cls Loss
+patience: 120     # Đảm bảo chạy đủ chu kỳ Cosine LR 150 epochs để kích hoạt close_mosaic=15 ở 15 epochs cuối
+save_period: 15   # Lưu định kỳ mỗi 15 epochs phục vụ chọn checkpoint cửa sổ hội tụ (chống học vẹt 20 mẫu gốc lớp hiếm)
 cls: 1.25         # Tăng trọng số nhánh phân lớp hỗ trợ hội tụ lớp hiếm ModuleOpenCircuit & Bypass
 
 # --- KHÓA CỨNG 2 THAM SỐ CẤM CHO YOLO-OBB ---

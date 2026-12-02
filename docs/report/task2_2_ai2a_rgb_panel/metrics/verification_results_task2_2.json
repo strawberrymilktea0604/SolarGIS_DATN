@@ -1,0 +1,123 @@
+{
+  "task": "2.2_ai2a_rgb_panel_obb",
+  "production_weights": {
+    "path": "data/artifacts/weights/module2/ai2a_rgb_panel_yolo11s_obb_best.pt",
+    "size_mb": 18.91,
+    "architecture": "YOLO11s-OBB (Anchor-free + ProbIoU Loss)",
+    "params_M": 9.71,
+    "gflops_at_640": 22.53,
+    "gflops_at_1024": 57.69,
+    "imgsz": 1024,
+    "max_det": 1000,
+    "locked_shear": 0.0,
+    "locked_perspective": 0.0,
+    "best_epoch": 111,
+    "total_epochs_run": 146
+  },
+  "hardware_benchmark_env": "Google Colab Pro — NVIDIA L4 (24GB VRAM) + High-RAM (53GB)",
+  "test_set_verification": {
+    "test_images": 244,
+    "test_gt_boxes": 93799,
+    "precision_pct": 98.67,
+    "recall_pct": 98.99,
+    "mAP50_pct": 98.98,
+    "mAP50_95_pct": 96.85
+  },
+  "geometry_orthogonality_check": {
+    "max_corner_orthogonality_error_deg": 0.00056,
+    "samples": [
+      {
+        "tier": "test_31m",
+        "image": "31M- Thermal 1_DJI_20260411083314_0161_W.JPG",
+        "gt_boxes": 365,
+        "pred_boxes": 367
+      },
+      {
+        "tier": "test_35m",
+        "image": "GSD 3- Thermal 2_DJI_20260411152055_0187_W.JPG",
+        "gt_boxes": 537,
+        "pred_boxes": 552
+      },
+      {
+        "tier": "test_42m",
+        "image": "31M- Thermal 1_DJI_20260411083314_0161_W_gsd42m.jpg",
+        "gt_boxes": 365,
+        "pred_boxes": 358
+      }
+    ]
+  },
+  "altitude_tiers": [
+    {
+      "eval_tier": "All_Test_15m (Thực địa gộp 3 nhà máy)",
+      "eval_images": 244,
+      "eval_gt_boxes": 93799,
+      "model": "YOLO11s-OBB (ProbIoU)",
+      "params_M": 9.71,
+      "gflops_at_640": 22.53,
+      "gflops_at_1024": 57.69,
+      "train_batch_size": 8,
+      "train_peak_vram_gb": 10.2,
+      "vram_per_img_gb": 1.28,
+      "inference_ms_per_img": 8.64,
+      "precision_pct": 98.67,
+      "recall_pct": 98.99,
+      "f1_pct": 98.83,
+      "mAP50_pct": 98.98,
+      "mAP50_95_pct": 96.85
+    },
+    {
+      "eval_tier": "Tier_31m_Real (Thực địa TN19 / TNDL / BIM2)",
+      "eval_images": 185,
+      "eval_gt_boxes": 68669,
+      "model": "YOLO11s-OBB (ProbIoU)",
+      "params_M": 9.71,
+      "gflops_at_640": 22.53,
+      "gflops_at_1024": 57.69,
+      "train_batch_size": 8,
+      "train_peak_vram_gb": 10.2,
+      "vram_per_img_gb": 1.28,
+      "inference_ms_per_img": 8.9,
+      "precision_pct": 99.06,
+      "recall_pct": 99.15,
+      "f1_pct": 99.1,
+      "mAP50_pct": 98.99,
+      "mAP50_95_pct": 97.13
+    },
+    {
+      "eval_tier": "Tier_35m_Real (Thực địa TNDL 35m)",
+      "eval_images": 59,
+      "eval_gt_boxes": 25130,
+      "model": "YOLO11s-OBB (ProbIoU)",
+      "params_M": 9.71,
+      "gflops_at_640": 22.53,
+      "gflops_at_1024": 57.69,
+      "train_batch_size": 8,
+      "train_peak_vram_gb": 10.2,
+      "vram_per_img_gb": 1.28,
+      "inference_ms_per_img": 9.02,
+      "precision_pct": 97.61,
+      "recall_pct": 98.54,
+      "f1_pct": 98.07,
+      "mAP50_pct": 98.93,
+      "mAP50_95_pct": 95.7
+    },
+    {
+      "eval_tier": "Tier_42m_GSD_Scaled (Mô phỏng scale=31/42 từ 47 ảnh Nadir TN19)",
+      "eval_images": 47,
+      "eval_gt_boxes": 14627,
+      "model": "YOLO11s-OBB (ProbIoU)",
+      "params_M": 9.71,
+      "gflops_at_640": 22.53,
+      "gflops_at_1024": 57.69,
+      "train_batch_size": 8,
+      "train_peak_vram_gb": 10.2,
+      "vram_per_img_gb": 1.28,
+      "inference_ms_per_img": 8.84,
+      "precision_pct": 95.37,
+      "recall_pct": 98.72,
+      "f1_pct": 97.02,
+      "mAP50_pct": 95.1,
+      "mAP50_95_pct": 91.58
+    }
+  ]
+}

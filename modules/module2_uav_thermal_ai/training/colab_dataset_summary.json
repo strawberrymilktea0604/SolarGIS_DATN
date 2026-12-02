@@ -32,9 +32,9 @@
       "train": {
         "images": 577,
         "empty_background_images": 0,
-        "total_boxes": 222003,
+        "total_boxes": 222395,
         "per_class": {
-          "0": 222003
+          "0": 222395
         }
       },
       "valid": {
@@ -48,25 +48,25 @@
       "test": {
         "images": 244,
         "empty_background_images": 0,
-        "total_boxes": 92620,
+        "total_boxes": 93799,
         "per_class": {
-          "0": 92620
+          "0": 93799
         }
       },
       "test_31m": {
         "images": 185,
         "empty_background_images": 0,
-        "total_boxes": 67727,
+        "total_boxes": 68669,
         "per_class": {
-          "0": 67727
+          "0": 68669
         }
       },
       "test_35m": {
         "images": 59,
         "empty_background_images": 0,
-        "total_boxes": 24893,
+        "total_boxes": 25130,
         "per_class": {
-          "0": 24893
+          "0": 25130
         }
       },
       "test_42m": {
@@ -100,12 +100,12 @@
       "train_copypaste": {
         "images": 515,
         "empty_background_images": 9,
-        "total_boxes": 2563,
+        "total_boxes": 2567,
         "per_class": {
           "0": 1623,
           "1": 414,
-          "2": 343,
-          "3": 183
+          "2": 353,
+          "3": 177
         }
       },
       "valid": {
@@ -132,20 +132,20 @@
       },
       "copypaste_stats": {
         "augmented_images_created": 96,
-        "pasted_ModuleOpenCircuit": 161,
-        "pasted_Bypass": 134
+        "pasted_ModuleOpenCircuit": 155,
+        "pasted_Bypass": 144
       }
     },
     "full_copypaste": {
       "train": {
         "images": 1688,
         "empty_background_images": 27,
-        "total_boxes": 8372,
+        "total_boxes": 8367,
         "per_class": {
           "0": 5292,
           "1": 1430,
-          "2": 1138,
-          "3": 512
+          "2": 1121,
+          "3": 524
         }
       },
       "valid": {
@@ -168,6 +168,17 @@
           "1": 237,
           "2": 414,
           "3": 18
+        }
+      },
+      "test_20m": {
+        "images": 11,
+        "empty_background_images": 0,
+        "total_boxes": 11,
+        "per_class": {
+          "0": 8,
+          "1": 0,
+          "2": 3,
+          "3": 0
         }
       },
       "test_31m": {
@@ -206,12 +217,12 @@
     },
     "full_copypaste_stats": {
       "augmented_images_created": 300,
-      "pasted_ModuleOpenCircuit": 492,
-      "pasted_Bypass": 466
+      "pasted_ModuleOpenCircuit": 504,
+      "pasted_Bypass": 449
     },
     "zips": {
-      "subset30_zip_mb": 242.62,
-      "full_copypaste_zip_mb": 617.61
+      "subset30_zip_mb": 242.66,
+      "full_copypaste_zip_mb": 619.94
     }
   }
 }
