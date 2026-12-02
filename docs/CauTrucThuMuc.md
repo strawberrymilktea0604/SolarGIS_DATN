@@ -38,6 +38,20 @@ solargis-digital-twin-rust/
 
 │   └── report/                  # Báo cáo thực nghiệm từng đầu việc & Bản thảo ĐATN
 
+│       ├── task1_2_pca_gap_interp/                # Minh chứng TV1: Nội suy PCA khóa hướng hàng
+
+│       ├── task1_3_ortho_tiles/                   # Minh chứng TV1: Cắt tile 1024x1024 & PMTiles
+
+│       ├── task1_4_rgb_split_dewarp/              # Minh chứng TV2: Spatial Split 15m & Khử méo DewarpData
+
+│       ├── task1_5_thermal_sdk_iec/               # Minh chứng TV2: DJI Thermal SDK & Chuẩn hóa 4 lớp IEC
+
+│       ├── task2_2_ai2a_rgb_panel/                # Minh chứng TV2: Khảo sát 4 họ & Train AI 2A (RGB OBB)
+
+│       ├── task2_3_ai2b_thermal_fault/            # Minh chứng TV2: Khảo sát 4 họ & Train AI 2B (4 lớp nhiệt)
+
+│       └── module-3/                              # Báo cáo kiểm thử tải & tiến độ Module 3 (Rust/PostGIS)
+
 │
 
 ├── infra/                       # Hạ tầng Docker & CSDL (TV3 chủ trì, TV1 hỗ trợ)
@@ -121,10 +135,12 @@ solargis-digital-twin-rust/
 │   │   │   └── dji\_dirp\_decoder.py      # Giải mã R-JPEG đủ 4 trường (emissivity=0.85, d<=25m)
 
 │   │   ├── training/
-
-│   │   │   ├── ai2a\_rgb\_panel/          # Train \& khảo sát AI 2A (tấm pin ảnh lẻ RGB)
-
-│   │   │   └── ai2b\_thermal\_fault/      # Train \& khảo sát AI 2B (4 lớp lỗi nhiệt IEC 62446-3)
+│   │   │   ├── 01\_prepare\_colab\_datasets.py # Sinh Stratified Subset 30% + OBB Copy-Paste bám hàng pin & cổng phổ Ironbow
+│   │   │   ├── 02\_colab\_train\_and\_benchmark.py # Khảo sát 4 họ mô hình & Train Full AI 2A / AI 2B trên Colab Pro
+│   │   │   ├── verify\_task2\_2\_ai2a.py       # Kiểm định độc lập trọng số & xuất biểu đồ tập Test AI 2A
+│   │   │   ├── HUONG\_DAN\_TRAIN\_COLAB\_TUAN2.md # Hướng dẫn chạy huấn luyện & cơ chế --resume trên Google Colab Pro
+│   │   │   ├── ai2a\_rgb\_panel/               # Cấu hình YAML huấn luyện AI 2A (tấm pin ảnh lẻ RGB 1024x1024)
+│   │   │   └── ai2b\_thermal\_fault/           # Cấu hình YAML huấn luyện AI 2B (4 lớp lỗi nhiệt IEC 62446-3 640x640)
 
 │   │   ├── mapping/
 
@@ -174,7 +190,11 @@ solargis-digital-twin-rust/
 
 │   ├── gpkg/                    # thuannam19\_master.gpkg \& các file .gpkg 4 nhà máy
 
-│   └── artifacts/               # Trọng số .pt, .onnx, .pmtiles (ignored - lưu trên Drive/Releases)
+│   └── artifacts/               # Trọng số .pt, .onnx, .pmtiles & log train (ignored - lưu trên Drive/Releases)
+
+│       ├── weights/module2/     # Trọng số production AI 2A & AI 2B (.pt) nạp cho AI Worker
+
+│       └── training\_runs/       # Lịch sử chạy & checkpoint trung gian từ Colab (runs\_week2, ...)
 
 │
 

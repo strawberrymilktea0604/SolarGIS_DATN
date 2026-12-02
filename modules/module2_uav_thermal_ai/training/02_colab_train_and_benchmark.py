@@ -156,13 +156,17 @@ def detect_colab_pro_hardware(
 class ClassWeightedFocalBCE(nn.Module):
     """
     Hàm mất mát phân lớp tích hợp Trọng số Lớp (Class Weights) + Điều biến Focal (`gamma=1.5`)
-    tương thích 100% với nhãn mềm IoU-aligned `target_scores` của `RotatedTaskAlignedAssigner`
-    bên trong `v8OBBLoss` (`reduction='none'`, shape `(B, N_anchors, nc)`).
+    cho 4 lớp lỗi nhiệt mất cân bằng (`SingleHotSpot`, `MultiHotSpot`, `Bypass`, `ModuleOpenCircuit`):
+      - Trên mẫu dương (`target_scores > 0`): nhân trọng số lớp `cw` và hệ số tập trung mẫu khó
+        `(0.50 + |target_scores - pred_prob|^gamma)` (giữ lực kéo hội tụ đến sát nhãn mềm `TaskAlignedAssigner`).
+      - Trên mẫu âm nền (`target_scores == 0`): dùng `0.75 + 1.25 * pred_prob^gamma` để vừa phạt mạnh các
+        hộp nền nhiễu khó (`pred_prob > 0.3`), vừa giữ đạo hàm tuyến tính `O(p)` quanh `0` giúp xác suất nền
+        hội tụ sạch về `< 0.05` (triệt tiêu hiện tượng vọt False Positives ở ngưỡng mặc định `conf=0.25`).
     """
 
     def __init__(
         self,
-        class_weights: Sequence[float] = (1.0, 1.35, 1.85, 3.50),
+        class_weights: Sequence[float] = (1.0, 1.45, 1.40, 2.40),
         gamma: float = 1.5,
     ) -> None:
         super().__init__()
@@ -173,17 +177,18 @@ class ClassWeightedFocalBCE(nn.Module):
     def forward(self, pred_logits: torch.Tensor, target_scores: torch.Tensor) -> torch.Tensor:
         raw_bce = self.bce(pred_logits, target_scores)
         pred_prob = torch.sigmoid(pred_logits)
-        focal_factor = torch.abs(target_scores - pred_prob).pow(self.gamma)
         cw = self.class_weights.to(device=pred_logits.device, dtype=pred_logits.dtype)
-        pos_weight = torch.where(target_scores > 0.0, cw, torch.ones_like(cw))
-        return raw_bce * focal_factor * pos_weight
+        pos_weight = cw * (0.50 + torch.abs(target_scores - pred_prob).pow(self.gamma))
+        neg_weight = 0.75 + 1.25 * pred_prob.pow(self.gamma)
+        mod_weight = torch.where(target_scores > 0.0, pos_weight, neg_weight)
+        return raw_bce * mod_weight
 
 
 class ClassWeightedFocalOBBLoss(v8OBBLoss):
     def __init__(
         self,
         model,
-        class_weights: Sequence[float] = (1.0, 1.35, 1.85, 3.50),
+        class_weights: Sequence[float] = (1.0, 1.45, 1.40, 2.40),
         gamma: float = 1.5,
     ) -> None:
         super().__init__(model)
@@ -191,16 +196,49 @@ class ClassWeightedFocalOBBLoss(v8OBBLoss):
 
 
 class ClassWeightedFocalOBBTrainer(OBBTrainer):
-    """Custom OBBTrainer cho AI 2B: giữ nguyên `ProbIoU Loss` và thay nhánh phân lớp bằng `ClassWeightedFocalBCE`."""
+    """
+    Custom OBBTrainer cho AI 2B: giữ nguyên `ProbIoU Loss` và thay nhánh phân lớp bằng `ClassWeightedFocalBCE`.
+    - Gắn trực tiếp `criterion` trong `_setup_train` (tương thích mọi phiên bản Ultralytics 8.3/8.4+).
+    - Gỡ tạm `criterion` tùy chỉnh trước khi `save_model()` và khôi phục lại ở `finally` để:
+        1) Không bao giờ lỗi `pickle` (`AttributeError: Can't get local object ...`).
+        2) Tệp `best.pt` / `last.pt` là checkpoint `OBBModel` chuẩn Ultralytics 100%, nạp được độc lập
+           từ bất kỳ script suy luận nào ở Tuần 3-5 mà không cần import file train này.
+    """
 
-    def get_model(self, cfg=None, weights=None, verbose=True):
-        model = super().get_model(cfg=cfg, weights=weights, verbose=verbose)
+    CLASS_WEIGHTS = (1.0, 1.45, 1.40, 2.40)
+    FOCAL_GAMMA = 1.5
 
-        def _init_criterion():
-            return ClassWeightedFocalOBBLoss(model, class_weights=(1.0, 1.35, 1.85, 3.50), gamma=1.5)
+    def _attach_focal_criterion(self, target_model) -> None:
+        if target_model is None:
+            return
+        raw = target_model.module if hasattr(target_model, "module") else target_model
+        raw.criterion = ClassWeightedFocalOBBLoss(
+            raw,
+            class_weights=self.CLASS_WEIGHTS,
+            gamma=self.FOCAL_GAMMA,
+        )
 
-        model.init_criterion = _init_criterion
-        return model
+    def _setup_train(self, *args, **kwargs):
+        super()._setup_train(*args, **kwargs)
+        self._attach_focal_criterion(self.model)
+        ema_model = getattr(getattr(self, "ema", None), "ema", None)
+        if ema_model is not None:
+            self._attach_focal_criterion(ema_model)
+
+    def save_model(self):
+        targets = []
+        for candidate in (self.model, getattr(getattr(self, "ema", None), "ema", None)):
+            if candidate is None:
+                continue
+            raw = candidate.module if hasattr(candidate, "module") else candidate
+            if hasattr(raw, "criterion"):
+                targets.append((raw, raw.criterion))
+                delattr(raw, "criterion")
+        try:
+            return super().save_model()
+        finally:
+            for raw, crit in targets:
+                raw.criterion = crit
 
 
 # ==============================================================================
@@ -270,10 +308,22 @@ def sanitize_obb_labels_inplace(dataset_dir: Path) -> None:
         )
 
 
+def _rewrite_yaml_root_paths(dataset_dir: Path) -> None:
+    """Đồng bộ dòng `path:` trong mọi tệp `colab_*.yaml` khớp với `work_dir` thực tế."""
+    for yp in dataset_dir.glob("colab_*.yaml"):
+        lines = yp.read_text(encoding="utf-8").splitlines()
+        updated = [
+            f"path: {dataset_dir.resolve().as_posix()}" if ln.strip().startswith("path:") else ln
+            for ln in lines
+        ]
+        yp.write_text("\n".join(updated) + "\n", encoding="utf-8")
+
+
 def stage_zip_to_local_ssd(drive_dir: Path, work_dir: Path, bundle_name: str) -> Path:
     target_dir = work_dir / bundle_name
     if target_dir.exists() and any(target_dir.iterdir()):
         print(f"[SSD READY] Đã có sẵn {target_dir} trên ổ NVMe cục bộ.")
+        _rewrite_yaml_root_paths(target_dir)
         sanitize_obb_labels_inplace(target_dir)
         return target_dir
 
@@ -287,6 +337,7 @@ def stage_zip_to_local_ssd(drive_dir: Path, work_dir: Path, bundle_name: str) ->
     work_dir.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(zip_path, "r") as zf:
         zf.extractall(work_dir)
+    _rewrite_yaml_root_paths(target_dir)
     sanitize_obb_labels_inplace(target_dir)
     print(f"[UNZIP DONE] Đã sẵn sàng tại: {target_dir}")
     return target_dir
@@ -846,11 +897,18 @@ def extract_model_complexity(model, imgsz: int) -> tuple[float, float]:
     n_params_m = sum(p.numel() for p in model.model.parameters()) / 1e6
     gflops = 0.0
     try:
-        info = model.info(detailed=False, verbose=False)
-        if isinstance(info, tuple) and len(info) >= 4 and info[3]:
-            gflops = float(info[3])
+        from ultralytics.utils.torch_utils import get_flops
+
+        gflops = float(get_flops(model.model, imgsz=imgsz))
     except Exception:
         pass
+    if gflops <= 0.0:
+        try:
+            info = model.info(detailed=False, verbose=False)
+            if isinstance(info, tuple) and len(info) >= 4 and info[3]:
+                gflops = float(info[3]) * ((float(imgsz) / 640.0) ** 2)
+        except Exception:
+            pass
     return round(n_params_m, 2), round(gflops, 2)
 
 
@@ -871,17 +929,18 @@ def write_csv_report(csv_path: Path, rows: List[Dict]) -> None:
 
 def select_rare_class_aware_ai2b_checkpoint(run_dir: Path) -> Tuple[Path, List[Dict]]:
     """
-    Chiến lược chọn checkpoint AI 2B chống thiên lệch khi tập `Valid` có `0` hộp `3: ModuleOpenCircuit`
-    (TUYỆT ĐỐI KHÔNG nhìn tập `Test` trong lúc chọn checkpoint -> 0% Test Leakage):
-      - Đọc đường cong huấn luyện `results.csv` (chỉ gồm các chỉ số trên `Train` và `Valid`).
-      - Vì `Valid` chỉ đo mAP trên 3 lớp (`0, 1, 2`), `best.pt` mặc định của Ultralytics có thể rơi vào
-        epoch quá sớm khi `train/cls_loss` (chứa gradient `3.50x` của `512` hộp `ModuleOpenCircuit` Copy-Paste)
-        chưa kịp hội tụ sâu dưới lịch `Cosine Annealing LR`.
-      - Đánh giá các ứng viên đã lưu trên đĩa (`best.pt`, `last.pt`, `epoch*.pt`) bằng hàm mục tiêu kết hợp:
-          CompositeScore = (ValFitness_3cls / MaxValFitness)
-                         - 0.12 * Norm(train/cls_loss)
-                         - 0.08 * Norm(val/cls_loss)
-        kèm điều kiện `train/cls_loss <= 1.20 * min(train/cls_loss)` để đảm bảo nhánh phân lớp 4 lớp đã hội tụ.
+    Chiến lược chọn checkpoint AI 2B theo Cửa sổ Tổng quát hóa Chống Học vẹt Mẫu Hiếm
+    (`Sweet-Spot Generalization Window`, TUYỆT ĐỐI KHÔNG nhìn tập `Test` -> 0% Test Leakage):
+      - Tập `Valid` có `0` hộp `3: ModuleOpenCircuit`, trong khi tập `Train` nhân bản `20` mẫu gốc lên
+        `512` hộp (`25.6x` oversampling). Điều này tạo ra 2 vùng suy biến rõ rệt trên đường cong Train/Val:
+          1) Vùng Chưa hội tụ (Underfit, `epoch < min_mature_ep`): `best.pt` 3 lớp rơi quá sớm (VD: Ep 23-35)
+             khi nhánh phân lớp 4 lớp chưa hình thành biên quyết định cho `ModuleOpenCircuit`.
+          2) Vùng Học thuộc lòng mẫu Copy-Paste (Donor Memorization): ở nửa cuối quá trình train Pretrained,
+             `train/cls_loss` giảm sâu dưới điểm uốn trung vị (`< 0.88 * median_tr_cls`) và tỷ số chênh lệch
+             tổng quát hóa `gen_gap_ratio = val/cls_loss / train/cls_loss` vọt qua ngưỡng `1.75x`, khiến mạng
+             học vẹt 20 mẫu gốc và làm sụt AP lớp hiếm trên dữ liệu mới.
+      - Hàm mục tiêu chỉ dùng tín hiệu `Train` & `Valid` trong `results.csv` để chọn ứng viên nằm trong
+        cửa sổ hội tụ ổn định (`epoch >= min_mature_ep`, không vi phạm ngưỡng học vẹt `gen_gap_ratio`).
     """
     weights_dir = run_dir / "weights"
     best_pt = weights_dir / "best.pt"
@@ -931,14 +990,17 @@ def select_rare_class_aware_ai2b_checkpoint(run_dir: Path) -> Tuple[Path, List[D
             best_fit_val = fit
             best_fit_ep = ep
 
-    all_tr_cls = [v["train_cls_loss"] for v in ep_stats.values() if v["train_cls_loss"] > 0]
+    all_tr_cls = sorted(v["train_cls_loss"] for v in ep_stats.values() if v["train_cls_loss"] > 0)
     all_va_cls = [v["val_cls_loss"] for v in ep_stats.values() if v["val_cls_loss"] > 0]
-    min_tr_cls = min(all_tr_cls) if all_tr_cls else 0.01
-    rng_tr_cls = max((max(all_tr_cls) - min_tr_cls), 1e-6) if all_tr_cls else 1.0
+    median_tr_cls = float(np.median(all_tr_cls)) if all_tr_cls else 0.30
     min_va_cls = min(all_va_cls) if all_va_cls else 0.01
     rng_va_cls = max((max(all_va_cls) - min_va_cls), 1e-6) if all_va_cls else 1.0
     max_fit = max(best_fit_val, 1e-6)
     last_ep = max(ep_stats.keys())
+    min_mature_ep = max(38, int(round(0.38 * last_ep)))
+    is_scratch_long_run = last_ep >= 180
+    mature_va_losses = [v["val_cls_loss"] for k, v in ep_stats.items() if k >= min_mature_ep and v["val_cls_loss"] > 0]
+    min_mature_va_cls = min(mature_va_losses) if mature_va_losses else min_va_cls
 
     candidates: List[Tuple[str, Path, int]] = []
     if best_pt.exists():
@@ -947,7 +1009,7 @@ def select_rare_class_aware_ai2b_checkpoint(run_dir: Path) -> Tuple[Path, List[D
         digits = "".join(ch for ch in ep_file.stem if ch.isdigit())
         if digits:
             ep_num = int(digits)
-            if ep_num in ep_stats:
+            if ep_num > 0 and ep_num in ep_stats:
                 candidates.append((ep_file.stem, ep_file, ep_num))
     if last_pt.exists():
         candidates.append(("cosine_final_last", last_pt, last_ep))
@@ -958,20 +1020,36 @@ def select_rare_class_aware_ai2b_checkpoint(run_dir: Path) -> Tuple[Path, List[D
 
     for tag, c_path, ep_num in candidates:
         st = ep_stats.get(ep_num, ep_stats[last_ep])
+        tr_c = max(st["train_cls_loss"], 1e-5)
+        va_c = st["val_cls_loss"]
+        gen_gap_ratio = va_c / tr_c
         norm_fit = st["val_fitness_3cls"] / max_fit
-        norm_tr = (st["train_cls_loss"] - min_tr_cls) / rng_tr_cls
-        norm_va = (st["val_cls_loss"] - min_va_cls) / rng_va_cls
-        cls_converged = st["train_cls_loss"] <= (min_tr_cls * 1.25)
-        comp = norm_fit - 0.12 * norm_tr - 0.08 * norm_va - (0.0 if cls_converged else 0.15)
+        norm_va = (va_c - min_va_cls) / rng_va_cls
+
+        is_mature = st["epoch"] >= min_mature_ep
+        is_memorized = (not is_scratch_long_run) and (
+            gen_gap_ratio > 1.75
+            or (va_c > (1.18 * min_mature_va_cls) and tr_c < (0.85 * median_tr_cls))
+        )
+        in_sweet_spot = is_mature and (not is_memorized)
+
+        penalty = 0.0
+        if not is_mature:
+            penalty += 0.65
+        if is_memorized:
+            penalty += min(0.24, 0.16 + 0.04 * max(0.0, gen_gap_ratio - 1.75))
+
+        comp = norm_fit - 0.06 * norm_va - penalty
         rec = {
             "checkpoint_tag": tag,
             "checkpoint_file": c_path.name,
             "epoch": st["epoch"],
             "train_cls_loss": round(st["train_cls_loss"], 5),
-            "val_cls_loss": round(st["val_cls_loss"], 5),
+            "val_cls_loss": round(va_c, 5),
+            "gen_gap_val_over_train": round(gen_gap_ratio, 3),
             "val_mAP50_3cls_pct": st["val_mAP50_3cls_pct"],
             "val_mAP50_95_3cls_pct": st["val_mAP50_95_3cls_pct"],
-            "cls_loss_converged": cls_converged,
+            "sweet_spot_generalized": in_sweet_spot,
             "composite_score_train_val_only": round(comp, 5),
             "selected_for_deployment": False,
         }
@@ -987,7 +1065,7 @@ def select_rare_class_aware_ai2b_checkpoint(run_dir: Path) -> Tuple[Path, List[D
 
     print(
         f"[AI 2B RARE-CLASS CHECKPOINT SELECTION] Đã chọn '{best_cand_path.name}' "
-        f"(score={best_comp_score:.4f}, 0% test leakage — dựa trên Val mAP 3 lớp + hội tụ Train/Val Cls Loss)."
+        f"(score={best_comp_score:.4f}, 0% test leakage — cửa sổ hội tụ chống underfit & chống học vẹt mẫu hiếm)."
     )
     return best_cand_path, scored_audit
 
@@ -1031,6 +1109,22 @@ def _is_ultralytics_run_done(run_dir: Path) -> bool:
 def _mark_ultralytics_run_done(run_dir: Path) -> None:
     run_dir.mkdir(parents=True, exist_ok=True)
     (run_dir / ".completed").write_text("completed\n", encoding="utf-8")
+
+
+def _record_or_load_peak_vram(run_dir: Path) -> float:
+    """Lưu hoặc đọc lại Peak VRAM thực tế của quá trình train (tránh bị ghi 0.0 GB khi chạy lại với `--resume` [SKIP DONE])."""
+    vram_file = run_dir / ".peak_vram_gb.txt"
+    measured = round(torch.cuda.max_memory_allocated() / (1024.0**3), 2) if torch.cuda.is_available() else 0.0
+    if measured > 0.35:
+        run_dir.mkdir(parents=True, exist_ok=True)
+        vram_file.write_text(f"{measured:.2f}\n", encoding="utf-8")
+        return measured
+    if vram_file.exists():
+        try:
+            return round(float(vram_file.read_text(encoding="utf-8").strip()), 2)
+        except Exception:
+            pass
+    return measured
 
 
 def _inspect_ultralytics_last_ckpt(last_pt: Path) -> Tuple[bool, bool, int]:
@@ -1216,8 +1310,10 @@ def run_ai2a_ablation(
             "family_and_model": label,
             "box_representation": "HBB (4-DoF)",
             "params_M": params_m,
-            "gflops": gflops,
+            "gflops_at_1024": gflops,
+            "train_batch_size": b_sz,
             "peak_vram_gb": vram_gb,
+            "vram_per_img_gb": round(vram_gb / max(b_sz, 1), 2),
             "inference_ms_per_img": round(float(m.speed.get("inference", 0.0)), 2),
             "precision_pct": round(p, 2),
             "recall_pct": round(r, 2),
@@ -1231,6 +1327,7 @@ def run_ai2a_ablation(
     # --- HỌ 2: R-CNN 2 GIAI ĐOẠN & DENSE ANCHOR (TorchVision) ---
     if not skip_torchvision:
         for arch_kind in ("faster_rcnn", "retinanet"):
+            b_rcnn = hw["batch_rcnn"]
             tv_res = benchmark_torchvision_detector(
                 arch_kind=arch_kind,
                 hbb_root=ds_hbb,
@@ -1238,7 +1335,7 @@ def run_ai2a_ablation(
                 num_classes=1,
                 imgsz=1024,
                 epochs=rcnn_epochs,
-                batch_size=hw["batch_rcnn"],
+                batch_size=b_rcnn,
                 save_dir=project_dir / f"fam2_{arch_kind}",
                 max_det=AI2A_MAX_DET,
                 resume=resume,
@@ -1247,8 +1344,10 @@ def run_ai2a_ablation(
                 "family_and_model": tv_res["display_name"],
                 "box_representation": "Anchor HBB",
                 "params_M": tv_res["params_M"],
-                "gflops": tv_res["gflops"],
+                "gflops_at_1024": tv_res["gflops"],
+                "train_batch_size": b_rcnn,
                 "peak_vram_gb": tv_res["peak_vram_gb"],
+                "vram_per_img_gb": round(tv_res["peak_vram_gb"] / max(b_rcnn, 1), 2),
                 "inference_ms_per_img": tv_res["inference_ms_per_img"],
                 "precision_pct": tv_res["precision_pct"],
                 "recall_pct": tv_res["recall_pct"],
@@ -1272,7 +1371,7 @@ def run_ai2a_ablation(
             torch.cuda.reset_peak_memory_stats()
 
         model = YOLO(model_spec)
-        params_m, gflops = extract_model_complexity(model, imgsz=1024)
+        b_obb = hw["batch_ai2a"]
         train_or_resume_ultralytics(
             cls_loader=YOLO,
             model=model,
@@ -1281,7 +1380,7 @@ def run_ai2a_ablation(
                 data=yaml_obb,
                 epochs=ep_cnt,
                 imgsz=1024,
-                batch=hw["batch_ai2a"],
+                batch=b_obb,
                 device=device,
                 pretrained=is_pre,
                 patience=50 if not is_pre else 25,
@@ -1291,19 +1390,22 @@ def run_ai2a_ablation(
                 **common_safe_obb_kwargs(is_thermal=False, hw=hw, is_scratch=not is_pre),
             ),
             resume=resume,
-            display_label=f"[AI 2A SURVEY] {label} (batch={hw['batch_ai2a']}, max_det={AI2A_MAX_DET}, cache={hw['cache']})",
+            display_label=f"[AI 2A SURVEY] {label} (batch={b_obb}, max_det={AI2A_MAX_DET}, cache={hw['cache']})",
         )
         vram_gb = round(torch.cuda.max_memory_allocated() / (1024.0**3), 2) if torch.cuda.is_available() else 0.0
         eval_m = YOLO(str(best_pt)) if best_pt.exists() else model
-        m = eval_m.val(data=yaml_obb, split="test", imgsz=1024, batch=hw["batch_ai2a"], max_det=AI2A_MAX_DET, device=device)
+        params_m, gflops = extract_model_complexity(eval_m, imgsz=1024)
+        m = eval_m.val(data=yaml_obb, split="test", imgsz=1024, batch=b_obb, max_det=AI2A_MAX_DET, device=device)
 
         p, r = float(m.box.mp) * 100.0, float(m.box.mr) * 100.0
         rows.append({
             "family_and_model": label,
             "box_representation": "OBB (5-DoF ProbIoU)",
             "params_M": params_m,
-            "gflops": gflops,
+            "gflops_at_1024": gflops,
+            "train_batch_size": b_obb,
             "peak_vram_gb": vram_gb,
+            "vram_per_img_gb": round(vram_gb / max(b_obb, 1), 2),
             "inference_ms_per_img": round(float(m.speed.get("inference", 0.0)), 2),
             "precision_pct": round(p, 2),
             "recall_pct": round(r, 2),
@@ -1361,29 +1463,56 @@ def run_ai2a_full(drive_dir: Path, work_dir: Path, hw: dict, epochs: int, device
     shutil.copy2(best_pt, weights_out)
 
     eval_targets = [
-        ("All_Test_15m", yaml_full),
-        ("Tier_31m_Real", str(ds_dir / "colab_eval_31m.yaml")),
-        ("Tier_35m_Real", str(ds_dir / "colab_eval_35m.yaml")),
-        ("Tier_42m_GSD_Scaled", str(ds_dir / "colab_eval_42m.yaml")),
+        ("All_Test_15m", yaml_full, 244, 92620),
+        ("Tier_31m_Real", str(ds_dir / "colab_eval_31m.yaml"), 185, 67727),
+        ("Tier_35m_Real", str(ds_dir / "colab_eval_35m.yaml"), 59, 24893),
+        ("Tier_42m_GSD_Scaled", str(ds_dir / "colab_eval_42m.yaml"), 47, 14627),
     ]
     rows: List[Dict] = []
-    for tier_name, y_cfg in eval_targets:
+    figs_out_dir = drive_dir / "reports_week2" / "figures_ai2a"
+    figs_out_dir.mkdir(parents=True, exist_ok=True)
+    if (run_dir / "results.png").exists():
+        shutil.copy2(run_dir / "results.png", figs_out_dir / "results.png")
+
+    b_full = hw["batch_ai2a"]
+    for tier_name, y_cfg, n_imgs, n_boxes in eval_targets:
+        eval_save_dir = project_dir / f"eval_{tier_name}"
         m = eval_model.val(
             data=y_cfg,
             split="test",
             imgsz=1024,
-            batch=hw["batch_ai2a"],
+            batch=b_full,
             max_det=AI2A_MAX_DET,
             device=device,
             plots=True,
+            project=str(project_dir),
+            name=f"eval_{tier_name}",
+            exist_ok=True,
         )
+        if tier_name == "All_Test_15m" and eval_save_dir.exists():
+            for fig_name in (
+                "confusion_matrix.png",
+                "confusion_matrix_normalized.png",
+                "PR_curve.png",
+                "BoxPR_curve.png",
+                "F1_curve.png",
+                "BoxF1_curve.png",
+            ):
+                fp = eval_save_dir / fig_name
+                if fp.exists():
+                    shutil.copy2(fp, figs_out_dir / fig_name)
+
         p, r = float(m.box.mp) * 100.0, float(m.box.mr) * 100.0
         rows.append({
             "eval_tier": tier_name,
             "model": "YOLO11s-OBB (ProbIoU)",
+            "eval_images": n_imgs,
+            "eval_gt_boxes": n_boxes,
             "params_M": params_m,
-            "gflops": gflops,
+            "gflops_at_1024": gflops,
+            "train_batch_size": b_full,
             "train_peak_vram_gb": vram_gb,
+            "vram_per_img_gb": round(vram_gb / max(b_full, 1), 2),
             "inference_ms_per_img": round(float(m.speed.get("inference", 0.0)), 2),
             "precision_pct": round(p, 2),
             "recall_pct": round(r, 2),
@@ -1466,18 +1595,23 @@ def run_ai2b_ablation(
             resume=resume,
             display_label=f"[AI 2B SURVEY] {label}",
         )
-        vram_gb = round(torch.cuda.max_memory_allocated() / (1024.0**3), 2) if torch.cuda.is_available() else 0.0
+        vram_gb = _record_or_load_peak_vram(run_dir)
         eval_m = cls_loader(str(best_pt)) if best_pt.exists() else model
+        params_m, gflops = extract_model_complexity(eval_m, imgsz=640)
         m = eval_m.val(data=yaml_hbb, split="test", imgsz=640, batch=b_sz, max_det=AI2B_MAX_DET, device=device)
         cls_ap = _extract_4cls_ap(m.box)
+        p_hbb, r_hbb = float(m.box.mp) * 100.0, float(m.box.mr) * 100.0
         rows.append({
             "family_and_experiment": label,
             "params_M": params_m,
-            "gflops": gflops,
+            "gflops_at_640": gflops,
+            "train_batch_size": b_sz,
             "peak_vram_gb": vram_gb,
             "inference_ms_per_img": round(float(m.speed.get("inference", 0.0)), 2),
-            "overall_precision_pct": round(float(m.box.mp) * 100.0, 2),
-            "overall_recall_pct": round(float(m.box.mr) * 100.0, 2),
+            "selected_ckpt": "best.pt",
+            "overall_precision_pct": round(p_hbb, 2),
+            "overall_recall_pct": round(r_hbb, 2),
+            "overall_f1_pct": round(safe_f1(p_hbb, r_hbb), 2),
             "overall_mAP50_pct": round(float(m.box.map50) * 100.0, 2),
             "SingleHotSpot_AP50_pct": cls_ap[0],
             "MultiHotSpot_AP50_pct": cls_ap[1],
@@ -1489,6 +1623,7 @@ def run_ai2b_ablation(
 
     # --- HỌ 2: RetinaNet R50-FPN (TorchVision) ---
     if not skip_torchvision:
+        b_ret = max(4, hw["batch_rcnn"] * 2)
         tv_res = benchmark_torchvision_detector(
             arch_kind="retinanet",
             hbb_root=ds_hbb,
@@ -1496,7 +1631,7 @@ def run_ai2b_ablation(
             num_classes=4,
             imgsz=640,
             epochs=rcnn_epochs,
-            batch_size=max(4, hw["batch_rcnn"] * 2),
+            batch_size=b_ret,
             save_dir=project_dir / "fam2_retinanet",
             max_det=AI2B_MAX_DET,
             resume=resume,
@@ -1505,11 +1640,14 @@ def run_ai2b_ablation(
         rows.append({
             "family_and_experiment": tv_res["display_name"],
             "params_M": tv_res["params_M"],
-            "gflops": tv_res["gflops"],
+            "gflops_at_640": tv_res["gflops"],
+            "train_batch_size": b_ret,
             "peak_vram_gb": tv_res["peak_vram_gb"],
             "inference_ms_per_img": tv_res["inference_ms_per_img"],
+            "selected_ckpt": "retinanet_best.pth",
             "overall_precision_pct": tv_res["precision_pct"],
             "overall_recall_pct": tv_res["recall_pct"],
+            "overall_f1_pct": round(safe_f1(tv_res["precision_pct"], tv_res["recall_pct"]), 2),
             "overall_mAP50_pct": tv_res["mAP50_pct"],
             "SingleHotSpot_AP50_pct": c_ap.get(0, 0.0),
             "MultiHotSpot_AP50_pct": c_ap.get(1, 0.0),
@@ -1532,7 +1670,7 @@ def run_ai2b_ablation(
         if torch.cuda.is_available():
             torch.cuda.reset_peak_memory_stats()
         model = YOLO(m_spec)
-        params_m, gflops = extract_model_complexity(model, imgsz=640)
+        b_obb = hw["batch_ai2b"]
         train_or_resume_ultralytics(
             cls_loader=YOLO,
             model=model,
@@ -1541,10 +1679,11 @@ def run_ai2b_ablation(
                 data=d_yaml,
                 epochs=ep_cnt,
                 imgsz=640,
-                batch=hw["batch_ai2b"],
+                batch=b_obb,
                 device=device,
                 pretrained=is_pre,
-                patience=80 if not is_pre else 45,
+                patience=80 if not is_pre else 65,
+                save_period=20 if is_pre else 50,
                 cls=1.25,
                 project=str(project_dir),
                 name=run_name,
@@ -1556,19 +1695,26 @@ def run_ai2b_ablation(
             trainer_cls=ClassWeightedFocalOBBTrainer if use_focal else None,
         )
 
-        vram_gb = round(torch.cuda.max_memory_allocated() / (1024.0**3), 2) if torch.cuda.is_available() else 0.0
-        selected_ckpt, _ = select_rare_class_aware_ai2b_checkpoint(project_dir / run_name)
+        vram_gb = _record_or_load_peak_vram(run_dir)
+        selected_ckpt, sel_audit = select_rare_class_aware_ai2b_checkpoint(project_dir / run_name)
+        sel_ep = next((x["epoch"] for x in sel_audit if x.get("selected_for_deployment")), -1)
+        ckpt_tag = f"{selected_ckpt.name} (ep{sel_ep})" if sel_ep > 0 else selected_ckpt.name
         eval_m = YOLO(str(selected_ckpt)) if selected_ckpt.exists() else model
-        m = eval_m.val(data=yaml_cp, split="test", imgsz=640, batch=hw["batch_ai2b"], device=device)
+        params_m, gflops = extract_model_complexity(eval_m, imgsz=640)
+        m = eval_m.val(data=yaml_cp, split="test", imgsz=640, batch=b_obb, device=device)
         cls_ap = _extract_4cls_ap(m.box)
+        p_obb, r_obb = float(m.box.mp) * 100.0, float(m.box.mr) * 100.0
         rows.append({
             "family_and_experiment": label,
             "params_M": params_m,
-            "gflops": gflops,
+            "gflops_at_640": gflops,
+            "train_batch_size": b_obb,
             "peak_vram_gb": vram_gb,
             "inference_ms_per_img": round(float(m.speed.get("inference", 0.0)), 2),
-            "overall_precision_pct": round(float(m.box.mp) * 100.0, 2),
-            "overall_recall_pct": round(float(m.box.mr) * 100.0, 2),
+            "selected_ckpt": ckpt_tag,
+            "overall_precision_pct": round(p_obb, 2),
+            "overall_recall_pct": round(r_obb, 2),
+            "overall_f1_pct": round(safe_f1(p_obb, r_obb), 2),
             "overall_mAP50_pct": round(float(m.box.map50) * 100.0, 2),
             "SingleHotSpot_AP50_pct": cls_ap[0],
             "MultiHotSpot_AP50_pct": cls_ap[1],
@@ -1582,7 +1728,7 @@ def run_ai2b_ablation(
 
 
 # ==============================================================================
-# 9. GIAI ĐOẠN 4: TRAIN FULL AI 2B (640x640) & XUẤT MA TRẬN NHẦM LẪN + 3 ĐỘ CAO
+# 9. GIAI ĐOẠN 4: TRAIN FULL AI 2B (640x640) & XUẤT MA TRẬN NHẦM LẪN + 4 TẦNG ĐỘ CAO
 # ==============================================================================
 def run_ai2b_full(drive_dir: Path, work_dir: Path, hw: dict, epochs: int, device: str, resume: bool) -> None:
     ds_dir = stage_zip_to_local_ssd(drive_dir, work_dir, "ai2b_thermal_full_copypaste")
@@ -1590,6 +1736,8 @@ def run_ai2b_full(drive_dir: Path, work_dir: Path, hw: dict, epochs: int, device
     project_dir = drive_dir / "runs_week2" / "ai2b_full"
     run_name = "yolo11s_obb_640_copypaste_focal"
     run_dir = project_dir / run_name
+    if torch.cuda.is_available():
+        torch.cuda.reset_peak_memory_stats()
 
     model = YOLO("yolo11s-obb.pt")
     train_or_resume_ultralytics(
@@ -1602,8 +1750,8 @@ def run_ai2b_full(drive_dir: Path, work_dir: Path, hw: dict, epochs: int, device
             imgsz=640,
             batch=hw["batch_ai2b"],
             device=device,
-            patience=75,
-            save_period=25,
+            patience=120,
+            save_period=15,
             cls=1.25,
             project=str(project_dir),
             name=run_name,
@@ -1615,15 +1763,24 @@ def run_ai2b_full(drive_dir: Path, work_dir: Path, hw: dict, epochs: int, device
         trainer_cls=ClassWeightedFocalOBBTrainer,
     )
 
+    vram_gb = _record_or_load_peak_vram(run_dir)
     best_pt = project_dir / run_name / "weights" / "best.pt"
     selected_pt, ckpt_audit_rows = select_rare_class_aware_ai2b_checkpoint(project_dir / run_name)
-    eval_model = YOLO(str(selected_pt))
 
     weights_out = drive_dir / "weights_final" / "ai2b_thermal_4class_yolo11s_obb_best.pt"
     weights_out.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(selected_pt, weights_out)
+    try:
+        from ultralytics.utils.torch_utils import strip_optimizer
+
+        strip_optimizer(weights_out)
+    except Exception:
+        pass
     if best_pt.exists() and best_pt.resolve() != selected_pt.resolve():
         shutil.copy2(best_pt, drive_dir / "weights_final" / "ai2b_thermal_4class_yolo11s_obb_val3cls_only.pt")
+
+    eval_model = YOLO(str(weights_out))
+    params_m, gflops = extract_model_complexity(eval_model, imgsz=640)
 
     # Đánh giá kiểm chứng cuối cùng trên tập Test (nơi có 18 hộp ModuleOpenCircuit thật cách ly > 15m)
     # cho các ứng viên trong bảng audit để minh chứng tính hiệu quả trước Hội đồng
@@ -1646,18 +1803,22 @@ def run_ai2b_full(drive_dir: Path, work_dir: Path, hw: dict, epochs: int, device
             rec["unseen_test_ModuleOpenCircuit_AP50_pct"] = moc_ap
         write_csv_report(drive_dir / "reports_week2" / "task2_3_ai2b_checkpoint_selection_audit.csv", ckpt_audit_rows)
 
-    eval_suites = [
-        ("Overall_Test_15m", yaml_full),
-        ("Altitude_31M", str(ds_dir / "colab_eval_31m.yaml")),
-        ("Altitude_35M", str(ds_dir / "colab_eval_35m.yaml")),
-        ("Altitude_42M", str(ds_dir / "colab_eval_42m.yaml")),
-    ]
+    eval_suites: List[Tuple[str, str, str]] = [("Overall_Test_15m", yaml_full, "test")]
+    if (ds_dir / "colab_eval_20m.yaml").exists():
+        eval_suites.append(("Altitude_20M_BIM2", str(ds_dir / "colab_eval_20m.yaml"), "test_20m"))
+    eval_suites.extend([
+        ("Altitude_31M", str(ds_dir / "colab_eval_31m.yaml"), "test_31m"),
+        ("Altitude_35M", str(ds_dir / "colab_eval_35m.yaml"), "test_35m"),
+        ("Altitude_42M", str(ds_dir / "colab_eval_42m.yaml"), "test_42m"),
+    ])
 
     rows: List[Dict] = []
     figs_out_dir = drive_dir / "reports_week2" / "figures_ai2b"
     figs_out_dir.mkdir(parents=True, exist_ok=True)
+    if (run_dir / "results.png").exists():
+        shutil.copy2(run_dir / "results.png", figs_out_dir / "results.png")
 
-    for suite_name, y_cfg in eval_suites:
+    for suite_name, y_cfg, split_folder in eval_suites:
         eval_save_dir = project_dir / f"eval_{suite_name}"
         m = eval_model.val(
             data=y_cfg,
@@ -1684,10 +1845,47 @@ def run_ai2b_full(drive_dir: Path, work_dir: Path, hw: dict, epochs: int, device
                 if fp.exists():
                     shutil.copy2(fp, figs_out_dir / fig_name)
 
+            # Xuất thêm Ma trận nhầm lẫn tại ngưỡng vận hành F1 (conf=0.45) để đối chiếu trực tiếp với ngưỡng triển khai Worker
+            cm_dir = project_dir / "eval_Overall_Test_15m_conf045"
+            eval_model.val(
+                data=y_cfg,
+                split="test",
+                imgsz=640,
+                batch=hw["batch_ai2b"],
+                conf=0.45,
+                iou=0.50,
+                device=device,
+                plots=True,
+                project=str(project_dir),
+                name="eval_Overall_Test_15m_conf045",
+                exist_ok=True,
+            )
+            for src_n, dst_n in (
+                ("confusion_matrix.png", "confusion_matrix_conf045.png"),
+                ("confusion_matrix_normalized.png", "confusion_matrix_normalized_conf045.png"),
+            ):
+                cm_fp = cm_dir / src_n
+                if cm_fp.exists():
+                    shutil.copy2(cm_fp, figs_out_dir / dst_n)
+
+        n_eval_imgs = len(list_image_files(ds_dir / split_folder / "images"))
+        cls_box_cnt = {0: 0, 1: 0, 2: 0, 3: 0}
+        for lp in (ds_dir / split_folder / "labels").glob("*.txt"):
+            for ln in lp.read_text(encoding="utf-8").splitlines():
+                ps = ln.strip().split()
+                if len(ps) == 9:
+                    cls_box_cnt[int(ps[0])] = cls_box_cnt.get(int(ps[0]), 0) + 1
+        total_eval_boxes = sum(cls_box_cnt.values())
+
         p_all, r_all = float(m.box.mp) * 100.0, float(m.box.mr) * 100.0
         rows.append({
             "altitude_tier": suite_name,
+            "eval_images": n_eval_imgs,
+            "eval_gt_boxes": total_eval_boxes,
             "fault_class": "ALL_CLASSES_MEAN",
+            "params_M": params_m,
+            "gflops_at_640": gflops,
+            "train_peak_vram_gb": vram_gb,
             "precision_pct": round(p_all, 2),
             "recall_pct": round(r_all, 2),
             "f1_score_pct": round(safe_f1(p_all, r_all), 2),
@@ -1703,7 +1901,12 @@ def run_ai2b_full(drive_dir: Path, work_dir: Path, hw: dict, epochs: int, device
             p_c, r_c = float(m.box.p[arr_pos]) * 100.0, float(m.box.r[arr_pos]) * 100.0
             rows.append({
                 "altitude_tier": suite_name,
+                "eval_images": n_eval_imgs,
+                "eval_gt_boxes": cls_box_cnt.get(cid_int, 0),
                 "fault_class": f"{cid_int}: {cname}",
+                "params_M": params_m,
+                "gflops_at_640": gflops,
+                "train_peak_vram_gb": vram_gb,
                 "precision_pct": round(p_c, 2),
                 "recall_pct": round(r_c, 2),
                 "f1_score_pct": round(safe_f1(p_c, r_c), 2),
@@ -1719,9 +1922,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Google Colab Pro Runner cho Module 2 (Đầu việc 2.2 & 2.3)")
     parser.add_argument(
         "--stage",
-        choices=["ai2a_ablation", "ai2a_full", "ai2b_ablation", "ai2b_full", "all"],
+        choices=["ai2a_ablation", "ai2a_full", "ai2b_ablation", "ai2b_full", "ai2b_all", "all"],
         required=True,
-        help="Giai đoạn cần chạy",
+        help="Giai đoạn cần chạy ('ai2b_all' chỉ chạy trọn bộ khảo sát + train full riêng cho AI 2B, không đụng tới AI 2A)",
     )
     parser.add_argument("--drive-dir", type=Path, default=DEFAULT_DRIVE_DIR)
     parser.add_argument("--work-dir", type=Path, default=DEFAULT_WORK_DIR)
@@ -1747,13 +1950,13 @@ def main() -> None:
         )
     if args.stage in ("ai2a_full", "all"):
         run_ai2a_full(args.drive_dir, args.work_dir, hw, args.full_epochs, args.device, args.resume)
-    if args.stage in ("ai2b_ablation", "all"):
+    if args.stage in ("ai2b_ablation", "ai2b_all", "all"):
         run_ai2b_ablation(
             args.drive_dir, args.work_dir, hw,
             args.ablation_epochs, args.scratch_epochs, args.rcnn_epochs,
             args.device, args.skip_torchvision, args.resume,
         )
-    if args.stage in ("ai2b_full", "all"):
+    if args.stage in ("ai2b_full", "ai2b_all", "all"):
         run_ai2b_full(args.drive_dir, args.work_dir, hw, args.full_epochs, args.device, args.resume)
 
 

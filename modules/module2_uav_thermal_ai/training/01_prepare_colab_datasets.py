@@ -298,6 +298,53 @@ def extract_rare_class_donors(
     return donors
 
 
+def is_valid_ironbow_panel_surface(dst_img: np.ndarray, dst_pts: np.ndarray) -> bool:
+    """
+    Kiểm tra phổ màu nhiệt DJI Ironbow bên trong đa giác ứng viên `dst_pts` để ĐẢM BẢO chỉ dán mẫu lỗi
+    lên bề mặt kính tấm pin mặt trời khỏe mạnh (tím / hồng sẫm / đỏ cam dịu), TUYỆT ĐỐI KHÔNG dán đè lên:
+      - Viền đen hoặc bầu trời/nền lạnh ngoài giàn pin (`mean_gray < 32` hoặc `dark_ratio > 0.15`).
+      - Lối đi đất trống / sỏi cát bị nắng đốt nóng rực màu vàng sáng (`G > 120` & `R > 180` trong bảng màu Ironbow).
+      - Rìa vắt ngang nửa tấm pin - nửa đường đất (`std_gray > 42.0`).
+    """
+    h, w = dst_img.shape[:2]
+    x0 = max(0, int(math.floor(dst_pts[:, 0].min())))
+    y0 = max(0, int(math.floor(dst_pts[:, 1].min())))
+    x1 = min(w, int(math.ceil(dst_pts[:, 0].max())))
+    y1 = min(h, int(math.ceil(dst_pts[:, 1].max())))
+    if (x1 - x0) < 6 or (y1 - y0) < 6:
+        return False
+
+    roi = dst_img[y0:y1, x0:x1]
+    poly_mask = np.zeros((y1 - y0, x1 - x0), dtype=np.uint8)
+    local_poly = np.round(dst_pts - np.array([[x0, y0]], dtype=np.float32)).astype(np.int32)
+    cv2.fillConvexPoly(poly_mask, local_poly, 255)
+    pix = roi[poly_mask > 0]
+    if pix.shape[0] < 25:
+        return False
+
+    b = pix[:, 0].astype(np.float32)
+    g = pix[:, 1].astype(np.float32)
+    r = pix[:, 2].astype(np.float32)
+    gray = 0.114 * b + 0.587 * g + 0.299 * r
+
+    if float(gray.mean()) < 32.0:
+        return False
+    if float(np.mean(np.maximum(np.maximum(b, g), r) < 25.0)) > 0.15:
+        return False
+    if float(gray.std()) > 42.0:
+        return False
+
+    # Nhận diện bảng màu giả nhiệt Ironbow (kênh R và B chênh lệch rõ so với ảnh xám WhiteHot)
+    if float(np.mean(np.abs(r - b))) > 8.0:
+        # Đất trống nắng gắt trên Ironbow có màu vàng tươi/trắng vàng (R cao > 180 và G cao > 120),
+        # trong khi mặt kính tấm pin bình thường có màu tím/magenta (G rất thấp, trung vị ~20-85).
+        hot_soil_ratio = float(np.mean((g > 120.0) & (r > 180.0)))
+        if hot_soil_ratio > 0.12 or float(np.median(g)) > 105.0:
+            return False
+
+    return True
+
+
 def paste_obb_donor_onto_image(
     dst_img: np.ndarray,
     existing_items: List[Tuple[int, np.ndarray]],
@@ -306,11 +353,12 @@ def paste_obb_donor_onto_image(
     dominant_ang_deg: Optional[float],
     rng: random.Random,
     np_rng: np.random.Generator,
-    max_trials: int = 45,
+    max_trials: int = 70,
 ) -> bool:
     """
     Dán 1 mẫu `OBBPatchDonor` lên `dst_img` bằng phép biến đổi đồng dạng đẳng hướng
-    (`shear=0`, `perspective=0`, góc vuông 90.000°), tự khớp độ cao bay và hướng dãy pin.
+    (`shear=0`, `perspective=0`, góc vuông 90.000°), ưu tiên đặt dọc theo trục dãy bàn pin
+    hiện hữu và kiểm tra phổ màu Ironbow để không bao giờ dán nhầm ra lối đi đất nóng.
     """
     h, w = dst_img.shape[:2]
     agl_ratio = float(np.clip(donor.agl_m / max(dst_agl_m, 15.0), 0.78, 1.38))
@@ -321,13 +369,34 @@ def paste_obb_donor_onto_image(
 
     base_ang = dominant_ang_deg if dominant_ang_deg is not None else -88.0
     flip_180 = 180.0 if rng.random() < 0.5 else 0.0
-    dst_ang = base_ang + flip_180 + float(rng.uniform(-2.5, 2.5))
+    dst_ang = base_ang + flip_180 + float(rng.uniform(-1.8, 1.8))
 
-    expanded_existing = [expand_polygon_from_center(pts, scale=1.18) for _, pts in existing_items]
+    rad = math.radians(base_ang)
+    u_vec = np.array([math.cos(rad), math.sin(rad)], dtype=np.float32)    # trục cạnh dài tấm pin
+    v_vec = np.array([-math.sin(rad), math.cos(rad)], dtype=np.float32)   # trục kéo dài của hàng pin
 
-    for _ in range(max_trials):
-        cx = float(rng.uniform(0.12 * w, 0.88 * w))
-        cy = float(rng.uniform(0.12 * h, 0.88 * h))
+    # Ưu tiên 1: Sinh ứng viên tâm (cx, cy) trượt dọc theo hàng pin từ các tấm hiện có trên ảnh
+    candidate_centers: List[Tuple[float, float]] = []
+    if existing_items:
+        anchor_centers = [pts.mean(axis=0) for _, pts in existing_items]
+        for _ in range(max_trials // 2 + 10):
+            ac = anchor_centers[rng.randrange(len(anchor_centers))]
+            k_col = rng.choice([-6, -5, -4, -3, -2, -1, 1, 2, 3, 4, 5, 6])
+            m_row = rng.choice([0, 0, 0, -1, 1])
+            step_v = float(k_col) * dst_short * float(rng.uniform(1.02, 1.07))
+            step_u = float(m_row) * dst_long * float(rng.uniform(1.01, 1.05))
+            pos = ac + step_v * v_vec + step_u * u_vec
+            jx = float(rng.uniform(-1.5, 1.5))
+            jy = float(rng.uniform(-1.5, 1.5))
+            candidate_centers.append((float(pos[0] + jx), float(pos[1] + jy)))
+
+    # Ưu tiên 2: Ứng viên ngẫu nhiên (dành cho ảnh Normal hoặc khi hàng neo đã kín) nhưng vẫn phải qua cổng phổ màu kính pin
+    while len(candidate_centers) < max_trials:
+        candidate_centers.append((float(rng.uniform(0.12 * w, 0.88 * w)), float(rng.uniform(0.12 * h, 0.88 * h))))
+
+    expanded_existing = [expand_polygon_from_center(pts, scale=1.16) for _, pts in existing_items]
+
+    for cx, cy in candidate_centers[:max_trials]:
         dst_pts = build_oriented_rect_points(cx, cy, dst_long, dst_short, dst_ang)
 
         if (
@@ -338,17 +407,12 @@ def paste_obb_donor_onto_image(
         ):
             continue
 
-        # Tránh vùng viền đen hoặc vùng quá tối ngoài giàn pin
-        roi_x0 = int(max(0, dst_pts[:, 0].min()))
-        roi_y0 = int(max(0, dst_pts[:, 1].min()))
-        roi_x1 = int(min(w, dst_pts[:, 0].max()))
-        roi_y1 = int(min(h, dst_pts[:, 1].max()))
-        roi = dst_img[roi_y0:roi_y1, roi_x0:roi_x1]
-        if roi.size == 0 or float(roi.mean()) < 25.0:
-            continue
-
         cand_expanded = expand_polygon_from_center(dst_pts, scale=1.12)
         if any(polygons_intersect(cand_expanded, ex_poly) for ex_poly in expanded_existing):
+            continue
+
+        # Cổng kiểm định vật lý Ironbow: chỉ chấp nhận vùng bề mặt kính tấm pin, loại trừ đường đất nắng nóng
+        if not is_valid_ironbow_panel_surface(dst_img, dst_pts):
             continue
 
         # Biến đổi đồng dạng chính xác từ 3 đỉnh chữ nhật nguồn sang 3 đỉnh chữ nhật đích
@@ -740,7 +804,7 @@ def prepare_ai2b_thermal(out_base: Path, make_zips: bool = True) -> dict:
             shutil.rmtree(d)
         d.mkdir(parents=True, exist_ok=True)
 
-    # 1. Copy valid & test cho Full + chia test theo tầng độ cao thực tế (31m, 35m, 42m)
+    # 1. Copy valid & test cho Full + chia test bao phủ 100% 476 ảnh theo tầng độ cao thực tế (20m, 31m, 35m, 42m)
     for split in ("valid", "test"):
         img_files = sorted((AI2B_SRC_DIR / split / "images").glob("*"))
         lbl_dir = AI2B_SRC_DIR / split / "labels"
@@ -748,11 +812,13 @@ def prepare_ai2b_thermal(out_base: Path, make_zips: bool = True) -> dict:
             copy_split_pair(img_p, lbl_dir / f"{img_p.stem}.txt", full_dir / split)
             if split == "test":
                 agl = float(meta_by_name.get(img_p.name, {}).get("recorded_agl_m", 35.0))
-                if 25.0 <= agl < 33.0:
+                if agl < 25.0:
+                    copy_split_pair(img_p, lbl_dir / f"{img_p.stem}.txt", full_dir / "test_20m")
+                elif 25.0 <= agl < 33.0:
                     copy_split_pair(img_p, lbl_dir / f"{img_p.stem}.txt", full_dir / "test_31m")
                 elif 33.0 <= agl < 38.0:
                     copy_split_pair(img_p, lbl_dir / f"{img_p.stem}.txt", full_dir / "test_35m")
-                elif agl >= 38.0:
+                else:
                     copy_split_pair(img_p, lbl_dir / f"{img_p.stem}.txt", full_dir / "test_42m")
 
     # 2. Tạo Stratified Subset 30% (bảo toàn 100% ảnh chứa lớp hiếm ModuleOpenCircuit trong train & test)
@@ -831,7 +897,7 @@ def prepare_ai2b_thermal(out_base: Path, make_zips: bool = True) -> dict:
         "test/images",
         cls_names,
     )
-    for tier in ("31m", "35m", "42m"):
+    for tier in ("20m", "31m", "35m", "42m"):
         write_colab_yaml(
             full_dir / f"colab_eval_{tier}.yaml",
             "/content/ai2b_thermal_full_copypaste",
@@ -856,7 +922,7 @@ def prepare_ai2b_thermal(out_base: Path, make_zips: bool = True) -> dict:
         },
         "full_copypaste": {
             sp: count_split_boxes(full_dir / sp / "labels", 4)
-            for sp in ("train", "valid", "test", "test_31m", "test_35m", "test_42m")
+            for sp in ("train", "valid", "test", "test_20m", "test_31m", "test_35m", "test_42m")
         },
         "full_copypaste_stats": full_cp_stats,
         "zips": zips,
@@ -871,17 +937,36 @@ def main() -> None:
     args = parser.parse_args()
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
+    out_json = args.out_dir / "colab_dataset_summary.json"
     summary: dict = {"seed": SEED, "subset_ratio": SUBSET_RATIO}
+    if args.only != "all" and TRACKED_SUMMARY_JSON.exists():
+        try:
+            prev = json.loads(TRACKED_SUMMARY_JSON.read_text(encoding="utf-8"))
+            if isinstance(prev, dict):
+                summary.update(prev)
+        except Exception:
+            pass
 
     if args.only in ("all", "ai2a"):
         summary["ai2a_rgb"] = prepare_ai2a_rgb(args.out_dir, make_zips=not args.no_zip)
+    elif (args.out_dir / "ai2a_rgb_full").exists():
+        # Đồng bộ số hộp chuẩn hóa 9-cột thực tế của AI 2A nếu chỉ chạy lại nhánh AI 2B
+        ai2a_sub = args.out_dir / "ai2a_rgb_subset30"
+        ai2a_full = args.out_dir / "ai2a_rgb_full"
+        if ai2a_sub.exists() and "ai2a_rgb" in summary:
+            summary["ai2a_rgb"]["subset30"] = {
+                sp: count_split_boxes(ai2a_sub / sp / "labels", 1) for sp in ("train", "valid", "test")
+            }
+            summary["ai2a_rgb"]["full"] = {
+                sp: count_split_boxes(ai2a_full / sp / "labels", 1)
+                for sp in ("train", "valid", "test", "test_31m", "test_35m", "test_42m")
+            }
+
     if args.only in ("all", "ai2b"):
         summary["ai2b_thermal"] = prepare_ai2b_thermal(args.out_dir, make_zips=not args.no_zip)
 
-    out_json = args.out_dir / "colab_dataset_summary.json"
     out_json.write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
-    if args.only == "all":
-        TRACKED_SUMMARY_JSON.write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
+    TRACKED_SUMMARY_JSON.write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
 
     print("\n=================================================================")
     print(f"[HOÀN TẤT] Đã xuất báo cáo chuẩn bị dữ liệu tại: {out_json}")

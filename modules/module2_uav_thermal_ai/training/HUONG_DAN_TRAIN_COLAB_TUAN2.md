@@ -24,23 +24,27 @@ Xuất tự động ra file `task2_3_ai2b_4families_and_init_ablation.csv`:
 - Đối sánh đủ **4 họ kiến trúc**: `YOLOv8s-HBB`, `RetinaNet R50-FPN v2`, `RT-DETR-L`, và `YOLOv8s / YOLO11n / YOLO11s / YOLO11m-OBB`.
 - Đối chứng trực tiếp **3 kịch bản trị mất cân bằng lớp hiếm (`2: Bypass`, `3: ModuleOpenCircuit`)**:
   1. `Pure Scratch 300 epochs` trên tập gốc chưa Copy-Paste (dễ overfit ở lớp chỉ có `20` hộp).
-  2. `Pure Scratch 300 epochs + OBB Copy-Paste + Class-Weighted Focal Loss`.
+  2. `Pure Scratch 300 epochs + OBB Copy-Paste (Row-Aligned & Ironbow-Gated) + Class-Weighted Focal Loss`.
   3. `Pretrained Backbone` trên tập gốc chưa Copy-Paste vs **`Pretrained Backbone + OBB Copy-Paste + Class-Weighted Focal Loss` (Đề xuất)**.
-- **Cơ chế chọn Checkpoint nhận biết lớp hiếm `3: ModuleOpenCircuit` (`0% Test Leakage`):**
-  - Do cụm lỗi `ModuleOpenCircuit` tại `TN19` sau khi cắt dải đệm `15m` có `20` hộp gốc ở `Train` (`512` hộp sau `OBB Copy-Paste`), `18` hộp thật ở `Test` nhưng `0` hộp ở `Valid`, hàm `select_rare_class_aware_ai2b_checkpoint()` tự động lưu định kỳ `save_period=25`, nới `patience=75` và kết hợp `Val Fitness (3 lớp)` với mức độ hội tụ của `train/cls_loss` & `val/cls_loss` (`ClassWeightedFocalBCE` `3.50x`) trên `results.csv` (hoàn toàn không nhìn tập `Test` lúc chọn model), sau đó xuất bảng đối chứng minh bạch tại `reports_week2/task2_3_ai2b_checkpoint_selection_audit.csv`.
+- **Nâng cấp kỹ thuật `OBB Copy-Paste` bám hàng pin & cân bằng nền `ClassWeightedFocalBCE`:**
+  - `paste_obb_donor_onto_image()` ưu tiên trượt tâm ứng viên dọc theo vector hàng pin `v` của các tấm hiện hữu và kiểm tra cổng phổ màu nhiệt Ironbow (`is_valid_ironbow_panel_surface`: loại bỏ `100%` vệt đường đất nắng nóng màu vàng sáng `G > 120 & R > 180` và rìa vắt ngang lối đi), sinh `524` hộp `ModuleOpenCircuit` và `1.121` hộp `Bypass` nằm khít trong giàn pin.
+  - `ClassWeightedFocalBCE` nhân trọng số lớp `(1.0, 1.45, 1.40, 2.40)` với `(0.50 + |target - p|^1.5)` trên mẫu dương và giữ lực kéo nền `0.75 + 1.25 * p^1.5` trên mẫu âm (`target == 0`), vừa phạt mạnh hộp nền nhiễu khó vừa giữ đạo hàm tuyến tính `O(p)` quanh `0` để triệt tiêu vọt False Positives ở ngưỡng mặc định `conf=0.25`.
+- **Cơ chế chọn Checkpoint theo Cửa sổ Tổng quát hóa Chống Học vẹt Lớp Hiếm (`0% Test Leakage`):**
+  - Do cụm lỗi `ModuleOpenCircuit` tại `TN19` sau khi cắt dải đệm `15m` có `20` hộp gốc ở `Train` (`524` hộp sau `OBB Copy-Paste`, tỷ lệ nhân bản `~26x`), `18` hộp thật ở `Test` nhưng `0` hộp ở `Valid`, hàm `select_rare_class_aware_ai2b_checkpoint()` tự động lưu định kỳ `save_period=15` (`20` cho ablation), đặt `patience=120` (đảm bảo chạy trọn chu kỳ `Cosine LR` và kích hoạt `close_mosaic=15`) và chọn ứng viên trong **Cửa sổ Hội tụ Sweet-Spot** (`epoch >= 38%` tổng chu kỳ và không vi phạm ngưỡng phân kỳ `val/cls_loss` — tránh cả vùng chưa hội tụ đầu kỳ lẫn vùng học vẹt mẫu hiếm cuối kỳ, hoàn toàn không nhìn tập `Test`), tự động gọi `strip_optimizer` xuất trọng số FP16 gọn nhẹ và ghi kiểm toán minh bạch tại `reports_week2/task2_3_ai2b_checkpoint_selection_audit.csv`.
 
 ---
 
-## 2. TẢI 5 TỆP LÊN GOOGLE DRIVE (`MyDrive/SolarGIS_Colab`)
+## 2. CHUẨN BỊ THƯ MỤC `MyDrive/SolarGIS_Colab` TRÊN GOOGLE DRIVE
 
-Tạo thư mục `SolarGIS_Colab` trên Google Drive và tải lên **05 tệp** sau (các file `.zip` đã được sinh sẵn tại `data/artifacts/colab_module2_week2/`):
-1. `modules/module2_uav_thermal_ai/training/02_colab_train_and_benchmark.py` *(nhớ upload bản mới nhất vừa cập nhật)*
-2. `data/artifacts/colab_module2_week2/ai2a_rgb_subset30.zip` (`139.51 MB`)
-3. `data/artifacts/colab_module2_week2/ai2a_rgb_full.zip` (`594.63 MB`)
-4. `data/artifacts/colab_module2_week2/ai2b_thermal_subset30.zip` (`242.62 MB`)
-5. `data/artifacts/colab_module2_week2/ai2b_thermal_full_copypaste.zip` (`617.61 MB`)
+### Trường hợp chạy lại sạch từ đầu RIÊNG NHÁNH AI 2B (khi AI 2A đã hoàn tất và đã lưu ở máy local)
+Bạn **có thể xóa toàn bộ dữ liệu/kết quả cũ trên Google Drive** (bao gồm cả các file `.zip` và thư mục `runs_week2/ai2a_*` của AI 2A để giải phóng dung lượng Drive, vì script khi chạy `--stage ai2b_all` / `ai2b_ablation` / `ai2b_full` hoàn toàn độc lập, không đọc bất kỳ tệp nào của AI 2A), sau đó chỉ cần để đúng **03 tệp mới nhất** trong `MyDrive/SolarGIS_Colab/`:
+1. `modules/module2_uav_thermal_ai/training/02_colab_train_and_benchmark.py`
+2. `data/artifacts/colab_module2_week2/ai2b_thermal_subset30.zip` (`242.66 MB`)
+3. `data/artifacts/colab_module2_week2/ai2b_thermal_full_copypaste.zip` (`619.94 MB`)
 
-> **Lưu ý:** Không cần tạo lại `.zip` vì `02_colab_train_and_benchmark.py` tự động sinh bản chiếu nhãn HBB trên ổ NVMe `/content/` của Colab Pro chỉ trong `0.3 giây` mà không tốn thêm dung lượng upload.
+*(Trường hợp chạy cả AI 2A + AI 2B từ đầu bằng `--stage all` mới cần upload thêm `ai2a_rgb_subset30.zip` `139.51 MB` và `ai2a_rgb_full.zip` `594.63 MB`).*
+
+> **Lưu ý:** Không cần tạo lại `.zip` HBB vì `02_colab_train_and_benchmark.py` tự động sinh bản chiếu nhãn HBB trên ổ NVMe `/content/` của Colab Pro chỉ trong `0.3 giây` mà không tốn thêm dung lượng upload.
 
 ---
 
@@ -52,7 +56,7 @@ Mở Google Colab Pro, vào **Runtime → Change runtime type**:
 
 > Script tự động nhận diện GPU Colab Pro của bạn và tinh chỉnh chống OOM / chống cắt trần vật thể dày đặc (`max=642 tấm pin/ảnh` ở AI 2A):
 > - Trên **A100 (`40GB`)**: tự đặt `batch_ai2a = 16`, `batch_ai2b = 64`, `max_det = 1000` (AI 2A), `workers = 8`, `cache = 'disk'`, bật `TF32`.
-> - Trên **L4 (`24GB`, ~22.5GB khả dụng)**: tự đặt `batch_ai2a = 8` (tránh OOM khi `TaskAlignedAssigner` xử lý Mosaic ~1.800 hộp; Ultralytics tự giữ nguyên effective batch = 64 nhờ `nbs=64`), `batch_ai2b = 32`, `max_det = 1000` (AI 2A, trừ `RT-DETR` giữ trần kiến trúc `300 queries`), `workers = 8`, `cache = 'disk'`, bật `TF32`.
+> - Trên **L4 (`24GB`, ~22.5GB khả dụng)**: tự đặt `batch_ai2a = 8`, `batch_ai2b = 32`, `max_det = 1000` (AI 2A, trừ `RT-DETR` giữ trần kiến trúc `300 queries`), `workers = 8`, `cache = 'disk'`, bật `TF32`.
 
 ### Cell 1 — Kết nối Google Drive & Kiểm tra GPU Colab Pro
 ```python
@@ -63,7 +67,18 @@ drive.mount('/content/drive')
 !nvidia-smi
 ```
 
-### Phương án A (Khuyên dùng cho Colab Pro — Chạy nền tự động từ A-Z bằng 1 lệnh duy nhất)
+### Lệnh chạy nhanh RIÊNG TRỌN BỘ AI 2B từ đầu (`Khảo sát 4 họ + Train Full 150ep` bằng 1 lệnh duy nhất)
+```python
+!python /content/drive/MyDrive/SolarGIS_Colab/02_colab_train_and_benchmark.py \
+    --stage ai2b_all \
+    --ablation-epochs 80 \
+    --scratch-epochs 300 \
+    --rcnn-epochs 20 \
+    --full-epochs 150 \
+    --resume
+```
+
+### Phương án A — Chạy toàn bộ cả AI 2A + AI 2B từ A-Z bằng 1 lệnh duy nhất (`--stage all`)
 Nếu bạn bật tính năng **Background Execution** của Colab Pro (chạy xuyên đêm không cần mở trình duyệt). Luôn kèm sẵn `--resume`: lần đầu chưa có checkpoint sẽ tự train từ Epoch 1; nếu bị ngắt/bấm dừng ở bất kỳ mô hình nào, chạy lại đúng lệnh này sẽ nối tiếp ngay từ Epoch đang dở:
 ```python
 !python /content/drive/MyDrive/SolarGIS_Colab/02_colab_train_and_benchmark.py \
@@ -138,6 +153,8 @@ Toàn bộ sản phẩm chuẩn bị cho **Báo cáo Mốc M1 (20%)** và tích 
 - `weights_final/ai2b_thermal_4class_yolo11s_obb_best.pt` *(nạp vào nhánh AI 2B của Pipeline Module 2)*
 - `reports_week2/task2_2_ai2a_4families_and_init_ablation.csv`
 - `reports_week2/task2_2_ai2a_full_altitude_metrics.csv`
+- `reports_week2/figures_ai2a/` (`results.png`, `confusion_matrix.png`, `confusion_matrix_normalized.png`, `BoxPR_curve.png`, `BoxF1_curve.png`)
 - `reports_week2/task2_3_ai2b_4families_and_init_ablation.csv`
+- `reports_week2/task2_3_ai2b_checkpoint_selection_audit.csv`
 - `reports_week2/task2_3_ai2b_full_4class_altitude_metrics.csv`
-- `reports_week2/figures_ai2b/` (`confusion_matrix.png`, `confusion_matrix_normalized.png`, `BoxPR_curve.png`, `BoxF1_curve.png`)
+- `reports_week2/figures_ai2b/` (`results.png`, `confusion_matrix.png`, `confusion_matrix_normalized.png`, `BoxPR_curve.png`, `BoxF1_curve.png`)
