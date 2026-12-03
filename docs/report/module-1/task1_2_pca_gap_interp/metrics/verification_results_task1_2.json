@@ -2,6 +2,7 @@
   "all_epsg_32649": true,
   "all_unique_module_ids": true,
   "all_unique_mvt_ids": true,
+  "all_zero_duplicate_centroids_035m": true,
   "plants": {
     "TN19": {
       "epsg": 32649,
@@ -9,6 +10,7 @@
       "recovered_pca": 195,
       "total_completed": 36739,
       "unique_module_id": true,
+      "duplicate_pairs_lt_035m": 0,
       "mvt_id_range": [
         1,
         36739
@@ -19,41 +21,44 @@
     "TNDL": {
       "epsg": 32649,
       "original_modules": 50566,
-      "recovered_pca": 324,
-      "total_completed": 50890,
+      "recovered_pca": 259,
+      "total_completed": 50825,
       "unique_module_id": true,
+      "duplicate_pairs_lt_035m": 0,
       "mvt_id_range": [
-        58226,
-        109115
+        58158,
+        108982
       ],
-      "mean_angle_deg": -0.38,
+      "mean_angle_deg": -0.47,
       "reverse_strings_caught": 0
     },
     "TT12": {
       "epsg": 32649,
-      "original_modules": 31780,
-      "recovered_pca": 8004,
-      "total_completed": 39784,
+      "original_modules": 31778,
+      "recovered_pca": 5219,
+      "total_completed": 36997,
       "unique_module_id": true,
+      "duplicate_pairs_lt_035m": 0,
       "mvt_id_range": [
-        109116,
-        148899
+        108983,
+        145979
       ],
-      "mean_angle_deg": -0.52,
+      "mean_angle_deg": -0.53,
       "reverse_strings_caught": 13
     },
     "BIM2": {
       "epsg": 32649,
       "original_modules": 21136,
-      "recovered_pca": 350,
-      "total_completed": 21486,
+      "recovered_pca": 282,
+      "total_completed": 21418,
       "unique_module_id": true,
+      "duplicate_pairs_lt_035m": 0,
       "mvt_id_range": [
         36740,
-        58225
+        58157
       ],
       "mean_angle_deg": -0.64,
-      "reverse_strings_caught": 0
+      "reverse_strings_caught": 1
     }
   }
 }
