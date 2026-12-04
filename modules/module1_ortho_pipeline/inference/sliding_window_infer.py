@@ -3,9 +3,11 @@ from pathlib import Path
 
 import geopandas as gpd
 import numpy as np
+import pandas as pd
 import rasterio
 import torch
 from rasterio.windows import Window, transform as win_transform
+from scipy.spatial import cKDTree
 from shapely.geometry import Polygon
 from shapely.strtree import STRtree
 from tqdm import tqdm
@@ -16,10 +18,11 @@ OVERLAP = 0.20
 STRIDE = int(TILE_SIZE * (1.0 - OVERLAP))  # 819 px
 CONF_THRES = 0.35
 ROT_NMS_IOU = 0.45 # Ngưỡng Skew-IoU khử hộp trùng ở vùng biên chồng lấn 20%
-ROT_NMS_IOS = 0.50 # # Ngưỡng IoS (Intersection over Smaller) khử mảnh cắt nửa ở mép ô trượt
+ROT_NMS_IOS = 0.50 # Ngưỡng IoS (Intersection over Smaller) khử mảnh cắt nửa ở mép ô trượt
 
 WEIGHTS_PATH = Path("data/artifacts/ai1_ortho_obb_best.pt")
 OUT_DIR = Path("data/artifacts/ai1_predictions")
+GPKG_DIR = Path("data/gpkg")
 
 ORTHO_PLANTS = {
     "TN19": "data/raw/TN19_SonarPanel.tif",
@@ -28,21 +31,32 @@ ORTHO_PLANTS = {
     "BIM2": "data/raw/BIM2_SonarPanelOrthoGeoTIFF.tif",
 }
 
+GPKG_FILES = {
+    "TN19": "thuannam19_completed.gpkg",
+    "TNDL": "thuannamduclong_completed.gpkg",
+    "TT12": "thientan_completed.gpkg",
+    "BIM2": "BIM2_completed.gpkg",
+}
+
 
 def rotational_nms_polygons(
     polys: list[Polygon],
     scores: list[float],
     iou_thres: float = ROT_NMS_IOU,
     ios_thres: float = ROT_NMS_IOS,
+    area_weight: bool = True,
 ) -> list[int]:
     """Global Rotational NMS dùng STRtree (O(M log M)) kết hợp IoU và IoS khử mảnh cắt mép."""
     if not polys:
         return []
 
     areas = np.array([p.area for p in polys], dtype=np.float64)
-    median_area = float(np.median(areas))
-    # Ưu tiên giữ tấm pin nguyên vẹn (diện tích ~ median_area) hơn mảnh cắt nửa ở mép tile
-    rank_scores = np.array(scores, dtype=np.float64) * np.minimum(1.0, areas / max(median_area, 1e-6))
+    if area_weight:
+        median_area = float(np.median(areas))
+        # Ưu tiên giữ tấm pin nguyên vẹn (diện tích ~ median_area) hơn mảnh cắt nửa ở mép tile
+        rank_scores = np.array(scores, dtype=np.float64) * np.minimum(1.0, areas / max(median_area, 1e-6))
+    else:
+        rank_scores = np.array(scores, dtype=np.float64)
     order = np.argsort(rank_scores)[::-1]
     tree = STRtree(polys)
 
@@ -128,13 +142,24 @@ def run_sliding_window_for_plant(model: YOLO, plant_code: str, tif_path: Path, d
                     raw_scores.append(float(conf))
 
     t_infer = time.perf_counter() - t0
+    keep_iou_only = rotational_nms_polygons(
+        raw_polys, raw_scores, iou_thres=ROT_NMS_IOU, ios_thres=2.0, area_weight=False
+    )
     t_nms0 = time.perf_counter()
-    keep_idxs = rotational_nms_polygons(raw_polys, raw_scores, iou_thres=ROT_NMS_IOU)
+    keep_idxs = rotational_nms_polygons(
+        raw_polys, raw_scores, iou_thres=ROT_NMS_IOU, ios_thres=ROT_NMS_IOS, area_weight=True
+    )
     t_nms = time.perf_counter() - t_nms0
 
+    before_ios = len(keep_iou_only)
+    after_ios_total = len(keep_idxs)
+    removed_edge = max(0, before_ios - after_ios_total)
+
+    kept_polys: list[Polygon] = []
     kept_records = []
     for k_i, idx in enumerate(keep_idxs):
         p = raw_polys[idx]
+        kept_polys.append(p)
         c = p.centroid
         kept_records.append({
             "pred_id": f"{plant_code.lower()}_ai1_{k_i + 1:06d}",
@@ -154,18 +179,70 @@ def run_sliding_window_for_plant(model: YOLO, plant_code: str, tif_path: Path, d
     gdf_out = gpd.GeoDataFrame(kept_records, geometry="geometry", crs=crs)
     gdf_out.to_file(out_gpkg, layer="ai1_predictions", driver="GPKG")
 
+    gt_path = GPKG_DIR / GPKG_FILES[plant_code]
+    inside_count = 0
+    outside_count = len(gdf_out)
+    gt_count = 0
+    inside_vs_gt_pct = 0.0
+    gt_matched_r0524 = 0
+    gt_recall_r0524_pct = 0.0
+    gt_matched_iou50 = 0
+    gt_recall_iou50_pct = 0.0
+
+    if gt_path.exists() and len(gdf_out) > 0:
+        aoi = gpd.read_file(gt_path, layer="aoi_boundary").union_all()
+        gdf_gt = gpd.read_file(gt_path, layer="modules")
+        gt_count = len(gdf_gt)
+        inside_count = int(gdf_out.geometry.centroid.within(aoi).sum())
+        outside_count = len(gdf_out) - inside_count
+        inside_vs_gt_pct = round(100.0 * inside_count / max(gt_count, 1), 2)
+
+        pred_pts = np.column_stack([gdf_out["Tam_X"].values, gdf_out["Tam_Y"].values])
+        gt_pts = np.column_stack([gdf_gt.geometry.centroid.x.values, gdf_gt.geometry.centroid.y.values])
+        dists, _ = cKDTree(pred_pts).query(gt_pts, k=1)
+        gt_matched_r0524 = int((dists <= 0.524).sum())
+        gt_recall_r0524_pct = round(100.0 * gt_matched_r0524 / max(gt_count, 1), 2)
+
+        ptree = STRtree(kept_polys)
+        for g in gdf_gt.geometry.values:
+            ga = g.area
+            best_iou = 0.0
+            for j in ptree.query(g, predicate="intersects"):
+                inter = g.intersection(kept_polys[int(j)]).area
+                if inter > 0.0:
+                    u = ga + kept_polys[int(j)].area - inter
+                    iou = inter / max(u, 1e-9)
+                    if iou > best_iou:
+                        best_iou = iou
+            if best_iou >= 0.50:
+                gt_matched_iou50 += 1
+        gt_recall_iou50_pct = round(100.0 * gt_matched_iou50 / max(gt_count, 1), 2)
+
     print(
         f"  => [{plant_code}] Ô quét: {valid_tiles} | Thô: {len(raw_polys):,} "
-        f"| Sau Rotational NMS: {len(kept_records):,} "
+        f"| Trước IoS: {before_ios:,} (-{removed_edge:,} mép) | Sau NMS IoU/IoS: {len(kept_records):,} "
+        f"| Trong AOI: {inside_count:,}/{gt_count:,} ({inside_vs_gt_pct:.2f}%) | Khớp tâm<=0.524m: {gt_matched_r0524:,} ({gt_recall_r0524_pct:.2f}%) "
+        f"| Khớp IoU>=0.5: {gt_matched_iou50:,} ({gt_recall_iou50_pct:.2f}%) | Ngoài AOI: {outside_count:,} "
         f"| Infer: {t_infer:.1f}s | NMS: {t_nms:.2f}s -> {out_gpkg}"
     )
     return {
-        "plant_code": plant_code,
+        "plant": plant_code,
         "valid_tiles": valid_tiles,
         "raw_detections": len(raw_polys),
-        "after_rot_nms": len(kept_records),
+        "before_ios": before_ios,
+        "removed_edge": removed_edge,
+        "after_ios_total": len(kept_records),
+        "inside_aoi": inside_count,
+        "outside_aoi": outside_count,
+        "gt_completed": gt_count,
+        "inside_vs_gt_pct": inside_vs_gt_pct,
+        "gt_matched_r0524": gt_matched_r0524,
+        "gt_recall_r0524_pct": gt_recall_r0524_pct,
+        "gt_matched_iou50": gt_matched_iou50,
+        "gt_recall_iou50_pct": gt_recall_iou50_pct,
         "infer_sec": round(t_infer, 2),
         "nms_sec": round(t_nms, 2),
+        "time_s": round(t_infer + t_nms, 2),
     }
 
 
@@ -175,8 +252,17 @@ def main():
     print(f"Đang nạp mô hình AI 1 ({WEIGHTS_PATH.name}) trên thiết bị: {device}")
     model = YOLO(str(WEIGHTS_PATH))
 
+    rows = []
     for code, tif_str in ORTHO_PLANTS.items():
-        run_sliding_window_for_plant(model, code, Path(tif_str), device=device)
+        res = run_sliding_window_for_plant(model, code, Path(tif_str), device=device)
+        if res is not None:
+            rows.append(res)
+
+    if rows:
+        OUT_DIR.mkdir(parents=True, exist_ok=True)
+        out_csv = OUT_DIR / "ai1_4plants_summary.csv"
+        pd.DataFrame(rows).to_csv(out_csv, index=False)
+        print(f"\n[OK] Đã lưu bảng tổng hợp suy luận 4 nhà máy V3 tại: {out_csv}")
 
 
 if __name__ == "__main__":
