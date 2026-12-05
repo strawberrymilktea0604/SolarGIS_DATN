@@ -1,4 +1,3 @@
-from sklearn.cluster import DBSCAN
 import sqlite3
 from pathlib import Path
 
@@ -6,10 +5,13 @@ import geopandas as gpd
 import numpy as np
 import pandas as pd
 import rasterio
+import shapely
 from rasterio.windows import from_bounds
+from scipy.spatial import cKDTree
 from shapely.affinity import translate
 from shapely.geometry import Point
 from shapely.strtree import STRtree
+from sklearn.cluster import DBSCAN
 
 PLANTS = {
     "TN19": ("data/gpkg/thuannam19_master.gpkg", "data/gpkg/thuannam19_completed.gpkg"),
@@ -20,6 +22,7 @@ PLANTS = {
 
 MAX_CONSECUTIVE_MISSING = 15
 MAX_OVERLAP_RATIO = 0.15       # Cấm chồng đè > 15% diện tích lên bất kỳ tấm nào đã có
+MIN_CENTROID_DIST_M = 0.35     # Khoảng cách tâm tối thiểu (m) để khử trùng lặp đa giác
 MIN_PANEL_PIXEL_RATIO = 0.45   # Ít nhất 45% pixel trong ô phải mang phổ màu tấm pin
 
 
@@ -73,21 +76,54 @@ def calibrate_panel_color_thresholds(
     }
 
 
+def deduplicate_input_gdf(
+    gdf: gpd.GeoDataFrame, plant_code: str, min_dist: float = MIN_CENTROID_DIST_M
+) -> gpd.GeoDataFrame:
+    """Khử các cặp đa giác gốc QGIS bị vẽ đúp có tâm cách nhau < min_dist (0.35m) bằng cKDTree."""
+    if len(gdf) < 2:
+        return gdf
+    centroids = gdf.geometry.centroid
+    pts = np.column_stack([centroids.x.values, centroids.y.values])
+    pairs = cKDTree(pts).query_pairs(r=min_dist)
+    if not pairs:
+        return gdf
+
+    to_drop: set[int] = set()
+    for i, j in sorted(pairs):
+        if i not in to_drop:
+            to_drop.add(j)
+
+    cleaned = gdf.drop(index=gdf.index[list(to_drop)]).reset_index(drop=True)
+    print(
+        f"  [{plant_code}] Khử {len(to_drop)} đa giác gốc trùng tâm (< {min_dist}m): "
+        f"{len(gdf):,} -> {len(cleaned):,}"
+    )
+    return cleaned
+
+
 def overlaps_existing(cand_geom, tree: STRtree, geoms_array, extra_geoms: list) -> bool:
-    """Kiểm tra chồng lấn > 15% diện tích với toàn bộ tấm gốc và tấm mới sinh."""
+    """Kiểm tra chồng lấn > 15% diện tích hoặc trùng tâm < 0.35m với toàn bộ tấm gốc và tấm mới sinh."""
     cand_area = cand_geom.area
     if cand_area <= 1e-6:
         return True
+    cand_c = cand_geom.centroid
 
     # 1. Kiểm tra với toàn bộ tấm pin gốc qua STRtree (O(log N))
     for idx in tree.query(cand_geom, predicate="intersects"):
-        inter_area = cand_geom.intersection(geoms_array[idx]).area
+        other = geoms_array[idx]
+        if cand_c.distance(other.centroid) < MIN_CENTROID_DIST_M:
+            return True
+        inter_area = cand_geom.intersection(other).area
         if (inter_area / cand_area) > MAX_OVERLAP_RATIO:
             return True
 
-    # 2. Kiểm tra với các tấm vừa nội suy trong cùng String
-    for prev_geom in extra_geoms:
-        if cand_geom.intersects(prev_geom):
+    # 2. Kiểm tra với toàn bộ tấm vừa nội suy cấp toàn nhà máy (plant_new_geoms)
+    if extra_geoms:
+        hit_idxs = np.flatnonzero(shapely.intersects(cand_geom, extra_geoms))
+        for idx in hit_idxs:
+            prev_geom = extra_geoms[int(idx)]
+            if cand_c.distance(prev_geom.centroid) < MIN_CENTROID_DIST_M:
+                return True
             if (cand_geom.intersection(prev_geom).area / cand_area) > MAX_OVERLAP_RATIO:
                 return True
 
@@ -149,6 +185,7 @@ def process_plant(plant_code: str, gpkg_in: str, gpkg_out: str) -> dict | None:
     assert gdf.crs is not None and gdf.crs.to_epsg() == 32649, (
         f"{plant_code}: Yêu cầu EPSG:32649, hiện tại là {gdf.crs}"
     )
+    gdf = deduplicate_input_gdf(gdf, plant_code, min_dist=MIN_CENTROID_DIST_M)
 
     # Xây cây STRtree trên toàn bộ tấm pin gốc để cấm chồng đè tuyệt đối
     orig_geoms = gdf.geometry.values
@@ -192,6 +229,7 @@ def process_plant(plant_code: str, gpkg_in: str, gpkg_out: str) -> dict | None:
 
     in_row_recovered = []
     cross_row_recovered = []
+    plant_new_geoms: list = []
     rejected_overlap = 0
     rejected_raster = 0
     angles_deg, du_all, dv_all = [], [], []
@@ -222,7 +260,6 @@ def process_plant(plant_code: str, gpkg_in: str, gpkg_out: str) -> dict | None:
                 continue
 
             tmpl_geom, tmpl_cx, tmpl_cy = make_canonical_template(s_grp)
-            string_new_geoms: list = []
 
             coords = np.column_stack([s_grp["Tam_X"].values, s_grp["Tam_Y"].values])
             center = coords.mean(axis=0)
@@ -310,14 +347,14 @@ def process_plant(plant_code: str, gpkg_in: str, gpkg_out: str) -> dict | None:
                             new_y = float(base_row["Tam_Y"] + step_vec[1] * k)
                             cand_geom = translate(tmpl_geom, xoff=new_x - tmpl_cx, yoff=new_y - tmpl_cy)
 
-                            if overlaps_existing(cand_geom, orig_tree, orig_geoms, string_new_geoms):
+                            if overlaps_existing(cand_geom, orig_tree, orig_geoms, plant_new_geoms):
                                 rejected_overlap += 1
                                 continue
                             if not is_valid_solar_panel(cand_geom, src, thresholds, aoi_union):
                                 rejected_raster += 1
                                 continue
 
-                            string_new_geoms.append(cand_geom)
+                            plant_new_geoms.append(cand_geom)
                             new_u = float(base_row["_u"] + (gap / (n_missing + 1)) * k)
                             new_pin = int(base_row["ID_Pin"]) + k
                             new_rec = {
@@ -369,14 +406,14 @@ def process_plant(plant_code: str, gpkg_in: str, gpkg_out: str) -> dict | None:
                             new_y = float(ref_row["Tam_Y"] + v[1] * dv_signed)
                             cand_geom = translate(tmpl_geom, xoff=new_x - tmpl_cx, yoff=new_y - tmpl_cy)
 
-                            if overlaps_existing(cand_geom, orig_tree, orig_geoms, string_new_geoms):
+                            if overlaps_existing(cand_geom, orig_tree, orig_geoms, plant_new_geoms):
                                 rejected_overlap += 1
                                 continue
                             if not is_valid_solar_panel(cand_geom, src, thresholds, aoi_union):
                                 rejected_raster += 1
                                 continue
 
-                            string_new_geoms.append(cand_geom)
+                            plant_new_geoms.append(cand_geom)
                             new_rec = {
                                 "geom": cand_geom,
                                 "ID_Pin": int(ref_row["ID_Pin"]),
@@ -406,12 +443,12 @@ def process_plant(plant_code: str, gpkg_in: str, gpkg_out: str) -> dict | None:
                         new_y = float(anchor_row["Tam_Y"] + direction * u[1] * du_med * step)
                         cand_geom = translate(tmpl_geom, xoff=new_x - tmpl_cx, yoff=new_y - tmpl_cy)
 
-                        if overlaps_existing(cand_geom, orig_tree, orig_geoms, string_new_geoms):
-                            break  # Đụng tấm pin của String khác -> dừng ngay
+                        if overlaps_existing(cand_geom, orig_tree, orig_geoms, plant_new_geoms):
+                            break  # Đụng tấm pin của String/cụm khác -> dừng ngay
                         if not is_valid_solar_panel(cand_geom, src, thresholds, aoi_union):
                             break  # Đụng đất trống / đường đi / biên AOI -> dừng ngay
 
-                        string_new_geoms.append(cand_geom)
+                        plant_new_geoms.append(cand_geom)
                         new_rec = {
                             "geom": cand_geom,
                             "ID_Pin": max(1, int(anchor_row["ID_Pin"]) + direction * step),

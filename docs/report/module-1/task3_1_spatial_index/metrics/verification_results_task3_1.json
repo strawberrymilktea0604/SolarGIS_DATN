@@ -1,0 +1,11 @@
+{
+  "crs": "EPSG:32649",
+  "total_gt_modules_v3": 145979,
+  "index_load_time_s": 15.94,
+  "max_5000_queries_s": 0.0764,
+  "target_lt_0_2s_passed": true,
+  "mean_speedup_x": 1112.5,
+  "ai1_v3_total_predictions": 251214,
+  "ai1_v3_overall_gt_recall_r0524_pct": 99.43,
+  "ai1_v3_overall_gt_recall_iou50_pct": 99.2
+}

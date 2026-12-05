@@ -7,7 +7,7 @@ trước khi chạy huấn luyện Tuần 2, khởi chạy WebGL 60 FPS (Module 
 Tính năng:
   1. Kiểm tra file `.env` (hỗ trợ `--init-env` tự sao chép từ `.env.example` nếu chưa có).
   2. Kiểm tra bộ thư viện gốc `infra/dji_tsdk/linux/` & `windows/` (`libdirp` + `libv_*` + `libv_list.ini`).
-  3. Kiểm tra 04 tệp lưới chuẩn `.gpkg` tại `data/gpkg/` (`148.899` tấm pin, `mvt_id = 1..148899`).
+  3. Kiểm tra 04 tệp lưới chuẩn `.gpkg` tại `data/gpkg/` (`145.979` tấm pin, `mvt_id = 1..145979`).
   4. Kiểm tra & tự động đồng bộ 04 gói bản đồ nền `.pmtiles` giữa `data/artifacts/`,
      thư mục `--from-dir` (VD: thư mục tải từ Google Drive) và thư mục phục vụ WebGL
      `modules/module3_digital_twin_app/crates/solar_frontend/public/tiles/`.
@@ -22,9 +22,9 @@ ROOT = Path(__file__).resolve().parent.parent
 
 REQUIRED_GPKGS = [
     ("TN19", "thuannam19_completed.gpkg", 36739),
-    ("BIM2", "BIM2_completed.gpkg", 21486),
-    ("TNDL", "thuannamduclong_completed.gpkg", 50890),
-    ("TT12", "thientan_completed.gpkg", 39784),
+    ("BIM2", "BIM2_completed.gpkg", 21418),
+    ("TNDL", "thuannamduclong_completed.gpkg", 50825),
+    ("TT12", "thientan_completed.gpkg", 36997),
 ]
 
 REQUIRED_PMTILES = [
@@ -94,7 +94,8 @@ def check_and_sync(from_dir: Path | None = None, init_env: bool = False) -> int:
             print(f"  [MISSING] GPKG {code}: Chưa có data/gpkg/{fname} (tải từ Google Drive nhóm)")
             missing_items.append(f"data/gpkg/{fname}")
     if gpkg_ok_all:
-        print("[OK] 3. Bộ lưới chuẩn 4 trang trại (.gpkg): Đủ 4/4 nhà máy (148,899 tấm pin)")
+        tot_exp = sum(x[2] for x in REQUIRED_GPKGS)
+        print(f"[OK] 3. Bộ lưới chuẩn 4 trang trại (.gpkg): Đủ 4/4 nhà máy ({tot_exp:,} tấm pin)")
 
     # 4. Kiểm tra & tự động đồng bộ 4 gói .pmtiles sang cả data/artifacts/ và public/tiles/
     art_dir = ROOT / "data" / "artifacts"
