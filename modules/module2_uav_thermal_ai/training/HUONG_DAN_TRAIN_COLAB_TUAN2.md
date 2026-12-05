@@ -26,21 +26,22 @@ Xuất tự động ra file `task2_3_ai2b_4families_and_init_ablation.csv`:
   1. `Pure Scratch 300 epochs` trên tập gốc chưa Copy-Paste (dễ overfit ở lớp chỉ có `20` hộp).
   2. `Pure Scratch 300 epochs + OBB Copy-Paste (Row-Aligned & Ironbow-Gated) + Class-Weighted Focal Loss`.
   3. `Pretrained Backbone` trên tập gốc chưa Copy-Paste vs **`Pretrained Backbone + OBB Copy-Paste + Class-Weighted Focal Loss` (Đề xuất)**.
-- **Nâng cấp kỹ thuật `OBB Copy-Paste` bám hàng pin & cân bằng nền `ClassWeightedFocalBCE`:**
-  - `paste_obb_donor_onto_image()` ưu tiên trượt tâm ứng viên dọc theo vector hàng pin `v` của các tấm hiện hữu và kiểm tra cổng phổ màu nhiệt Ironbow (`is_valid_ironbow_panel_surface`: loại bỏ `100%` vệt đường đất nắng nóng màu vàng sáng `G > 120 & R > 180` và rìa vắt ngang lối đi), sinh `524` hộp `ModuleOpenCircuit` và `1.121` hộp `Bypass` nằm khít trong giàn pin.
-  - `ClassWeightedFocalBCE` nhân trọng số lớp `(1.0, 1.45, 1.40, 2.40)` với `(0.50 + |target - p|^1.5)` trên mẫu dương và giữ lực kéo nền `0.75 + 1.25 * p^1.5` trên mẫu âm (`target == 0`), vừa phạt mạnh hộp nền nhiễu khó vừa giữ đạo hàm tuyến tính `O(p)` quanh `0` để triệt tiêu vọt False Positives ở ngưỡng mặc định `conf=0.25`.
-- **Cơ chế chọn Checkpoint theo Cửa sổ Tổng quát hóa Chống Học vẹt Lớp Hiếm (`0% Test Leakage`):**
-  - Do cụm lỗi `ModuleOpenCircuit` tại `TN19` sau khi cắt dải đệm `15m` có `20` hộp gốc ở `Train` (`524` hộp sau `OBB Copy-Paste`, tỷ lệ nhân bản `~26x`), `18` hộp thật ở `Test` nhưng `0` hộp ở `Valid`, hàm `select_rare_class_aware_ai2b_checkpoint()` tự động lưu định kỳ `save_period=15` (`20` cho ablation), đặt `patience=120` (đảm bảo chạy trọn chu kỳ `Cosine LR` và kích hoạt `close_mosaic=15`) và chọn ứng viên trong **Cửa sổ Hội tụ Sweet-Spot** (`epoch >= 38%` tổng chu kỳ và không vi phạm ngưỡng phân kỳ `val/cls_loss` — tránh cả vùng chưa hội tụ đầu kỳ lẫn vùng học vẹt mẫu hiếm cuối kỳ, hoàn toàn không nhìn tập `Test`), tự động gọi `strip_optimizer` xuất trọng số FP16 gọn nhẹ và ghi kiểm toán minh bạch tại `reports_week2/task2_3_ai2b_checkpoint_selection_audit.csv`.
+- **Nâng cấp kỹ thuật `Ironbow ΔY Contiguous OBB Copy-Paste` + `AGC Window-Shift` & cân bằng `ClassWeightedFocalBCE`:**
+  - `01_prepare_colab_datasets.py` xây dựng bảng tra cứu thực nghiệm `Ironbow LUT` trực tiếp từ tập `Train` (tuyệt đối không chạm `Valid/Test`), hiệu chỉnh độ chênh nhiệt tương đối `ΔY` của mẫu nguồn sang độ chói nền tấm pin lành tại ảnh đích (khắc phục triệt để hiện tượng lệch dải màu tự động `AGC` giữa độ cao `42m` nền tím và `31m` nền cam), đồng thời dán theo **cụm liền kề `2–3` module dọc vector hàng pin** cho lớp `3: ModuleOpenCircuit` (khớp đúng hình thái vật lý chuỗi hở mạch ngoài thực địa) và bổ sung `Ironbow AGC Window-Shift` trên các ảnh rỗng `Normal (CoA 1)` để khử báo động giả trên vùng căng tương phản vàng sáng.
+  - `ClassWeightedFocalBCE` giữ trọng số dương cơ sở `>= 1.0` (`cw * (1.0 + 0.30 * |target - p|^1.5)`, `cw = (1.00, 1.25, 1.05, 1.35)`) kết hợp hệ số `cls = 0.85` hài hòa với cơ chế gán nhãn động `TAL` của Ultralytics (không làm suy giảm độ tự tin của lớp đa số `SingleHotSpot`, đồng thời không gây overfit lớp hiếm).
+- **Cơ chế Tổng hợp Trọng số Quỹ đạo Hội tụ Cosine (`Cosine-Trajectory SWA`):** bước chọn checkpoint SWA chỉ dùng Train/Valid; lưu ý ablation kiến trúc có chấm Subset Test, nên Full Test không còn là tập khóa độc lập với quá trình chọn cấu hình (xem README Đầu việc 2.3).
+  - Do cụm lỗi `ModuleOpenCircuit` tại `TN19` sau khi cắt dải đệm `15m` có `20` hộp gốc ở `Train`, `18` hộp thật ở `Test` nhưng `0` hộp ở `Valid`, hàm `select_rare_class_aware_ai2b_checkpoint()` kết hợp trọng số EMA của `best.pt` (đỉnh 3 lớp trên `Valid`, `0.30`) + các checkpoint định kỳ chín muồi ở nửa sau chu kỳ Cosine (`0.40`) + `last.pt` (cuối pha tinh chỉnh không Mosaic `close_mosaic`, `0.30`) thành `swa_best.pt` (kiểm chứng trực tiếp trên `Valid`, hoàn toàn không nhìn tập `Test`), tự động gọi `strip_optimizer` xuất trọng số FP16 gọn nhẹ và ghi bảng kiểm toán minh bạch tại `reports_week2/task2_3_ai2b_checkpoint_selection_audit.csv`.
+  - Bảng đánh giá đa độ cao `task2_3_ai2b_full_4class_altitude_metrics.csv` báo cáo đồng thời `Overall_Test_15m` (`476` ảnh), 3 tầng độ cao thuần cảm biến `DJI_ZH20T` (`Altitude_31M` `272` ảnh, `Altitude_35M` `65` ảnh, `Altitude_42M` `72` ảnh `TN19`) và 2 lát cắt điều kiện khác (`HardAGC_39M_TT12` `56` ảnh, `LowAlt_20M_BIM2_M2EA` `11` ảnh).
 
 ---
 
 ## 2. CHUẨN BỊ THƯ MỤC `MyDrive/SolarGIS_Colab` TRÊN GOOGLE DRIVE
 
 ### Trường hợp chạy lại sạch từ đầu RIÊNG NHÁNH AI 2B (khi AI 2A đã hoàn tất và đã lưu ở máy local)
-Bạn **có thể xóa toàn bộ dữ liệu/kết quả cũ trên Google Drive** (bao gồm cả các file `.zip` và thư mục `runs_week2/ai2a_*` của AI 2A để giải phóng dung lượng Drive, vì script khi chạy `--stage ai2b_all` / `ai2b_ablation` / `ai2b_full` hoàn toàn độc lập, không đọc bất kỳ tệp nào của AI 2A), sau đó chỉ cần để đúng **03 tệp mới nhất** trong `MyDrive/SolarGIS_Colab/`:
+Chỉ cần upload ghi đè **03 tệp mới nhất** vào thư mục `MyDrive/SolarGIS_Colab/` (script có sẵn cơ chế tự động kiểm tra dấu phiên bản `.pipeline_rev` và cờ `--fresh-ai2b`, tự động dọn sạch các checkpoint AI 2B bản cũ và giải nén lại `.zip` mới mà **không đụng tới bất kỳ tệp nào của AI 2A**):
 1. `modules/module2_uav_thermal_ai/training/02_colab_train_and_benchmark.py`
-2. `data/artifacts/colab_module2_week2/ai2b_thermal_subset30.zip` (`242.66 MB`)
-3. `data/artifacts/colab_module2_week2/ai2b_thermal_full_copypaste.zip` (`619.94 MB`)
+2. `data/artifacts/colab_module2_week2/ai2b_thermal_subset30.zip`
+3. `data/artifacts/colab_module2_week2/ai2b_thermal_full_copypaste.zip`
 
 *(Trường hợp chạy cả AI 2A + AI 2B từ đầu bằng `--stage all` mới cần upload thêm `ai2a_rgb_subset30.zip` `139.51 MB` và `ai2a_rgb_full.zip` `594.63 MB`).*
 
@@ -67,7 +68,7 @@ drive.mount('/content/drive')
 !nvidia-smi
 ```
 
-### Lệnh chạy nhanh RIÊNG TRỌN BỘ AI 2B từ đầu (`Khảo sát 4 họ + Train Full 150ep` bằng 1 lệnh duy nhất)
+### Lệnh chạy nhanh RIÊNG TRỌN BỘ AI 2B từ đầu (`Khảo sát 10 mô hình 4 họ + Train Full 150ep` bằng 1 lệnh duy nhất)
 ```python
 !python /content/drive/MyDrive/SolarGIS_Colab/02_colab_train_and_benchmark.py \
     --stage ai2b_all \
@@ -75,6 +76,7 @@ drive.mount('/content/drive')
     --scratch-epochs 300 \
     --rcnn-epochs 20 \
     --full-epochs 150 \
+    --fresh-ai2b \
     --resume
 ```
 
@@ -158,3 +160,15 @@ Toàn bộ sản phẩm chuẩn bị cho **Báo cáo Mốc M1 (20%)** và tích 
 - `reports_week2/task2_3_ai2b_checkpoint_selection_audit.csv`
 - `reports_week2/task2_3_ai2b_full_4class_altitude_metrics.csv`
 - `reports_week2/figures_ai2b/` (`results.png`, `confusion_matrix.png`, `confusion_matrix_normalized.png`, `BoxPR_curve.png`, `BoxF1_curve.png`)
+
+
+### 5.1. Nơi đặt đầu ra sau khi tải từ Drive về repo (KHÔNG để trong thư mục `training/`)
+
+| Thư mục tải từ Drive | Đặt vào repo | Ghi chú |
+| :--- | :--- | :--- |
+| `runs_week2/<stage>/` | `data/artifacts/training_runs/module2_week2/<stage>/` | Checkpoint & log Colab, đã `.gitignore` |
+| `weights_final/*.pt` | `data/artifacts/weights/module2/` | Trọng số Production cho AI Worker, đã `.gitignore` |
+| `reports_week2/task2_2_*.csv`, `figures_ai2a/*` | `docs/report/task2_2_ai2a_rgb_panel/{metrics,figures}/` | Được commit làm minh chứng |
+| `reports_week2/task2_3_*.csv`, `figures_ai2b/*` | `docs/report/task2_3_ai2b_thermal_fault/{metrics,figures}/` | Được commit làm minh chứng |
+
+Kết quả của phiên bản pipeline cũ nên chuyển vào `_archive_<stage>_v<N>/` thay vì ghi đè trực tiếp.

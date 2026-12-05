@@ -104,7 +104,7 @@
     {
       "eval_tier": "Tier_42m_GSD_Scaled (Mô phỏng scale=31/42 từ 47 ảnh Nadir TN19)",
       "eval_images": 47,
-      "eval_gt_boxes": 14627,
+      "eval_gt_boxes": 15280,
       "model": "YOLO11s-OBB (ProbIoU)",
       "params_M": 9.71,
       "gflops_at_640": 22.53,
@@ -113,11 +113,11 @@
       "train_peak_vram_gb": 10.2,
       "vram_per_img_gb": 1.28,
       "inference_ms_per_img": 8.84,
-      "precision_pct": 95.37,
-      "recall_pct": 98.72,
-      "f1_pct": 97.02,
-      "mAP50_pct": 95.1,
-      "mAP50_95_pct": 91.58
+      "precision_pct": 99.35,
+      "recall_pct": 98.55,
+      "f1_pct": 98.95,
+      "mAP50_pct": 98.98,
+      "mAP50_95_pct": 96.39
     }
   ]
 }
