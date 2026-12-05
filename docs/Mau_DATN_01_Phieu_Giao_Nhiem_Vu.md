@@ -22,17 +22,24 @@
 
 ## II. NỘI DUNG NHIỆM VỤ ĐỒ ÁN TỐT NGHIỆP
 
-### 1. Tên đề tài Đồ án tốt nghiệp
-- **Tiếng Việt:** *Xây dựng hệ thống Bản sao số (Digital Twin) tích hợp Trí tuệ nhân tạo nhận diện tấm pin biến dạng và định vị khuyết tật nhiệt từ dữ liệu UAV phục vụ quản lý vận hành nhà máy điện mặt trời.*
-- **Tiếng Anh:** *Building an AI-Integrated Digital Twin System for Distorted Solar Panel Detection and UAV Thermal Defect Localization in Photovoltaic Plant Operations and Maintenance.*
+### 1. Tên đề tài Đồ án tốt nghiệp (Slide chung Nhóm & 03 Quyển thuyết minh cá nhân)
+- **Tên đề tài chung của Nhóm (trình bày trên Slide bảo vệ chung):**
+  - *Tiếng Việt:* **Hệ thống bản sao số và trí tuệ nhân tạo đa luồng trong giám sát, định vị khuyết tật nhà máy điện mặt trời từ dữ liệu UAV.**
+  - *Tiếng Anh:* *A Multi-Threaded AI-Integrated Digital Twin System for Solar Farm Monitoring and Thermal Defect Localization from UAV Data.*
+- **03 Tên đề tài riêng trên Quyển thuyết minh 7 chương cá nhân (tách rõ ranh giới cá nhân trên `Hình 1.1`):**
+  - **SV1 — Phạm Hồng Thái (`0127067`):** *Phát hiện tấm pin xoay hướng và tái cấu trúc tô-pô lưới bản sao số vùng biến dạng đường ghép trên ảnh trực giao UAV.*
+  - **SV2 — Lã Minh Khánh (`4004267`):** *Chẩn đoán khuyết tật nhiệt theo chuẩn IEC TS 62446-3 và định vị cấp tấm pin từ cặp ảnh UAV đa cảm biến.*
+  - **SV3 — Nguyễn Hải Cường (`[Điền MSSV]`):** *Phân tích thiết kế và xây dựng nền tảng bản sao số hiệu năng cao quản lý, giám sát khuyết tật nhà máy điện mặt trời.*
 
 ### 2. Các dữ liệu ban đầu và tài liệu chính
 - Bộ cơ sở dữ liệu bản đồ số `.gpkg` (`148.899` tấm pin trên hệ quy chiếu phẳng `EPSG:32649`) và ảnh trực giao `.tif` của **04 nhà máy điện mặt trời tại Ninh Thuận** (`Thuận Nam 19`, `BIM 2`, `Thuận Nam Đức Long`, `Thiên Tân 1.2`) cùng dữ liệu bay khảo sát thực tế ở các độ cao `87m`, `42m`, `39m`, `35m`, `31m`, `30m`, `20m` (cặp ảnh lẻ RGB `_W.JPG` và ảnh nhiệt bức xạ 16-bit R-JPEG `_T.JPG` thu từ cảm biến `DJI Zenmuse H20T`, `DJI Mavic 2 Enterprise Advanced`, `DJI Zenmuse P1`).
 - Tiêu chuẩn quốc tế **IEC TS 62446-3:2017** (*Photovoltaic (PV) systems – Requirements for testing, documentation and maintenance – Part 3: Photovoltaic modules and plants – Outdoor infrared thermography*) và báo cáo kỹ thuật **IEA PVPS Task 13**.
 
 ### 3. Nội dung các phần thuyết minh và tính toán (Phân chia cân bằng `33% – 33% – 34%` theo Điều 7 – QĐ `483/QĐ-ĐHXDHN`)
-- **Phần chung (Cả nhóm phối hợp):**
-  - Khảo sát nghiệp vụ quản lý vận hành & bảo trì (O&M) nhà máy điện mặt trời theo chuẩn IEC TS 62446-3:2017; xác định bài toán Đầu vào – Đầu ra trên 04 trang trại Ninh Thuận; ký kết Hợp đồng Giao tiếp Dữ liệu Liên Module (`DATA_CONTRACT.md`); tích hợp hệ thống End-to-End và thực nghiệm tổng thể.
+- **Phần chung (Cả 03 thành viên phối hợp — 07 nhóm việc làm chung):**
+  - Khảo sát nghiệp vụ quản lý vận hành & bảo trì (O&M) nhà máy điện mặt trời theo chuẩn IEC TS 62446-3:2017; xác định bài toán Đầu vào – Đầu ra trên 04 trang trại Ninh Thuận và chốt `Mẫu ĐATN-01`.
+  - Gom dữ liệu tiền sơ khai 4 nhà máy và ký kết Hợp đồng Giao tiếp Dữ liệu Liên Module (`DATA_CONTRACT.md`); tích hợp sớm Mock End-to-End 10 cặp ảnh mẫu (Tuần 3) và thực nghiệm toàn trình `REAL_AI` 4 nhà máy (Tuần 6).
+  - Thống nhất tài sản học thuật nền tảng cho 03 quyển riêng (`Hình 1.1` khoanh ranh giới cá nhân, danh mục ký hiệu/chữ viết tắt), đóng gói `docker-compose.yml` chạy 1 lệnh, kiểm tra chéo chống trùng lặp văn bản 03 quyển riêng, lập Nhật ký họp nhóm `Mẫu ĐATN-02`, thiết kế 01 bộ Slide bảo vệ chung (Slide 1–6 không nêu thuật toán) và luyện tập phản biện.
 - **Sinh viên 1 — Phạm Hồng Thái (`Module 1 – 33%`):**
   - Khai thác bộ tệp `.gpkg` của 04 trang trại; xây dựng thuật toán quét phát hiện vùng khuyết và tự động nội suy khung bù vùng tấm pin bị méo do đường ghép ảnh Ortho (seamline) theo **Hệ trục nội tại PCA khóa hướng từng hàng (`Row-Wise Covariance Orientation-Locked PCA`)** kết hợp phân cụm không gian `DBSCAN`.
   - Tạo bộ dữ liệu mảnh cắt Ortho `1024 × 1024` kèm phép biến đổi giả lập đường ghép mảnh (`SeamlineShift` + `ElasticTransform`), khảo sát 04 họ kiến trúc & 02 chế độ khởi tạo trên `Stratified Subset`, huấn luyện mới hoàn toàn mô hình **AI 1 (`Ortho-OBB Detector`)** và tối ưu sang `ONNX Runtime`.
@@ -49,8 +56,9 @@
   - Xây dựng phần mềm Quản trị Bản sao số kiến trúc **`100% Full-Stack Rust`** gồm `solar_shared`, Backend hiệu năng cao `solar_backend` (`Axum + Tokio + SQLx + Redis Queue/PubSub SSE` + xuất biên bản bảo trì PDF chuẩn IEC TS 62446-3 bằng **`Typst`** trong `tokio::task::spawn_blocking`) và giao diện `solar_frontend` (`Leptos CSR/WASM + Trunk` kết nối `MapLibre GL JS WebGL` đạt **`60 FPS`**, triệt tiêu lỗi *Ghost State* bằng `removeFeatureState` khi đối sánh lịch sử các đợt bay).
 
 ### 4. Các bản vẽ và sản phẩm phần mềm cần nộp
-- Quyển Báo cáo thuyết minh ĐATN ($\le 150$ trang A4 theo Điều 8 – QĐ `483/QĐ-ĐHXDHN`) kèm bộ bản vẽ 06 bước PTTKHT và lưu đồ thuật toán AI / Ánh xạ không gian.
-- Mã nguồn hoàn chỉnh của 03 Module (`solargis-digital-twin-rust`), gói thư viện `spatial_grid_index`, bộ tệp `.gpkg` & `.pmtiles` của 04 nhà máy, bộ trọng số huấn luyện mới (`.pt`, `.onnx`) và hệ thống Docker Compose chạy thực tế.
+- **03 Quyển Báo cáo thuyết minh ĐATN viết riêng theo cấu trúc 7 chương chuẩn Bộ môn KHMT** ($\le 150$ trang A4/quyển theo Điều 8 – QĐ `483/QĐ-ĐHXDHN`, kèm Lời cam đoan phân định phần chung/riêng, `Phụ lục C` Khai báo mức độ sử dụng AI thang 0–4 và `Phụ lục D` Nhật ký thực hiện ĐATN `Mẫu ĐATN-02`) + **01 Bộ Slide bảo vệ chung của nhóm** (tuân thủ nghiêm quy tắc Slide Mở đầu chỉ nêu Bài toán, Đầu vào và Đầu ra — không nêu tên thuật toán/mô hình).
+- Bộ bản vẽ 06 bước PTTKHT (`00_fdd_hierarchy.puml` $\rightarrow$ `05_clean_architecture.puml`, bảng phân tích quan hệ thực thể và từ điển dữ liệu 7 bảng PostGIS) cùng lưu đồ thuật toán AI / Ánh xạ không gian.
+- Mã nguồn hoàn chỉnh của 03 Module (`solargis-digital-twin-rust`), gói thư viện `spatial_grid_index`, bộ tệp `.gpkg` & `.pmtiles` của 04 nhà máy, bộ trọng số huấn luyện mới (`.pt`, `.onnx` tối ưu CPU/GPU) và hệ thống Docker Compose chạy thực tế.
 
 ### 5. Thời gian thực hiện
 - **Ngày giao nhiệm vụ:** `16/11/2026`

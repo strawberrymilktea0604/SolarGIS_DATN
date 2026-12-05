@@ -1,4 +1,4 @@
-# KẾ HOẠCH PHÂN CÔNG CÔNG VIỆC CHI TIẾT GIAI ĐOẠN 1 & LỘ TRÌNH 9 TUẦN (`16/11/2026` – `17/01/2027`) — BẢN HOÀN THIỆN V6.1 (FINAL RELEASE CANDIDATE)
+# KẾ HOẠCH PHÂN CÔNG CÔNG VIỆC CHI TIẾT GIAI ĐOẠN 1 & LỘ TRÌNH 9 TUẦN (`16/11/2026` – `17/01/2027`) — BẢN HOÀN THIỆN V6.2 (ĐỒNG BỘ CHUẨN 7 CHƯƠNG & PHƯƠNG PHÁP LUẬN)
 
 ## ĐỀ TÀI: HỆ THỐNG BẢN SAO SỐ (DIGITAL TWIN) & AI ĐA LUỒNG GIÁM SÁT NHÀ MÁY ĐIỆN MẶT TRỜI TỪ DỮ LIỆU UAV
 
@@ -247,7 +247,8 @@
 * **3. Cách thức làm:**
   * Dùng cây KD-Tree trong `spatial_grid_index` nối mỗi tấm pin với các láng giềng dọc theo trục $\vec{u}$ (cùng hàng `Row_ID`) và trục $\vec{v}$ (cùng cột `ID_Pin`), giải hệ phương trình lò xo thưa bằng thuật toán lặp `Conjugate Gradient / L-BFGS` ($O(I \cdot M)$) để đưa các tấm pin bị méo về đúng vị trí nút lưới chuẩn và tự động cấp mã `module_id`.
 * **4. Khảo sát như thế nào:**
-  * Đo độ thẳng hàng (Collinearity RMS cm) và độ đồng đều khoảng cách giữa các tấm pin trên cả 4 trang trại trước và sau khi nắn lưới, đồng thời chứng minh độ phức tạp thời gian tuyến tính $O(I \cdot M)$.
+  * Đo độ thẳng hàng (Collinearity RMS cm) và độ đồng đều khoảng cách giữa các tấm pin trên cả 4 trang trại trước và sau khi nắn lưới, đồng thời chạy script benchmark thực nghiệm trên `50.890` tấm pin (`TNDL`) đối chứng **`cKDTree` vs `Brute-Force`** ($O(M \log N)$ vs $O(M \cdot N)$) và **`Sparse CG` vs `Dense np.linalg.solve`** ($O(I \cdot M)$ vs $O(M^3)$).
+  * **Bổ sung hoàn thiện `Đầu việc 2.1` (`docs/report/task2_1_ai1_ortho_obb/`):** Chạy trọn vẹn bảng khảo sát 04 họ kiến trúc + đối chứng `Pure Scratch (300ep)` vs `Pretrained` + ablation `SeamlineShift` cho mô hình **AI 1 (`Ortho-OBB`)**; đảm bảo mọi quyết định chọn mô hình được chấm **100% trên tập `Valid`** (kiểm tra lại phân bố `BIM2`/`TNDL` trong `Val`) trước khi mở khóa tập `Test`.
 
 #### Đầu việc 4.2 (Thành viên 2 – Module 2): Thuật toán Chiếu Tọa độ Không gian `8-DoF DLT Homography` (Quy trình 3 Bước: Neo Hai đầu Dải bay `Bidirectional Strip Anchoring` + Biến đổi `4-DoF/6-DoF` Liên khung + Chuẩn hóa Hartley)
 * **1. Phải làm những gì:**
@@ -260,6 +261,10 @@
   * **Bước 3 (Giải `8-DoF DLT Homography` Cục bộ có Chuẩn hóa Hartley & Làm mịn `Mass-Spring`):** Khi đã biết chính xác mỗi tấm pin trong ảnh $t$ ứng với cột nào trong lưới `.gpkg`, áp dụng **Hartley Isotropic Scaling** đưa tọa độ các cặp điểm tương ứng (2D pixel $\leftrightarrow$ 2D UTM) về gốc $(0,0)$ khoảng cách trung bình $\sqrt{2}$ (giảm số điều kiện ma trận $\kappa(A)$ từ $1,90 \times 10^{17}$ xuống $\sim 1.496$), giải SVD + RANSAC tìm ma trận phối cảnh $H_t$ ($3 \times 3$) cục bộ, chiếu toàn bộ hộp tấm pin/lỗi nhiệt xuống hệ `EPSG:32649` rồi gọi hàm `mass_spring_refine()` của TV1.
 * **4. Khảo sát như thế nào:**
   * Chạy kiểm định trên tập điểm kiểm tra độc lập (Independent Check Points) ở từng trang trại, lập bảng so sánh 5 phương pháp: `GPS/RTK thô` vs `6-DoF Affine` vs `8-DoF Homography nối chuỗi đơn hướng (Unidirectional 8-DoF Chaining)` vs `8-DoF Homography + Bidirectional Strip Anchoring (4-DoF/6-DoF)` vs `Bidirectional Strip Homography + Mass-Spring` theo 7 chỉ số sai số thống kê ($\text{RMSE}_X, \text{RMSE}_Y, \text{RMSE}_{2D}, \text{MAE}_{2D}, \text{Median}, \text{P95}, e_{\max}$ và $\text{Mean IoU}$).
+  * **Bổ sung vá phương pháp luận cho `task2_2` & `task2_3`:**
+    1. Chấm lại bảng khảo sát 9–10 mô hình ứng viên của `AI 2A` và `AI 2B` trên **`Valid`** để làm căn cứ chọn kiến trúc hợp lệ theo kỷ luật `Val -> Test`.
+    2. Tách báo cáo minh bạch thêm dòng **`Strict Untouched Test`** (`171` ảnh AI 2A và `329` ảnh AI 2B chưa từng tham gia Subset 30%) bên cạnh `Overall_Test_15m`.
+    3. Chạy bổ sung **1 dòng `YOLO26s-OBB`** (có sẵn trong `Ultralytics 8.4.224`) để chủ động trả lời phản biện về thế hệ YOLO mới nhất, và chạy lặp **3 seeds (`42, 123, 2026`)** cho cặp `Baseline vs YOLO11s-OBB` để báo cáo `Mean ± Std`.
 
 #### Đầu việc 4.3 (Thành viên 3 – Module 3): Xây dựng API Quản lý Chiến dịch Bay (Đủ 4 Tham số Môi trường IEC 62446-3) & Luồng Upload Đa luồng trong Rust `Axum`
 * **1. Phải làm những gì:**
@@ -270,6 +275,7 @@
   * Trong Backend Rust `Axum`, kiểm tra điều kiện môi trường: nếu $G_{\text{POA}} < 600\text{ W/m}^2$ thì tự động hiển thị cảnh báo *"Bức xạ dưới ngưỡng chuẩn IEC TS 62446-3 ($600\text{ W/m}^2$)"* trên giao diện; tự động đọc `DewarpFlag`, mã dải bay `strip_id` và thứ tự ảnh `strip_sequence_idx` lưu vào bảng `raw_image_pairs` và phát tiến độ xử lý qua `SSE/WebSocket`.
 * **4. Khảo sát như thế nào:**
   * Đo tốc độ upload và trích xuất metadata bất đồng bộ bằng `Tokio` trong Rust cho lô `500` cặp ảnh.
+  * **Bổ sung chuẩn hóa Bước 3 PTTKHT & Đối chứng CSDL/Backend:** Bổ sung **Bảng Phân tích Mối quan hệ Thực thể (`1-N`, `1-1`)** và **Từ điển Dữ liệu 7 Bảng** vào `docs/pttkht/PTTKHT_Buoc1_2_3_UseCase_ERD.md`; chạy thêm 2 phép đo đối chứng ngắn: **`PostGIS ST_AsMVT` vs `MongoDB 2dsphere`** trên `36.739` tấm `TN19` và **`Rust Axum` vs `Python FastAPI`** ở mức `500 req/s` để chứng minh lựa chọn công nghệ hoàn toàn bằng con số.
 
 ---
 
@@ -283,7 +289,7 @@
 * **3. Cách thức làm:**
   * Chuyển đổi `.pt` sang `.onnx`, tích hợp thẳng với thư viện `spatial_grid_index` để đánh dấu `is_distorted_recovered = TRUE` cho các tấm pin vùng méo được khôi phục.
 * **4. Khảo sát như thế nào:**
-  * Lập bảng so sánh tốc độ suy luận (FPS / ms) và mức chiếm dụng VRAM/RAM giữa PyTorch gốc và `ONNX Runtime`.
+  * Lập bảng so sánh dung lượng tệp (`MB`), tốc độ suy luận (`FPS / ms/ảnh`), mức chiếm dụng `VRAM / RAM` và độ lệch $\Delta\text{mAP@50}$ giữa `PyTorch FP32` với **`ONNX Runtime` trên CPU Laptop trạm mặt đất (không cần phần cứng nhúng) và GPU (`FP16 / INT8`)**.
 
 #### Đầu việc 5.2 (Thành viên 2 – Module 2): Thuật toán Ghép cặp Tối ưu Hungarian Hai Ngưỡng, Hợp nhất Khử Trùng lặp Đa Góc nhìn (`Multi-View Observation Aggregation`) & Đồng bộ An toàn Thời gian về `solar_modules`
 * **1. Phải làm những gì:**
@@ -297,7 +303,11 @@
     * Chọn bức ảnh có góc nhìn gần tâm quang học nhất (**nadir nhất** — tức có `MIN(dist_to_image_center_px)`) làm cặp ảnh minh chứng đại diện (`best_image_pair_id`, cắt `RGB Crop` & `Thermal Crop`).
     * Lấy giá trị `MAX(temp_delta_measured_c)` và đếm số lần quan sát `observation_count` để ghi 1 bản ghi duy nhất vào bảng `module_inspection_logs` (`ON CONFLICT (campaign_id, module_id, fault_class) DO UPDATE`, chỉ gán `iec_coa_class IN (2, 3)` kèm `om_priority`). Trigger `trg_sync_module_health_after_inspection` kiểm tra nếu `flight_date` của đợt bay bằng `MAX(flight_date)` của nhà máy thì tự động chọn lỗi có mức độ nghiêm trọng cao nhất cập nhật vào `solar_modules`.
 * **4. Khảo sát như thế nào:**
-  * Lập bảng so sánh giữa **Gán tham lam (Greedy Nearest Neighbor)** với **Thuật toán Hungarian Hai Ngưỡng + Multi-View Deduplication**: đo `Top-1 Module ID Accuracy (%)`, tỷ lệ nhảy nhầm sang tấm bên cạnh (`Aliasing Rate %`), và số lượng bản ghi trùng lặp được lọc bỏ nhờ `Multi-View Aggregation`.
+  * Lập bảng so sánh giữa **Gán tham lam (Greedy Nearest Neighbor)** với **Thuật toán Hungarian Hai Ngưỡng + Multi-View Deduplication**: đo `Top-1 Module ID Accuracy (%)`, độ nhạy `Decision Margin` (`0,05 / 0,10 / 0,15 / 0,20`), tỷ lệ nhảy nhầm sang tấm bên cạnh (`Aliasing Rate %`), và số lượng bản ghi trùng lặp được lọc bỏ nhờ `Multi-View Aggregation`.
+  * **Bổ sung Tối ưu Không Phần cứng & Khắc phục AGC (`Đầu việc 5.2B`):**
+    1. Xuất `AI 2A` & `AI 2B` sang **`ONNX Runtime (CPU Laptop / CUDA FP16 / INT8)`**, đo đối sánh dung lượng, độ trễ và $\Delta\text{mAP@50}$.
+    2. Triển khai **Đường ống Producer–Consumer 3 giai đoạn** (`ThreadPool libdirp` $\rightarrow$ `GPU Batch AI 2A+2B` $\rightarrow$ `Homography + Hungarian + Bulk UPSERT`) trong `redis_consumer.py` và đo thông lượng (`cặp ảnh/giây`, tổng phút xử lý `1.000` cặp ảnh) so với chạy tuần tự 1 luồng.
+    3. Thử nghiệm tái tạo ảnh `Ironbow` động từ ma trận nhiệt độ `16-bit libdirp` trên `56` ảnh `HardAGC_39M_TT12` để đánh giá mức cải thiện trên tầng ảnh bị bão hòa `AGC`.
 
 #### Đầu việc 5.3 (Thành viên 3 – Module 3): Xây dựng Giao diện Chẩn đoán Chi tiết từng `module_id` & Chuyển đổi Lịch sử các Lần bay bằng `removeFeatureState` + Bộ lọc `['in', ['id'], ...]` (Không Bị "Bóng ma Trạng thái")
 * **1. Phải làm những gì:**
@@ -347,53 +357,51 @@
   * Vì trình biên dịch PDF của **`Typst`** (`typst` / `typst-as-lib`) là tác vụ tính toán đồng bộ nặng về CPU (CPU-bound), trong handler của Rust `Axum`, TV3 bọc lệnh kết xuất PDF bên trong **`tokio::task::spawn_blocking(move || render_iec_report_pdf(...))`** để không bao giờ làm nghẽn các luồng async đang phục vụ Vector Tiles `.mvt`.
   * Mẫu biên bản `.typ` in song song cả $\Delta T_{\text{measured}}$ (kèm phân hạng `CoA 2 / CoA 3` và độ ưu tiên O&M `LOW / MEDIUM / HIGH`) và $\Delta T_{\text{norm}}$ (quy về $1000\text{ W/m}^2$), thông số môi trường ($G_{\text{POA}}, \varepsilon = 0,85$, độ ẩm, nhiệt độ phản xạ), danh sách `module_id` bị lỗi và cặp ảnh RGB – Nhiệt minh chứng.
 * **4. Khảo sát như thế nào:**
-  * Đo thời gian kết xuất báo cáo PDF 50 trang bằng `Typst` trong `spawn_blocking` (`< 150 ms`) và thống kê tỷ lệ các ca cần con người kiểm duyệt (`< 1,5%`) làm minh chứng cho tiêu chí đạo đức và kiểm soát rủi ro AI của `CLO2`.
+  * Đo thời gian kết xuất báo cáo PDF (`50 / 200 / 500` tấm lỗi) bằng **`Typst` trong `spawn_blocking` (`< 150 ms`, `< 15 MB RAM`)** đối chứng với `Headless Chrome / LaTeX` (kiểm chứng không làm tăng độ trễ luồng `.mvt` đang chạy song song), và thống kê tỷ lệ các ca cần con người kiểm duyệt (`< 1,5%`) làm minh chứng cho `CLO2`.
 
 ---
 
 ## PHẦN III: CHI TIẾT TỪNG ĐẦU VIỆC GIAI ĐOẠN 3 (TUẦN 7 – TUẦN 9: `28/12/2026` – `17/01/2027`)
-*(Mục tiêu kết thúc Giai đoạn 3: Hoàn thành quyển Báo cáo ĐATN $\le 150$ trang, bộ Slide bảo vệ theo đúng rút kinh nghiệm đợt 25–26/06/2026 và nộp đúng hạn `17/01/2027` hướng tới **Mốc bảo vệ M3 – 50% điểm**).*
+*(Mục tiêu kết thúc Giai đoạn 3: Hoàn thành **03 quyển Báo cáo ĐATN viết riêng theo cấu trúc 7 chương chuẩn Bộ môn KHMT** $\le 150$ trang/quyển + **01 bộ Slide bảo vệ chung** theo đúng quy tắc Mở đầu không nêu thuật toán và nộp đúng hạn `17/01/2027` hướng tới **Mốc bảo vệ M3 – 50% điểm**).*
 
-### TUẦN 7 (`28/12/2026` – `03/01/2027`): Chứng minh Độ phức tạp Thuật toán $O(\cdot)$, Đóng gói Docker & Viết Bản thảo Báo cáo ĐATN
+### TUẦN 7 (`28/12/2026` – `03/01/2027`): Chốt `Hình 1.1` Ranh giới Cá nhân, Đóng gói Docker & Viết Song song Chương 1 $\rightarrow$ Chương 5 của 03 Quyển Riêng
 
-#### Đầu việc 7.1 (Thành viên 1 – Module 1): Viết Chương 1 & Chương 3 – Phần 1 (Pipeline AI 1, Hệ trục Nội tại PCA Khóa Hướng Từng Hàng, Thư viện `spatial_grid_index` & Nắn lưới Đa Trang trại)
-* **1. Phải làm những gì:** Viết hoàn chỉnh Chương 1 (Đặt vấn đề, Đầu vào – Đầu ra, phạm vi giải quyết trên 4 trang trại Ninh Thuận) và phần thuyết minh kỹ thuật của Module 1 (AI 1 bắt vùng pin méo, nội suy theo trục PCA $(\vec{u}, \vec{v})$ khóa hướng bằng hiệp phương sai từng hàng $\text{Cov}_r(u, \text{ID\_Pin}) > 0$, R-Tree/KD-Tree, hàm trích xuất điểm neo biên hai đầu dải bay `get_block_string_boundary_landmarks`, Topological Snapping, Mass-Spring và xuất XYZ WebP Tiles `--exclude -z 15-21` / `PMTiles`).
-* **2. Dùng những bộ dữ liệu gì:** Toàn bộ kết quả thực nghiệm của TV1 từ Tuần 1 đến Tuần 6.
-* **3. Cách thức làm & Khảo sát:** Lập bảng chứng minh độ phức tạp thuật toán tra cứu không gian giảm từ $O(M \times N)$ xuống $O((N+M) \log N)$ và giải hệ thưa mạng lò xo đạt $O(I \cdot M)$.
+#### Đầu việc 7.0 (Cả nhóm — 2 ngày đầu Tuần 7): Thống nhất Tài sản Nền tảng Chung & Đóng gói `docker-compose.yml`
+* Vẽ chung sơ đồ khối toàn hệ thống (`Hình 1.1`), trong đó mỗi thành viên khoanh khung nét đứt đỏ đánh dấu *"Phạm vi đồ án cá nhân"* trên quyển riêng của mình; thống nhất bảng chữ viết tắt, ký hiệu toán học và đóng gói `docker-compose.yml` chạy 1 lệnh (đủ `libdirp.so`, `libv_*.so`, `libv_list.ini`, PostGIS, Redis, Rust Axum, Leptos WASM).
 
-#### Đầu việc 7.2 (Thành viên 2 – Module 2): Viết Chương 3 – Phần 2 (Pipeline AI 2, Giải mã Đủ 4 Trường `DJI SDK`, Chuẩn `CoA 1/2/3` & Ngưỡng $5 \times 5\text{ px/cell}$, Khử méo `DewarpData` `P=K`, Ánh xạ `Bidirectional Strip Homography + Hungarian` & `Multi-View Deduplication`)
-* **1. Phải làm những gì:** Viết hoàn chỉnh phần thuyết minh kỹ thuật của Module 2 từ chia tập cách ly `15m`, giải mã nhiệt học Planck qua `DJI Thermal SDK` (đủ 4 tham số với `emissivity = 0.85`, kẹp trần `25.0m`, giải trình sự triệt tiêu bậc nhất của sai số phản xạ bầu trời quang `reflected_temp_c`, định nghĩa chuẩn `CoA 1 = Normal`, `CoA 2/3 = Abnormality` và ngưỡng GSD nhiệt $5 \times 5\text{ px/cell}$ theo Phụ lục A.1 IEC TS 62446-3), huấn luyện AI 2A & AI 2B, khử méo ống kính `DewarpData` (`cx_opencv = W/2 + cx_dewarp`, `cv2.undistortPoints(..., P=K)`), ghép cặp RGB–Nhiệt đa độ cao, phép chiếu `8-DoF DLT Homography` (neo hai đầu dải bay `Bidirectional Strip Anchoring` với `4-DoF/6-DoF` liên khung + chuẩn hóa Hartley), thuật toán `Hungarian Hai Ngưỡng` đến gom cụm khử trùng lặp đa góc nhìn.
-* **2. Dùng những bộ dữ liệu gì:** Toàn bộ kết quả thực nghiệm của TV2 từ Tuần 1 đến Tuần 6.
-* **3. Cách thức làm & Khảo sát:** Đưa vào báo cáo bảng phân tích độ phức tạp của thuật toán Hungarian phân rã theo chuỗi String $O(M \cdot \bar{m}^2)$ và bảng đối sánh sai số định vị 7 chỉ số thống kê.
+#### Đầu việc 7.1 (Thành viên 1 – Quyển riêng 7 chương): Viết Chương 1 $\rightarrow$ Chương 5 (Phát hiện Tấm pin Xoay hướng & Tái cấu trúc Tô-pô Lưới Bản sao số Vùng Méo Ortho)
+* **Nội dung trọng tâm:** Chương 1 (`MT`, `RQ`, `H`, `Hình 1.1`, phương pháp luận `Design Science + Thực nghiệm có kiểm soát`) $\rightarrow$ Chương 2 (Lý thuyết OBB `ProbIoU`, SVD/PCA, `DBSCAN`, `STRtree`/`KD-Tree`, `Sparse CG`, `PMTiles` + **Bảng khảo sát số liệu công bố ngoài mạng có chú thích biên giới** + Khoảng trống `K1..K4`) $\rightarrow$ Chương 3 (Giải thuật + **Bảng Kế thừa – Thích nghi – Đóng góp mới** + chứng minh độ phức tạp $O(M \log N)$ & $O(I \cdot M)$) $\rightarrow$ Chương 4 (Tập `148.899` tấm & `1.051` mảnh Ortho chia theo `Block`, quy tắc chọn trên `Val`) $\rightarrow$ Chương 5 (Kết quả khôi phục `+8.873` tấm, `640 vs 1024`, khảo sát 4 họ AI 1, tốc độ `spatial_grid_index`, `PMTiles -78,53%` và phân tích ca lỗi).
 
-#### Đầu việc 7.3 (Thành viên 3 – Module 3): Viết Chương 2 (6 Bước PTTKHT, ERD 7 Bảng + Trigger Kiểm tra `MAX(flight_date)`, `PostGIS ST_AsMVT` có `mvt_id_prop` & `margin`, `Typst PDF` & Kiến trúc Rust) + Đóng gói `docker-compose.yml`
-* **1. Phải làm những gì:** Viết hoàn chỉnh Chương 2 (6 bước PTTKHT) và đóng gói toàn bộ hệ thống vào `docker-compose.yml` (đảm bảo copy đủ `libdirp.so`, `libv_*.so`, `libv_list.ini` vào container AI Worker) để bật lên chạy ngay bằng 1 lệnh.
-* **2. Dùng những bộ dữ liệu gì:** Toàn bộ bản vẽ UML, ERD 7 bảng và số liệu hiệu năng của TV3 từ Tuần 1 đến Tuần 6.
-* **3. Cách thức làm & Khảo sát:** Giải trình chi tiết luồng dữ liệu AI đi qua 7 bảng PostGIS (kèm Trigger kiểm tra `MAX(flight_date)` và cơ chế `removeFeatureState` + lọc `['in', ['id'], ...]` khi xem lịch sử đợt bay) và bảng đối sánh hiệu năng của kiến trúc Rust (`Axum` + `ST_AsMVT` + `Typst PDF` + `MapLibre WebGL`).
+#### Đầu việc 7.2 (Thành viên 2 – Quyển riêng 7 chương): Viết Chương 1 $\rightarrow$ Chương 5 (Chẩn đoán Khuyết tật Nhiệt Chuẩn IEC TS 62446-3 & Định vị Cấp Tấm pin từ Cặp Ảnh UAV Đa Cảm biến)
+* **Nội dung trọng tâm:** Chương 1 (`MT`, `RQ`, `H`, `Hình 1.1`, phạm vi bay chuẩn `30–35m`, $G_{\text{POA}} \ge 600\text{ W/m}^2$) $\rightarrow$ Chương 2 (Bức xạ Planck & `IEC TS 62446-3`, Brown–Conrady `P=K`, 4 họ Object Detection + **Bảng benchmark công bố COCO/DOTA có chú thích biên giới**, `8-DoF Hartley DLT`, `Hungarian` + Khoảng trống `K1..K4`) $\rightarrow$ Chương 3 (Giải thuật + **Bảng Kế thừa – Thích nghi – Đóng góp mới** + độ phức tạp `Pruned Hungarian` $O(M \cdot k^2)$) $\rightarrow$ Chương 4 (Dữ liệu RGB `966` ảnh & Thermal `2.306` ảnh cách ly `15m`, quy tắc chọn trên `Val` + `Strict Test`) $\rightarrow$ Chương 5 (3 phương pháp giải mã `libdirp`, khảo sát 4 họ + `YOLO26s-OBB` + `3 seeds Mean ± Std` cho AI 2A/2B, đánh giá 5 tầng độ cao/AGC, bảng 7 chỉ số sai số `Strip Homography`, `Hungarian + Multi-View` và phân tích ca lỗi).
+
+#### Đầu việc 7.3 (Thành viên 3 – Quyển riêng 7 chương): Viết Chương 1 $\rightarrow$ Chương 5 (Phân tích Thiết kế & Xây dựng Nền tảng Bản sao số Hiệu năng cao Quản lý Khuyết tật Nhà máy ĐMT)
+* **Nội dung trọng tâm:** Chương 1 (`MT`, `RQ`, `H`, `Hình 1.1`) $\rightarrow$ Chương 2 (PTTKHT, PostGIS R-Tree `GIST`, chuẩn `MVT Protobuf`, `Rust/Tokio`, `WebAssembly`, `Typst` + **Bảng benchmark công bố TechEmpower/OGC có chú thích biên giới** + Khoảng trống `K1..K4`) $\rightarrow$ Chương 3 (**Trọn bộ 6 Bước PTTKHT `B1 -> B5`**, bảng phân tích quan hệ thực thể, từ điển dữ liệu 7 bảng, luồng dữ liệu AI qua 7 bảng + lý giải vì sao chọn `PostGIS + JSONB + Redis` thay vì `MongoDB/Qdrant` + độ phức tạp $O(\log N + K_{\text{tile}})$ và $O(1)$ khóa `mvt_id`) $\rightarrow$ Chương 4 (Thiết kế thực nghiệm tải `100–500 req/s`, dữ liệu `148.899` đa giác) $\rightarrow$ Chương 5 (`EXPLAIN ANALYZE` `ST_AsMVT` vs GeoJSON & MongoDB, `mvt_id` vs `promoteId`, `Rust Axum` vs `FastAPI`, `Typst` vs `Headless Chrome`, độ trễ SSE `< 100 ms`).
 
 ---
 
-### TUẦN 8 (`04/01/2027` – `10/01/2027`): Hợp nhất Quyển Báo cáo ĐATN ($\le 150$ trang), Đối chiếu CLO & Trình GVHD Duyệt
+### TUẦN 8 (`04/01/2027` – `10/01/2027`): Hoàn thiện Chương 6, Chương 7, Phụ lục C & D của 03 Quyển Riêng & Luyện tập Phản biện
 
-#### Đầu việc 8.1 (Cả nhóm): Hợp nhất Chương 4 (Thực nghiệm & Thảo luận), Kết luận – Hướng mở & Chuẩn hóa Thể thức HUCE
-* **1. Phải làm những gì:** Ghép các chương của 3 thành viên thành quyển báo cáo hoàn chỉnh ($\le 150$ trang nội dung chính theo Điều 8 Quy định `483/QĐ-ĐHXDHN`), kiểm tra đối chiếu toàn bộ `CLO1`–`CLO5` và nộp bản thảo cho Giảng viên hướng dẫn duyệt.
-* **2. Cách thức làm:** Đưa đầy đủ bảng khảo sát chọn mô hình theo CPU/GPU/VRAM (đối chứng cả 2 chế độ khởi tạo), bảng độ phức tạp thuật toán, bảng kiểm nghiệm trên 4 trang trại và bảng sai số ánh xạ vào Chương 4; lập bảng phân định rõ đóng góp cá nhân của từng thành viên (`33% – 33% – 34%`).
+#### Đầu việc 8.1 (Cả nhóm — Mỗi thành viên hoàn thiện quyển riêng $\le 150$ trang): Viết Chương 6, Chương 7, Phụ lục Bắt buộc & Trình GVHD Duyệt
+* **Chương 6 (Triển khai hệ thống ứng dụng & Tối ưu thực thi):** Trình bày kiến trúc tích hợp hệ thống Bản sao số chung của nhóm (luồng dữ liệu AI qua 7 bảng PostGIS) và đi sâu vào phần đóng góp triển khai của cá nhân (TV1: `spatial_grid_index` + `ONNX` + `PMTiles`; TV2: `Dockerfile.worker` + `ONNX FP16/INT8` + đường ống 3 giai đoạn đa luồng; TV3: chi tiết cài đặt `solar_shared/backend/frontend` chống Ghost State & lách Issue #6213 + kiểm thử nghiệm thu `UC01–UC07`).
+* **Chương 7 & Phụ lục bắt buộc:** Kết luận khớp từng `MT/RQ` bằng con số, **Hạn chế trung thực học thuật**, Hướng phát triển; **Lời cam đoan** tách bạch tài sản chung nhóm vs đóng góp cá nhân; **`Phụ lục C` (Bảng khai báo mức độ sử dụng AI thang 0–4)** và **`Phụ lục D` (`Mẫu ĐATN-02` Nhật ký ĐATN hàng tuần)**.
+* Kiểm tra chéo 3 quyển đảm bảo không sao chép văn bản trùng lặp, đối chiếu đủ `CLO1–CLO5` và nộp bản thảo cho GVHD duyệt.
 
 #### Đầu việc 8.2 (Cả nhóm): Luyện tập Bộ Câu hỏi & Câu trả lời Phản biện Cá nhân trước Hội đồng
-* **1. Phải làm những gì:** Tập dượt trả lời ngắn gọn, đúng trọng tâm cho từng thành viên theo sát kinh nghiệm bảo vệ đợt 25–26/06/2026:
-  * *TV1:* Lý giải chọn `YOLO-OBB` dựa trên VRAM và mật độ `200–300 tấm pin/ảnh`; vì sao các mô hình cũ (`HBB`, `Oriented R-CNN`, `Mask R-CNN`, `DETR`) không phù hợp; cách khai thác bộ `.gpkg` của 4 trang trại bằng hệ trục nội tại PCA $(\vec{u}, \vec{v})$ khóa hướng theo tương quan từng hàng $\text{Cov}_r(u, \text{ID\_Pin}) > 0$ để dạy AI bắt vùng pin bị méo và độ phức tạp $O((N+M)\log N)$ của thư viện `spatial_grid_index`.
-  * *TV2:* Giải thích sự khác biệt giữa `Random Init` và `Pretrained Backbone Init` trên tập dữ liệu tự xây dựng; lý giải đủ 4 tham số của `DJI Thermal SDK` (`emissivity = 0.85` mặt kính trước, `sdk_distance <= 25.0m`, `humidity`, `reflection`), sự triệt tiêu bậc nhất của sai số phản xạ nền trời quang, định nghĩa chuẩn `CoA 1 = Normal`, `CoA 2/3 = Abnormality` và ngưỡng GSD nhiệt $5 \times 5\text{ px/cell}$ ($2,75\text{ cm/px}$ ở `31m` vs *Spot-Size Effect* ở `42m`) theo Phụ lục A.1 IEC TS 62446-3; cách chuyển đổi gốc tâm ảnh $(W/2, H/2)$ kèm tham số `P=K` trong `cv2.undistortPoints`; cách kết hợp neo hai đầu dải bay (`Bidirectional Strip Anchoring` với `4-DoF/6-DoF` liên khung) chống trượt cột và chống trôi dạt tỷ lệ ở độ cao 31m khi giải `DLT Homography (Hartley) + Hungarian` và khử trùng lặp đa góc nhìn (`Multi-View Deduplication`).
-  * *TV3:* Trình bày 6 bước PTTKHT; chỉ rõ trên sơ đồ ERD dữ liệu AI chạy qua 7 bảng nào trong PostGIS và cơ chế Trigger kiểm tra `MAX(flight_date)` đồng bộ ngược về `solar_modules`; giải thích cách hàm `ST_AsMVT(..., 'mvt_id')` (kèm `mvt_id_prop` và `margin => 64.0/4096.0`), khóa nguyên `mvt_id`, lệnh `removeFeatureState` và bộ lọc `['in', ['id'], ...]` giúp bản đồ WebGL đạt `60 FPS` mà không bị lỗi "bóng ma trạng thái", cùng cơ chế xuất báo cáo PDF tiếng Việt bằng `Typst` trong `spawn_blocking`.
+* Tập dượt trả lời ngắn gọn, trọng tâm bằng **con số thực nghiệm & ràng buộc phần cứng (`CPU, GPU, VRAM`)**:
+  * *TV1:* Lý giải chọn `YOLO11s-OBB` dựa trên `VRAM/ảnh` và mật độ tấm pin; vì sao các mô hình cũ (`HBB`, `Faster R-CNN`, `RetinaNet`, `RT-DETR`, `YOLOv8s-OBB`) không phù hợp; cách `Row-Wise Covariance PCA + DBSCAN` khôi phục `+8.873` tấm vùng méo và độ phức tạp $O(M \log N)$, $O(I \cdot M)$ của `spatial_grid_index`; hiệu quả nén `ONNX`.
+  * *TV2:* Giải thích `Pure Scratch` vs `Pretrained`, `YOLO11s-OBB` vs `YOLO26s-OBB` trên mật độ `400–634` tấm/ảnh; đủ 4 tham số `DJI Thermal SDK` ($\varepsilon = 0,85$, `<= 25m`, triệt tiêu `> 86%` sai số `T_refl`), chuẩn `CoA 1/2/3` & ngưỡng $5 \times 5\text{ px/cell}$ (giải trình `31M` `84,33%` vs `HardAGC_39M_TT12`); `DewarpData P=K`; `Bidirectional Strip Anchoring + Hartley DLT + Pruned Hungarian + Multi-View Deduplication` và đường ống `ONNX` đa luồng không cần phần cứng nhúng.
+  * *TV3:* Trình bày 6 bước PTTKHT; chỉ rõ luồng dữ liệu AI qua 7 bảng PostGIS & Trigger `MAX(flight_date)` bắt đủ `INSERT/UPDATE/DELETE`; lý giải bằng con số vì sao chọn `PostGIS + JSONB + Redis` thay vì `MongoDB` và vì sao không dùng `Vector DB (Qdrant)` để định vị tấm pin giống hệt nhau; `ST_AsMVT` khóa nguyên `mvt_id`, `removeFeatureState`, lọc WASM lách Issue #6213 và `Typst` trong `spawn_blocking`.
 
 ---
 
-### TUẦN 9 (`11/01/2027` – `17/01/2027`): Thiết kế Slide Bảo vệ Chuẩn Cấu trúc Mới & Nộp Báo cáo Chính thức (`17/01/2027`)
+### TUẦN 9 (`11/01/2027` – `17/01/2027`): Thiết kế Bộ Slide Bảo vệ Chung (40–45 Slides) & Nộp Hồ sơ Chính thức (`17/01/2027`)
 
-#### Đầu việc 9.1 (Từ 11/01 đến 14/01/2027): Thiết kế Bộ Slide Bảo vệ tách bạch nghiêm ngặt "Đầu vào / Đầu ra" và "Thực thi"
-* **Slide phần Mở đầu:** Chỉ trình bày Bài toán thực tế trên 4 nhà máy Ninh Thuận, **Đầu vào** và **Đầu ra** (tuyệt đối không viết tên bất kỳ thuật toán hay mô hình nào ở các slide mở đầu).
-* **Slide phần Thiết kế (PTTKHT):** Use Case, Kiến trúc Hệ thống Rust + PostGIS, ERD 7 bảng (kèm Trigger kiểm tra `MAX(flight_date)`) và luồng luân chuyển dữ liệu AI qua các bảng CSDL.
-* **Slide phần Thực thi (Triển khai):** Trình bày chi tiết Pipeline AI 1 (bắt vùng pin méo từ `.gpkg` 4 nhà máy bằng trục PCA khóa hướng từng hàng + `spatial_grid_index`), Pipeline AI 2 (`DJI Thermal SDK` 4 tham số $\varepsilon = 0,85$ + `CoA 1/2/3` + ngưỡng $5 \times 5\text{ px/cell}$ + `DewarpData P=K` + `Bidirectional Strip Homography` + `Hungarian` + `Multi-View Deduplication`), **Bảng khảo sát chọn mô hình theo CPU/GPU/VRAM** và **Bảng đánh giá Độ phức tạp thuật toán** $O(\cdot)$.
-* **Slide phần Thực nghiệm & Demo:** Bảng số liệu tổng hợp trên 4 nhà máy và Demo trực tiếp Web Quản trị Bản sao số (kèm video quay màn hình dự phòng).
+#### Đầu việc 9.1 (Từ 11/01 đến 14/01/2027): Thiết kế Bộ Slide Bảo vệ Chung tách bạch nghiêm ngặt "Đầu vào / Đầu ra" và "Thực thi"
+* **Slide 1–6 (Phần Mở đầu — KIỂM DUYỆT ĐỎ):** Chỉ trình bày Bài toán thực tế trên 4 nhà máy Ninh Thuận, **Đầu vào** và **Đầu ra** (**TUYỆT ĐỐI 0% tên thuật toán, mô hình hay công nghệ** như `YOLO`, `PCA`, `Homography`, `Hungarian`, `PostGIS`, `Rust`, `WASM` ở các slide mở đầu).
+* **Slide 7–14 (Phần Thiết kế PTTKHT):** Đủ 6 bước `B1 -> B5`: Actors, FDD, Use Case, Phân tích thực thể & ERD 7 bảng (kèm luồng dữ liệu AI đi qua 7 bảng), Activity, Sequence và Clean Architecture 4 tầng.
+* **Slide 15–30 (Phần Thực thi / Triển khai):** Trình bày giải thuật Module 1, Module 2, Module 3, **Bảng khảo sát chọn mô hình theo `CPU/GPU/VRAM`** (lý giải vì sao loại mô hình cũ), **Bảng Độ phức tạp thuật toán $O(\cdot)$**, và **03 hướng tối ưu thực thi không cần phần cứng nhúng** (`ONNX`, đa luồng 3 giai đoạn, `WASM WebGL 60 FPS`).
+* **Slide 31–42 (Phần Thực nghiệm, Demo & Đóng góp):** Quy mô dữ liệu & thiết kế thực nghiệm (`Val / Test`), kết quả 4 nhà máy, Demo trực tiếp Web Quản trị Bản sao số + xuất PDF `Typst` (kèm video dự phòng), **Bảng Phân định Đóng góp Định lượng của 3 Thành viên** (giống Slide 54 nhóm mẫu), Kết luận & Hướng phát triển.
 
-#### Đầu việc 9.2 (Từ 15/01 đến 17/01/2027): Hoàn thiện Hồ sơ & Nộp Quyển Báo cáo ĐATN + Mã nguồn đúng hạn `17/01/2027`
-* Xuất file PDF báo cáo chính thức, đóng gói mã nguồn 3 Module + bộ trọng số (`.pt`, `.onnx`) + bộ file `.gpkg` đã hoàn thiện vùng méo của 4 nhà máy và nộp đúng hạn ngày **`17/01/2027`** theo đúng quy tắc đặt tên file `[Đợt]_[Khoa/Nhóm]_[Ngành]_[MãSV]_[HọTên]_[LoạiTàiLiệu]_[YYYYMMDD]_v1`.
+#### Đầu việc 9.2 (Từ 15/01 đến 17/01/2027): Hoàn thiện Hồ sơ & Nộp 03 Quyển Báo cáo Riêng + Slide Chung + Mã nguồn đúng hạn `17/01/2027`
+* Xuất **03 tệp PDF thuyết minh cá nhân** (kèm `Phụ lục C` & `Phụ lục D`), **01 bộ Slide bảo vệ chung**, đóng gói mã nguồn 3 Module + bộ trọng số (`.pt`, `.onnx`) + bộ file `.gpkg`/`.pmtiles` của 4 nhà máy và nộp đúng hạn ngày **`17/01/2027`** theo đúng quy tắc đặt tên tệp của QĐ `483/QĐ-ĐHXDHN`: `[Đợt]_[Khoa/Nhóm]_[Ngành]_[MãSV]_[HọTên]_[LoạiTàiLiệu]_[YYYYMMDD]_v1`.
