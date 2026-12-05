@@ -15,7 +15,7 @@ max_det: 1000     # BẮT BUỘC >= 1000 (100% ảnh Valid subset30 và 93.8% �
 cache: disk       # Ổn định tính lặp lại (deterministic) cho thực nghiệm so sánh
 seed: 42
 deterministic: true
-patience: 30
+patience: 35        # Đồng bộ với lần chạy Full trên Colab (args.yaml)
 
 # --- KHÓA CỨNG 2 THAM SỐ CẤM CHO YOLO-OBB ---
 shear: 0.0        # BẮT BUỘC = 0.0 (cấm cắt nghiêng làm méo góc vuông 90° của OBB)

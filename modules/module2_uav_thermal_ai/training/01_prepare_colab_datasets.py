@@ -66,6 +66,7 @@ class OBBPatchDonor:
     plant_code: str
     camera_model: str
     agl_m: float
+    src_panel_y: float  # Độ chói bức xạ Ironbow trung vị của mặt kính lành trên ảnh nguồn
     patch_bgr: np.ndarray
     patch_alpha: np.ndarray
     local_corners_px: np.ndarray  # shape (4, 2) float32 trong hệ tọa độ patch
@@ -73,17 +74,132 @@ class OBBPatchDonor:
     box_h_px: float
 
 
+def compute_ironbow_luminance(bgr: np.ndarray) -> np.ndarray:
+    """
+    Tính độ chói đơn điệu `Y ∈ [0, 255]` dọc theo đường cong bảng màu nhiệt DJI Ironbow:
+      Đen/Tím lạnh (Y~10-65) -> Đỏ cam (Y~95) -> Cam sáng (Y~115) -> Vàng AGC (Y~170) -> Trắng điểm nóng (Y~245).
+    """
+    b = bgr[..., 0].astype(np.float32)
+    g = bgr[..., 1].astype(np.float32)
+    r = bgr[..., 2].astype(np.float32)
+    return 0.114 * b + 0.587 * g + 0.299 * r
+
+
+def estimate_healthy_panel_luminance(bgr_img: np.ndarray) -> float:
+    """Ước lượng độ chói Ironbow trung vị của bề mặt kính tấm pin bình thường trên khung hình."""
+    y = compute_ironbow_luminance(bgr_img)
+    b = bgr_img[:, :, 0].astype(np.float32)
+    g = bgr_img[:, :, 1].astype(np.float32)
+    r = bgr_img[:, :, 2].astype(np.float32)
+    # Loại bỏ viền đen (Y <= 32) và nền đất trống/điểm nóng bão hòa (G > 145 & R > 205)
+    panel_mask = (y > 32.0) & ~((g > 145.0) & (r > 205.0))
+    if int(np.sum(panel_mask)) >= 200:
+        return float(np.median(y[panel_mask]))
+    valid_mask = y > 25.0
+    if int(np.sum(valid_mask)) >= 50:
+        return float(np.median(y[valid_mask]))
+    return 85.0
+
+
+def build_empirical_ironbow_lut(train_img_dir: Path, max_sample_imgs: int = 80) -> np.ndarray:
+    """
+    Trích xuất bảng tra cứu thực nghiệm 1D `Ironbow LUT (256, 3)` CHỈ TỪ TẬP TRAIN (0% rò rỉ dữ liệu),
+    phục vụ:
+      1) Chuyển đổi độ chênh nhiệt tương đối `ΔY` khi dán mẫu `OBB Copy-Paste` giữa các tầng bay có AGC khác nhau.
+      2) Tăng cường bất biến thang tự động cân bằng màu nhiệt (`Ironbow AGC Window-Shift Augmentation`).
+    """
+    img_paths = [
+        p for p in sorted(train_img_dir.glob("*"))
+        if p.suffix.lower() in (".jpg", ".jpeg", ".png")
+    ]
+    if len(img_paths) > max_sample_imgs:
+        step = max(1, len(img_paths) // max_sample_imgs)
+        img_paths = img_paths[::step][:max_sample_imgs]
+
+    samples: List[np.ndarray] = []
+    for p in img_paths:
+        im = cv2.imread(str(p))
+        if im is not None:
+            # Chỉ lấy vùng ảnh nhiệt Ironbow (kênh R và B tách biệt rõ so với ảnh xám)
+            diff_rb = float(np.mean(np.abs(im[:, :, 2].astype(np.float32) - im[:, :, 0].astype(np.float32))))
+            if diff_rb > 10.0:
+                samples.append(im[::4, ::4].reshape(-1, 3))
+
+    lut = np.zeros((256, 3), dtype=np.uint8)
+    if not samples:
+        for k in range(256):
+            lut[k] = [k, k, k]
+        return lut
+
+    all_bgr = np.vstack(samples).astype(np.float32)
+    y_all = compute_ironbow_luminance(all_bgr)
+    filled_mask = np.zeros(256, dtype=bool)
+    for k in range(256):
+        m = (y_all >= (k - 1.5)) & (y_all <= (k + 1.5))
+        if int(np.sum(m)) >= 8:
+            lut[k] = np.clip(np.median(all_bgr[m], axis=0), 0.0, 255.0).astype(np.uint8)
+            filled_mask[k] = True
+
+    lut[0] = np.array([0, 0, 0], dtype=np.uint8)
+    filled_mask[0] = True
+    if not filled_mask[255]:
+        lut[255] = np.array([225, 255, 255], dtype=np.uint8)
+        filled_mask[255] = True
+
+    valid_idx = np.where(filled_mask)[0]
+    all_idx = np.arange(256)
+    for c in range(3):
+        lut[:, c] = np.interp(all_idx, valid_idx, lut[valid_idx, c].astype(np.float32)).round().astype(np.uint8)
+    return lut
+
+
+def apply_ironbow_agc_window_shift(
+    src_bgr: np.ndarray,
+    ironbow_lut: np.ndarray,
+    gamma: float,
+    gain: float,
+    offset: float,
+) -> np.ndarray:
+    """
+    Mô phỏng vật lý hiệu ứng tự động căng tương phản (Auto-Gain Control - AGC) của camera nhiệt DJI
+    khi khung hình đi qua vùng nền lạnh (kênh nước / bóng râm buổi sáng):
+      - Giữ nguyên vùng viền đen / bóng tối lạnh (`y_norm <= 0.13`).
+      - Ánh xạ đơn điệu tăng dần toàn bộ phổ nhiệt mặt kính và điểm nóng theo đường cong `Ironbow LUT`,
+        giúp tấm pin bình thường dịch sang phổ vàng cam AGC còn điểm nóng thật dịch lên trắng vàng rực,
+        triệt tiêu False Positives nền trên các dải bay bị căng AGC mà không làm biến dạng hình học OBB.
+    """
+    y_norm = np.clip(compute_ironbow_luminance(src_bgr) / 255.0, 0.0, 1.0)
+    shifted = np.clip(offset + gain * np.power(np.maximum(y_norm, 1e-4), gamma), 0.0, 1.0)
+    # Chuyển tiếp mượt quanh ngưỡng nền lạnh y_norm ∈ [0.10, 0.18] để không làm sáng viền đen
+    blend_w = np.clip((y_norm - 0.10) / 0.08, 0.0, 1.0)
+    y_final = (1.0 - blend_w) * y_norm + blend_w * shifted
+    idx = np.clip(np.round(y_final * 255.0), 0, 255).astype(np.int32)
+    mapped = ironbow_lut[idx]
+    # Pha 85% LUT chuẩn + 15% chi tiết biên gốc để bảo toàn đường gân khung nhôm tấm pin
+    out = np.clip(0.85 * mapped.astype(np.float32) + 0.15 * src_bgr.astype(np.float32), 0.0, 255.0)
+    return out.astype(np.uint8)
+
+
 def parse_yolo_obb_file(lbl_path: Path, img_w: int, img_h: int) -> List[Tuple[int, np.ndarray]]:
-    """Đọc file nhãn YOLO-OBB -> danh sách `(cls_id, pts_px shape (4, 2))`."""
+    """Đọc file nhãn YOLO-OBB (hoặc 5-cột HBB gốc) -> danh sách `(cls_id, pts_px shape (4, 2))`."""
     items: List[Tuple[int, np.ndarray]] = []
     if not lbl_path.exists():
         return items
     for raw_line in lbl_path.read_text(encoding="utf-8").splitlines():
         parts = raw_line.strip().split()
-        if len(parts) != 9:
+        if len(parts) == 9:
+            cls_id = int(parts[0])
+            coords = np.array([float(v) for v in parts[1:]], dtype=np.float32).reshape(4, 2)
+        elif len(parts) == 5:
+            cls_id = int(parts[0])
+            xc, yc, bw, bh = [float(v) for v in parts[1:]]
+            x1, y1 = max(0.0, min(1.0, xc - 0.5 * bw)), max(0.0, min(1.0, yc - 0.5 * bh))
+            x2, y2 = max(0.0, min(1.0, xc + 0.5 * bw)), max(0.0, min(1.0, yc + 0.5 * bh))
+            if (x2 - x1) <= 1e-4 or (y2 - y1) <= 1e-4:
+                continue
+            coords = np.array([[x1, y1], [x2, y1], [x2, y2], [x1, y2]], dtype=np.float32)
+        else:
             continue
-        cls_id = int(parts[0])
-        coords = np.array([float(v) for v in parts[1:]], dtype=np.float32).reshape(4, 2)
         coords[:, 0] *= float(img_w)
         coords[:, 1] *= float(img_h)
         items.append((cls_id, coords))
@@ -208,13 +324,15 @@ def extract_rare_class_donors(
     train_img_dir: Path,
     train_lbl_dir: Path,
     meta_by_filename: Dict[str, dict],
-    target_classes: Tuple[int, ...] = (2, 3),
-    max_bypass_donors: int = 120,
+    target_classes: Tuple[int, ...] = (1, 2, 3),
+    max_multihotspot_donors: int = 100,
+    max_bypass_donors: int = 100,
     rng: Optional[random.Random] = None,
 ) -> Dict[int, List[OBBPatchDonor]]:
     """
-    Trích xuất ngân hàng mẫu tấm pin lỗi hiếm (`2: Bypass`, `3: ModuleOpenCircuit`) CHỈ TỪ TẬP TRAIN.
-    Loại bỏ mọi hộp bị cắt cụt sát mép ảnh (`< 1.5%` hoặc `> 98.5%`) để chỉ nhân bản tấm pin trọn vẹn.
+    Trích xuất ngân hàng mẫu tấm pin lỗi (`1: MultiHotSpot`, `2: Bypass`, `3: ModuleOpenCircuit`)
+    CHỈ TỪ TẬP TRAIN (0% rò rỉ dữ liệu), lưu kèm độ chói mặt kính nền `src_panel_y` của ảnh nguồn
+    để chuẩn hóa độ chênh bức xạ tương đối `ΔY` khi dán sang ảnh đích có thang AGC khác.
     """
     if rng is None:
         rng = random.Random(SEED)
@@ -240,6 +358,7 @@ def extract_rare_class_donors(
         if img is None:
             continue
         h, w = img.shape[:2]
+        src_panel_y = estimate_healthy_panel_luminance(img)
         items = parse_yolo_obb_file(lbl_p, w, h)
         meta = meta_by_filename.get(img_p.name, {})
         plant_code = meta.get("plant_code", "TN19")
@@ -284,6 +403,7 @@ def extract_rare_class_donors(
                     plant_code=plant_code,
                     camera_model=cam_model,
                     agl_m=agl_m,
+                    src_panel_y=src_panel_y,
                     patch_bgr=patch_bgr,
                     patch_alpha=alpha,
                     local_corners_px=local_pts,
@@ -292,19 +412,22 @@ def extract_rare_class_donors(
                 )
             )
 
+    if len(donors.get(1, [])) > max_multihotspot_donors:
+        donors[1] = rng.sample(donors[1], max_multihotspot_donors)
     if len(donors.get(2, [])) > max_bypass_donors:
         donors[2] = rng.sample(donors[2], max_bypass_donors)
 
     return donors
 
 
-def is_valid_ironbow_panel_surface(dst_img: np.ndarray, dst_pts: np.ndarray) -> bool:
+def is_valid_ironbow_panel_surface(dst_img: np.ndarray, dst_pts: np.ndarray) -> Tuple[bool, float]:
     """
     Kiểm tra phổ màu nhiệt DJI Ironbow bên trong đa giác ứng viên `dst_pts` để ĐẢM BẢO chỉ dán mẫu lỗi
-    lên bề mặt kính tấm pin mặt trời khỏe mạnh (tím / hồng sẫm / đỏ cam dịu), TUYỆT ĐỐI KHÔNG dán đè lên:
+    lên bề mặt kính tấm pin mặt trời khỏe mạnh, trả về `(is_valid, dst_panel_median_y)`.
+    TUYỆT ĐỐI KHÔNG dán đè lên:
       - Viền đen hoặc bầu trời/nền lạnh ngoài giàn pin (`mean_gray < 32` hoặc `dark_ratio > 0.15`).
-      - Lối đi đất trống / sỏi cát bị nắng đốt nóng rực màu vàng sáng (`G > 120` & `R > 180` trong bảng màu Ironbow).
-      - Rìa vắt ngang nửa tấm pin - nửa đường đất (`std_gray > 42.0`).
+      - Lối đi đất trống / sỏi cát bị nắng đốt nóng rực màu vàng sáng (`G > 125` & `R > 185`).
+      - Rìa vắt ngang nửa tấm pin - nửa đường đất (`std_gray > 38.0`).
     """
     h, w = dst_img.shape[:2]
     x0 = max(0, int(math.floor(dst_pts[:, 0].min())))
@@ -312,7 +435,7 @@ def is_valid_ironbow_panel_surface(dst_img: np.ndarray, dst_pts: np.ndarray) -> 
     x1 = min(w, int(math.ceil(dst_pts[:, 0].max())))
     y1 = min(h, int(math.ceil(dst_pts[:, 1].max())))
     if (x1 - x0) < 6 or (y1 - y0) < 6:
-        return False
+        return False, 0.0
 
     roi = dst_img[y0:y1, x0:x1]
     poly_mask = np.zeros((y1 - y0, x1 - x0), dtype=np.uint8)
@@ -320,7 +443,7 @@ def is_valid_ironbow_panel_surface(dst_img: np.ndarray, dst_pts: np.ndarray) -> 
     cv2.fillConvexPoly(poly_mask, local_poly, 255)
     pix = roi[poly_mask > 0]
     if pix.shape[0] < 25:
-        return False
+        return False, 0.0
 
     b = pix[:, 0].astype(np.float32)
     g = pix[:, 1].astype(np.float32)
@@ -328,138 +451,195 @@ def is_valid_ironbow_panel_surface(dst_img: np.ndarray, dst_pts: np.ndarray) -> 
     gray = 0.114 * b + 0.587 * g + 0.299 * r
 
     if float(gray.mean()) < 32.0:
-        return False
+        return False, 0.0
     if float(np.mean(np.maximum(np.maximum(b, g), r) < 25.0)) > 0.15:
-        return False
-    if float(gray.std()) > 42.0:
-        return False
+        return False, 0.0
+    if float(gray.std()) > 38.0:
+        return False, 0.0
 
-    # Nhận diện bảng màu giả nhiệt Ironbow (kênh R và B chênh lệch rõ so với ảnh xám WhiteHot)
     if float(np.mean(np.abs(r - b))) > 8.0:
-        # Đất trống nắng gắt trên Ironbow có màu vàng tươi/trắng vàng (R cao > 180 và G cao > 120),
-        # trong khi mặt kính tấm pin bình thường có màu tím/magenta (G rất thấp, trung vị ~20-85).
-        hot_soil_ratio = float(np.mean((g > 120.0) & (r > 180.0)))
+        hot_soil_ratio = float(np.mean((g > 125.0) & (r > 185.0)))
         if hot_soil_ratio > 0.12 or float(np.median(g)) > 105.0:
-            return False
+            return False, 0.0
 
+    return True, float(np.median(gray))
+
+
+def _warp_and_blend_calibrated_donor(
+    dst_img: np.ndarray,
+    dst_pts: np.ndarray,
+    dst_panel_y: float,
+    donor: OBBPatchDonor,
+    ironbow_lut: np.ndarray,
+    np_rng: np.random.Generator,
+) -> bool:
+    """
+    Chiếu Affine đẳng hướng (`shear=0`, `perspective=0`) và hòa trộn bức xạ tương đối `ΔY = Y_donor - Y_panel_src`
+    dọc theo đường cong `Ironbow LUT`:
+      - Khắc phục triệt để lỗi lệch thang màu AGC (ví dụ: mẫu `ModuleOpenCircuit` cắt từ ảnh `42M` có nền tím
+        `Y_src~76` khi dán sang ảnh `31M` có nền cam `Y_dst~112` sẽ tự động cộng `ΔY` lên mức cam vàng ấm `Y~150`
+        thay vì giữ nguyên `Y~118` bị trùng màu với tấm pin lành ở `31M`).
+      - Tách riêng tần số cao `detail_bgr` để bảo toàn sắc nét 100% đường gân tế bào quang điện và viền khung nhôm.
+    """
+    h, w = dst_img.shape[:2]
+    M = cv2.getAffineTransform(donor.local_corners_px[:3], dst_pts[:3])
+
+    bx0 = max(0, int(math.floor(dst_pts[:, 0].min())) - 6)
+    by0 = max(0, int(math.floor(dst_pts[:, 1].min())) - 6)
+    bx1 = min(w, int(math.ceil(dst_pts[:, 0].max())) + 6)
+    by1 = min(h, int(math.ceil(dst_pts[:, 1].max())) + 6)
+    bw_sub, bh_sub = bx1 - bx0, by1 - by0
+    if bw_sub <= 2 or bh_sub <= 2:
+        return False
+
+    M_sub = M.copy()
+    M_sub[0, 2] -= float(bx0)
+    M_sub[1, 2] -= float(by0)
+
+    warped_bgr = cv2.warpAffine(
+        donor.patch_bgr,
+        M_sub,
+        (bw_sub, bh_sub),
+        flags=cv2.INTER_LINEAR,
+        borderMode=cv2.BORDER_REPLICATE,
+    )
+    warped_alpha = cv2.warpAffine(
+        donor.patch_alpha,
+        M_sub,
+        (bw_sub, bh_sub),
+        flags=cv2.INTER_LINEAR,
+        borderMode=cv2.BORDER_CONSTANT,
+        borderValue=0.0,
+    )
+
+    warped_f = warped_bgr.astype(np.float32)
+    smooth_f = cv2.GaussianBlur(warped_f, (7, 7), 1.6)
+    detail_bgr = warped_f - smooth_f
+    warped_y = compute_ironbow_luminance(smooth_f)
+    delta_y = warped_y - float(donor.src_panel_y)
+
+    if donor.cls_id == 3:
+        # ModuleOpenCircuit: toàn bộ bề mặt module ấm đồng nhất cao hơn mặt kính lân cận ΔY ∈ [+24, +52]
+        scale_dy = float(np_rng.uniform(0.88, 1.10))
+        shifted_dy = np.maximum(delta_y * scale_dy, 24.0)
+        target_y = np.clip(dst_panel_y + shifted_dy, 0.0, 222.0)
+    else:
+        # MultiHotSpot / Bypass: phần cell nguội khớp mượt với nền dãy pin đích, phần điểm nóng giữ đỉnh nhiệt cao
+        scale_dy = float(np_rng.uniform(0.92, 1.08))
+        shifted_y = dst_panel_y + delta_y * scale_dy
+        hot_w = np.clip((warped_y - 165.0) / 45.0, 0.0, 1.0)
+        target_y = np.clip((1.0 - hot_w) * shifted_y + hot_w * np.maximum(shifted_y, warped_y), 0.0, 255.0)
+
+    lut_bgr = ironbow_lut[np.clip(np.round(target_y), 0, 255).astype(np.int32)].astype(np.float32)
+    calibrated_bgr = np.clip(lut_bgr + 0.85 * detail_bgr, 0.0, 255.0)
+
+    a3 = np.clip(warped_alpha[:, :, None], 0.0, 1.0)
+    sub_dst = dst_img[by0:by1, bx0:bx1].astype(np.float32)
+    blended = a3 * calibrated_bgr + (1.0 - a3) * sub_dst
+    dst_img[by0:by1, bx0:bx1] = np.clip(blended, 0.0, 255.0).astype(np.uint8)
+    assert max_orthogonal_angle_deviation_deg(dst_pts) < 1e-2, "Vi phạm góc vuông 90° OBB!"
     return True
 
 
 def paste_obb_donor_onto_image(
     dst_img: np.ndarray,
     existing_items: List[Tuple[int, np.ndarray]],
-    donor: OBBPatchDonor,
+    donors_pool: Sequence[OBBPatchDonor],
     dst_agl_m: float,
     dominant_ang_deg: Optional[float],
+    ironbow_lut: np.ndarray,
     rng: random.Random,
     np_rng: np.random.Generator,
-    max_trials: int = 70,
-) -> bool:
+    cluster_size: int = 1,
+    max_trials: int = 75,
+) -> int:
     """
-    Dán 1 mẫu `OBBPatchDonor` lên `dst_img` bằng phép biến đổi đồng dạng đẳng hướng
-    (`shear=0`, `perspective=0`, góc vuông 90.000°), ưu tiên đặt dọc theo trục dãy bàn pin
-    hiện hữu và kiểm tra phổ màu Ironbow để không bao giờ dán nhầm ra lối đi đất nóng.
+    Dán `cluster_size` tấm pin lỗi liền kề dọc theo trục hàng pin `v_vec` (`shear=0`, `perspective=0`, góc vuông 90°):
+      - Với `3: ModuleOpenCircuit`, `cluster_size ∈ {2, 3}` mô phỏng chính xác hiện tượng hở mạch chuỗi/cụm module
+        liền kề ngoài thực địa (như các ảnh `0119_T`, `0192_T`, `0184_T`), thay vì dán 1 ô lẻ loi phi vật lý.
+      - Trả về số lượng hộp đã dán thành công (`0 .. cluster_size`).
     """
+    if not donors_pool:
+        return 0
     h, w = dst_img.shape[:2]
-    agl_ratio = float(np.clip(donor.agl_m / max(dst_agl_m, 15.0), 0.78, 1.38))
+    lead_donor = rng.choice(donors_pool)
+    agl_ratio = float(np.clip(lead_donor.agl_m / max(dst_agl_m, 15.0), 0.78, 1.38))
     iso_scale = agl_ratio * float(rng.uniform(0.96, 1.04))
 
-    dst_long = donor.box_w_px * iso_scale
-    dst_short = donor.box_h_px * iso_scale
+    dst_long = lead_donor.box_w_px * iso_scale
+    dst_short = lead_donor.box_h_px * iso_scale
 
     base_ang = dominant_ang_deg if dominant_ang_deg is not None else -88.0
     flip_180 = 180.0 if rng.random() < 0.5 else 0.0
-    dst_ang = base_ang + flip_180 + float(rng.uniform(-1.8, 1.8))
+    dst_ang = base_ang + flip_180 + float(rng.uniform(-1.2, 1.2))
 
     rad = math.radians(base_ang)
     u_vec = np.array([math.cos(rad), math.sin(rad)], dtype=np.float32)    # trục cạnh dài tấm pin
     v_vec = np.array([-math.sin(rad), math.cos(rad)], dtype=np.float32)   # trục kéo dài của hàng pin
 
-    # Ưu tiên 1: Sinh ứng viên tâm (cx, cy) trượt dọc theo hàng pin từ các tấm hiện có trên ảnh
     candidate_centers: List[Tuple[float, float]] = []
     if existing_items:
         anchor_centers = [pts.mean(axis=0) for _, pts in existing_items]
-        for _ in range(max_trials // 2 + 10):
+        for _ in range(max_trials // 2 + 12):
             ac = anchor_centers[rng.randrange(len(anchor_centers))]
-            k_col = rng.choice([-6, -5, -4, -3, -2, -1, 1, 2, 3, 4, 5, 6])
-            m_row = rng.choice([0, 0, 0, -1, 1])
-            step_v = float(k_col) * dst_short * float(rng.uniform(1.02, 1.07))
+            k_col = rng.choice([-6, -5, -4, -3, -2, 2, 3, 4, 5, 6])
+            m_row = rng.choice([0, 0, -1, 1])
+            step_v = float(k_col) * dst_short * float(rng.uniform(1.03, 1.07))
             step_u = float(m_row) * dst_long * float(rng.uniform(1.01, 1.05))
             pos = ac + step_v * v_vec + step_u * u_vec
-            jx = float(rng.uniform(-1.5, 1.5))
-            jy = float(rng.uniform(-1.5, 1.5))
-            candidate_centers.append((float(pos[0] + jx), float(pos[1] + jy)))
+            candidate_centers.append((float(pos[0] + rng.uniform(-1.2, 1.2)), float(pos[1] + rng.uniform(-1.2, 1.2))))
 
-    # Ưu tiên 2: Ứng viên ngẫu nhiên (dành cho ảnh Normal hoặc khi hàng neo đã kín) nhưng vẫn phải qua cổng phổ màu kính pin
     while len(candidate_centers) < max_trials:
-        candidate_centers.append((float(rng.uniform(0.12 * w, 0.88 * w)), float(rng.uniform(0.12 * h, 0.88 * h))))
+        candidate_centers.append((float(rng.uniform(0.14 * w, 0.86 * w)), float(rng.uniform(0.14 * h, 0.86 * h))))
 
-    expanded_existing = [expand_polygon_from_center(pts, scale=1.16) for _, pts in existing_items]
+    expanded_existing = [expand_polygon_from_center(pts, scale=1.14) for _, pts in existing_items]
+    col_pitch = dst_short * float(rng.uniform(1.03, 1.07))
 
-    for cx, cy in candidate_centers[:max_trials]:
-        dst_pts = build_oriented_rect_points(cx, cy, dst_long, dst_short, dst_ang)
+    # Ưu tiên thử dán đủ cụm `cluster_size` tấm liền kề trước; nếu chật chỗ mới lùi xuống 1 tấm
+    target_sizes = [cluster_size, 1] if cluster_size > 1 else [1]
+    for req_k in target_sizes:
+        for cx, cy in candidate_centers[:max_trials]:
+            base_c = np.array([cx, cy], dtype=np.float32)
+            slot_specs: List[Tuple[np.ndarray, float]] = []
+            valid_cluster = True
 
-        if (
-            dst_pts[:, 0].min() < 4.0
-            or dst_pts[:, 0].max() > (w - 5.0)
-            or dst_pts[:, 1].min() < 4.0
-            or dst_pts[:, 1].max() > (h - 5.0)
-        ):
-            continue
+            for j in range(req_k):
+                cj = base_c + float(j) * col_pitch * v_vec
+                pts_j = build_oriented_rect_points(float(cj[0]), float(cj[1]), dst_long, dst_short, dst_ang)
+                if (
+                    pts_j[:, 0].min() < 4.0
+                    or pts_j[:, 0].max() > (w - 5.0)
+                    or pts_j[:, 1].min() < 4.0
+                    or pts_j[:, 1].max() > (h - 5.0)
+                ):
+                    valid_cluster = False
+                    break
 
-        cand_expanded = expand_polygon_from_center(dst_pts, scale=1.12)
-        if any(polygons_intersect(cand_expanded, ex_poly) for ex_poly in expanded_existing):
-            continue
+                exp_j = expand_polygon_from_center(pts_j, scale=1.08)
+                if any(polygons_intersect(exp_j, ex_poly) for ex_poly in expanded_existing):
+                    valid_cluster = False
+                    break
 
-        # Cổng kiểm định vật lý Ironbow: chỉ chấp nhận vùng bề mặt kính tấm pin, loại trừ đường đất nắng nóng
-        if not is_valid_ironbow_panel_surface(dst_img, dst_pts):
-            continue
+                ok_surf, panel_y = is_valid_ironbow_panel_surface(dst_img, pts_j)
+                if not ok_surf:
+                    valid_cluster = False
+                    break
+                slot_specs.append((pts_j, panel_y))
 
-        # Biến đổi đồng dạng chính xác từ 3 đỉnh chữ nhật nguồn sang 3 đỉnh chữ nhật đích
-        M = cv2.getAffineTransform(donor.local_corners_px[:3], dst_pts[:3])
+            if not valid_cluster or len(slot_specs) < req_k:
+                continue
 
-        bx0 = max(0, int(math.floor(dst_pts[:, 0].min())) - 6)
-        by0 = max(0, int(math.floor(dst_pts[:, 1].min())) - 6)
-        bx1 = min(w, int(math.ceil(dst_pts[:, 0].max())) + 6)
-        by1 = min(h, int(math.ceil(dst_pts[:, 1].max())) + 6)
-        bw_sub, bh_sub = bx1 - bx0, by1 - by0
-        if bw_sub <= 2 or bh_sub <= 2:
-            continue
+            pasted_now = 0
+            for j, (pts_j, panel_y) in enumerate(slot_specs):
+                d_j = lead_donor if j == 0 else rng.choice(donors_pool)
+                if _warp_and_blend_calibrated_donor(dst_img, pts_j, panel_y, d_j, ironbow_lut, np_rng):
+                    existing_items.append((d_j.cls_id, pts_j))
+                    expanded_existing.append(expand_polygon_from_center(pts_j, scale=1.14))
+                    pasted_now += 1
+            if pasted_now > 0:
+                return pasted_now
 
-        M_sub = M.copy()
-        M_sub[0, 2] -= float(bx0)
-        M_sub[1, 2] -= float(by0)
-
-        warped_bgr = cv2.warpAffine(
-            donor.patch_bgr,
-            M_sub,
-            (bw_sub, bh_sub),
-            flags=cv2.INTER_LINEAR,
-            borderMode=cv2.BORDER_REPLICATE,
-        )
-        warped_alpha = cv2.warpAffine(
-            donor.patch_alpha,
-            M_sub,
-            (bw_sub, bh_sub),
-            flags=cv2.INTER_LINEAR,
-            borderMode=cv2.BORDER_CONSTANT,
-            borderValue=0.0,
-        )
-
-        # Điều chỉnh nhẹ độ sáng tổng thể ±4% giữ nguyên phổ màu nhiệt Ironbow
-        gain = float(np_rng.uniform(0.96, 1.04))
-        warped_bgr = np.clip(warped_bgr.astype(np.float32) * gain, 0.0, 255.0)
-
-        a3 = np.clip(warped_alpha[:, :, None], 0.0, 1.0)
-        sub_dst = dst_img[by0:by1, bx0:bx1].astype(np.float32)
-        blended = a3 * warped_bgr + (1.0 - a3) * sub_dst
-        dst_img[by0:by1, bx0:bx1] = np.clip(blended, 0.0, 255.0).astype(np.uint8)
-
-        assert max_orthogonal_angle_deviation_deg(dst_pts) < 1e-2, "Vi phạm góc vuông 90° OBB!"
-        existing_items.append((donor.cls_id, dst_pts))
-        return True
-
-    return False
+    return 0
 
 
 def copy_split_pair(src_img: Path, src_lbl: Path, dst_split_dir: Path) -> None:
@@ -539,7 +719,11 @@ def create_rescaled_42m_rgb_eval(
 
 
 def count_split_boxes(lbl_dir: Path, num_classes: int) -> dict:
-    img_files = list((lbl_dir.parent / "images").glob("*")) if (lbl_dir.parent / "images").exists() else []
+    img_files = (
+        [p for p in (lbl_dir.parent / "images").iterdir() if p.is_file() and p.suffix.lower() in (".jpg", ".jpeg", ".png")]
+        if (lbl_dir.parent / "images").exists()
+        else []
+    )
     cls_counts = Counter()
     empty_files = 0
     for txt_p in sorted(lbl_dir.glob("*.txt")):
@@ -549,7 +733,7 @@ def count_split_boxes(lbl_dir: Path, num_classes: int) -> dict:
             continue
         for ln in lines:
             parts = ln.split()
-            if len(parts) == 9:
+            if len(parts) in (5, 9):
                 cls_counts[int(parts[0])] += 1
     return {
         "images": len(img_files),
@@ -640,8 +824,8 @@ def prepare_ai2a_rgb(out_base: Path, make_zips: bool = True) -> dict:
                 copy_split_pair(img_p, lbl_dir / f"{img_p.stem}.txt", sub_dir / split)
 
     n_42m_sim = create_rescaled_42m_rgb_eval(
-        tn19_test_31m_imgs,
-        AI2A_SRC_DIR / "test" / "labels",
+        [full_dir / "test_31m" / "images" / p.name for p in tn19_test_31m_imgs],
+        full_dir / "test_31m" / "labels",
         full_dir / "test_42m",
         scale_factor=31.0 / 42.0,
     )
@@ -694,101 +878,192 @@ def generate_copypaste_train_set(
     dst_train_dir: Path,
     meta_by_name: Dict[str, dict],
     n_aug_images: int,
+    n_agc_images: int,
     seed: int = SEED,
 ) -> dict:
     """
-    Sao chép ảnh `src_train` sang `dst_train` và sinh thêm `n_aug_images` ảnh nhân bản xoay
-    `OBB Copy-Paste` cho 2 lớp hiếm (`3: ModuleOpenCircuit`, `2: Bypass`) không rò rỉ dữ liệu.
+    Sao chép ảnh `src_train` sang `dst_train` và thực hiện 02 phép tăng cường vật lý không rò rỉ dữ liệu:
+      1) `Ironbow ΔY Contiguous OBB Copy-Paste` (`n_aug_images` ảnh):
+         - Dán theo cụm liền kề `2-3` module dọc hàng pin cho `3: ModuleOpenCircuit` (hiệu chỉnh độ chênh nhiệt
+           tương đối `ΔY` theo `Ironbow LUT`, giữ tỷ lệ nhân bản vừa phải `~3.5x-7.5x` để chống học vẹt mẫu gốc).
+         - Dán bổ trợ có kiểm soát cho `1: MultiHotSpot` và `2: Bypass`.
+      2) `Ironbow AGC Window-Shift Augmentation` (`n_agc_images` ảnh):
+         - Biến đổi đơn điệu phổ chói Ironbow trên các ảnh `Normal (CoA 1)` rỗng và ảnh có lỗi điểm nóng từ `src_train`
+           để dạy mạng bất biến với hiệu ứng tự động căng tương phản vàng cam (AGC) khi bay qua vùng nền lạnh.
     """
     rng = random.Random(seed)
     np_rng = np.random.default_rng(seed)
 
-    img_files = sorted(src_train_img_dir.glob("*"))
+    img_files = [
+        p for p in sorted(src_train_img_dir.glob("*"))
+        if p.suffix.lower() in (".jpg", ".jpeg", ".png")
+    ]
     for img_p in img_files:
         copy_split_pair(img_p, src_train_lbl_dir / f"{img_p.stem}.txt", dst_train_dir)
 
+    ironbow_lut = build_empirical_ironbow_lut(src_train_img_dir)
     donors = extract_rare_class_donors(src_train_img_dir, src_train_lbl_dir, meta_by_name, rng=rng)
-    oc_donors = donors.get(3, [])
+    mh_donors = donors.get(1, [])
     bp_donors = donors.get(2, [])
-    print(f"  [Donor Bank] Trích xuất từ Train: ModuleOpenCircuit={len(oc_donors)} mẫu, Bypass={len(bp_donors)} mẫu")
+    oc_donors = donors.get(3, [])
+    print(
+        f"  [Donor Bank] Trích xuất từ Train: ModuleOpenCircuit={len(oc_donors)}, "
+        f"Bypass={len(bp_donors)}, MultiHotSpot={len(mh_donors)}"
+    )
 
-    if not oc_donors:
-        return {"augmented_images_created": 0, "pasted_ModuleOpenCircuit": 0, "pasted_Bypass": 0}
-
-    # Chọn ảnh nền nhận từ các dải bay DJI_ZH20T có ít hộp lỗi (<= 8 hộp) trên đủ 3 độ cao 31M/35M/42M
-    recipients_by_tier: Dict[str, List[Path]] = defaultdict(list)
-    for img_p in img_files:
-        m = meta_by_name.get(img_p.name, {})
-        if m.get("uav_camera_model", "DJI_ZH20T") != "DJI_ZH20T":
-            continue
-        n_boxes = int(m.get("num_fault_boxes", 0))
-        if n_boxes > 8:
-            continue
-        agl = float(m.get("recorded_agl_m", 35.0))
-        tier = "31m" if agl < 33.0 else ("35m" if agl < 38.5 else "42m")
-        recipients_by_tier[tier].append(img_p)
-
-    # Cân bằng số lượng ảnh nhận trên cả 3 tầng 31m, 35m, 42m
-    chosen_recipients: List[Path] = []
-    tiers_avail = sorted(recipients_by_tier.keys())
-    per_tier_quota = max(1, int(math.ceil(n_aug_images / max(len(tiers_avail), 1))))
-    for t in tiers_avail:
-        pool = recipients_by_tier[t]
-        if not pool:
-            continue
-        for i in range(per_tier_quota):
-            chosen_recipients.append(pool[(i * 7 + seed) % len(pool)])
-    rng.shuffle(chosen_recipients)
-    chosen_recipients = chosen_recipients[:n_aug_images]
-
-    created_imgs = 0
+    created_cp_imgs = 0
+    created_agc_imgs = 0
     pasted_counts = Counter()
 
-    for idx, rec_img_p in enumerate(chosen_recipients):
-        img = cv2.imread(str(rec_img_p))
-        if img is None:
-            continue
-        h, w = img.shape[:2]
-        lbl_p = src_train_lbl_dir / f"{rec_img_p.stem}.txt"
-        items = parse_yolo_obb_file(lbl_p, w, h)
-        dom_ang = estimate_dominant_long_edge_angle_deg(items)
-        dst_agl = float(meta_by_name.get(rec_img_p.name, {}).get("recorded_agl_m", 35.0))
+    # --- PHẦN 1: IRONBOW ΔY CONTIGUOUS OBB COPY-PASTE ---
+    if oc_donors and n_aug_images > 0:
+        recipients_by_tier: Dict[str, List[Path]] = defaultdict(list)
+        for img_p in img_files:
+            m = meta_by_name.get(img_p.name, {})
+            if m.get("uav_camera_model", "DJI_ZH20T") != "DJI_ZH20T":
+                continue
+            n_boxes = int(m.get("num_fault_boxes", 0))
+            if n_boxes > 8:
+                continue
+            agl = float(m.get("recorded_agl_m", 35.0))
+            tier = "31m" if agl < 33.0 else ("35m" if agl < 38.5 else "42m")
+            recipients_by_tier[tier].append(img_p)
 
-        # Mỗi ảnh tăng cường dán 1-2 tấm ModuleOpenCircuit và 1-2 tấm Bypass
-        n_oc = rng.choice([1, 2, 2])
-        n_bp = rng.choice([1, 2]) if bp_donors else 0
+        # Phân bổ trọng số ưu tiên tầng 42m (45%) & 35m (35%) & 31m (20%) khớp phân bố quy mô vật lý
+        tier_weights = [("42m", 0.45), ("35m", 0.35), ("31m", 0.20)]
+        chosen_recipients: List[Path] = []
+        for t_name, w_ratio in tier_weights:
+            pool = recipients_by_tier.get(t_name, [])
+            if not pool:
+                continue
+            q = max(1, int(round(n_aug_images * w_ratio)))
+            for i in range(q + 4):
+                chosen_recipients.append(pool[(i * 7 + seed) % len(pool)])
+        rng.shuffle(chosen_recipients)
+        chosen_recipients = chosen_recipients[:n_aug_images]
 
-        pasted_any = False
-        for _ in range(n_oc):
-            d_oc = rng.choice(oc_donors)
-            if paste_obb_donor_onto_image(img, items, d_oc, dst_agl, dom_ang, rng, np_rng):
-                pasted_counts[3] += 1
-                pasted_any = True
+        for idx, rec_img_p in enumerate(chosen_recipients):
+            img = cv2.imread(str(rec_img_p))
+            if img is None:
+                continue
+            h, w = img.shape[:2]
+            lbl_p = src_train_lbl_dir / f"{rec_img_p.stem}.txt"
+            items = parse_yolo_obb_file(lbl_p, w, h)
+            dom_ang = estimate_dominant_long_edge_angle_deg(items)
+            dst_agl = float(meta_by_name.get(rec_img_p.name, {}).get("recorded_agl_m", 35.0))
 
-        for _ in range(n_bp):
-            d_bp = rng.choice(bp_donors)
-            if paste_obb_donor_onto_image(img, items, d_bp, dst_agl, dom_ang, rng, np_rng):
-                pasted_counts[2] += 1
-                pasted_any = True
+            pasted_any = False
+            # Dán 1 cụm liền kề 2 tấm (hoặc 3 tấm ở 42m) cho ModuleOpenCircuit trên 75% ảnh CP
+            if rng.random() < 0.78:
+                c_sz = rng.choice([2, 2, 3]) if dst_agl >= 34.0 else rng.choice([1, 2])
+                n_added_oc = paste_obb_donor_onto_image(
+                    img, items, oc_donors, dst_agl, dom_ang, ironbow_lut, rng, np_rng, cluster_size=c_sz
+                )
+                if n_added_oc > 0:
+                    pasted_counts[3] += n_added_oc
+                    pasted_any = True
 
-        if pasted_any:
-            out_stem = f"{rec_img_p.stem}_cpaug{idx:04d}"
-            out_img_p = dst_train_dir / "images" / f"{out_stem}.jpg"
-            out_lbl_p = dst_train_dir / "labels" / f"{out_stem}.txt"
-            cv2.imwrite(str(out_img_p), img, [int(cv2.IMWRITE_JPEG_QUALITY), 95])
-            out_lbl_p.write_text(format_yolo_obb_lines(items, w, h), encoding="utf-8")
-            created_imgs += 1
+            # Dán bổ trợ 1 mẫu MultiHotSpot (lớp khó dễ nhầm với SingleHotSpot)
+            if mh_donors and rng.random() < 0.75:
+                n_added_mh = paste_obb_donor_onto_image(
+                    img, items, mh_donors, dst_agl, dom_ang, ironbow_lut, rng, np_rng, cluster_size=1
+                )
+                if n_added_mh > 0:
+                    pasted_counts[1] += n_added_mh
+                    pasted_any = True
+
+            # Dán nhẹ 0-1 mẫu Bypass
+            if bp_donors and rng.random() < 0.55:
+                n_added_bp = paste_obb_donor_onto_image(
+                    img, items, bp_donors, dst_agl, dom_ang, ironbow_lut, rng, np_rng, cluster_size=1
+                )
+                if n_added_bp > 0:
+                    pasted_counts[2] += n_added_bp
+                    pasted_any = True
+
+            if pasted_any:
+                out_stem = f"{rec_img_p.stem}_cpaug{idx:04d}"
+                out_img_p = dst_train_dir / "images" / f"{out_stem}.jpg"
+                out_lbl_p = dst_train_dir / "labels" / f"{out_stem}.txt"
+                cv2.imwrite(str(out_img_p), img, [int(cv2.IMWRITE_JPEG_QUALITY), 95])
+                out_lbl_p.write_text(format_yolo_obb_lines(items, w, h), encoding="utf-8")
+                created_cp_imgs += 1
+
+    # --- PHẦN 2: IRONBOW AGC WINDOW-SHIFT AUGMENTATION (CHỐNG BÁO ĐỘNG GIẢ VÙNG CĂNG MÀU AGC) ---
+    if n_agc_images > 0:
+        empty_pool: List[Path] = []
+        pos_dark_pool: List[Path] = []
+        for img_p in img_files:
+            lbl_p = src_train_lbl_dir / f"{img_p.stem}.txt"
+            has_lbl = lbl_p.exists() and bool(lbl_p.read_text(encoding="utf-8").strip())
+            if not has_lbl:
+                empty_pool.append(img_p)
+            else:
+                m = meta_by_name.get(img_p.name, {})
+                # Ưu tiên các khung hình có SingleHotSpot / MultiHotSpot ở nền tím/đỏ cam (TN19 35M/42M, TT12, BIM2)
+                if int(m.get("cnt_SingleHotSpot", 0)) + int(m.get("cnt_MultiHotSpot", 0)) > 0:
+                    pos_dark_pool.append(img_p)
+
+        n_empty_target = n_agc_images // 2 if empty_pool else 0
+        n_pos_target = n_agc_images - n_empty_target
+
+        agc_jobs: List[Tuple[Path, bool]] = []
+        for i in range(n_empty_target):
+            agc_jobs.append((empty_pool[(i * 3 + seed) % len(empty_pool)], True))
+        if pos_dark_pool:
+            rng.shuffle(pos_dark_pool)
+            for i in range(n_pos_target):
+                agc_jobs.append((pos_dark_pool[i % len(pos_dark_pool)], False))
+
+        for idx, (src_p, is_empty_frame) in enumerate(agc_jobs):
+            im = cv2.imread(str(src_p))
+            if im is None:
+                continue
+            h, w = im.shape[:2]
+            items = [] if is_empty_frame else parse_yolo_obb_file(src_train_lbl_dir / f"{src_p.stem}.txt", w, h)
+
+            gamma = float(rng.uniform(0.54, 0.72))
+            gain = float(rng.uniform(0.80, 0.92))
+            offset = float(rng.uniform(0.13, 0.24))
+            aug_im = apply_ironbow_agc_window_shift(im, ironbow_lut, gamma=gamma, gain=gain, offset=offset)
+
+            # Lật gương bảo toàn tuyệt đối góc vuông 90° OBB để đa dạng hóa bố cục dãy pin
+            do_fliplr = rng.random() < 0.5
+            do_flipud = rng.random() < 0.5
+            if do_fliplr:
+                aug_im = cv2.flip(aug_im, 1)
+                for k_it, (cid, pts) in enumerate(items):
+                    p2 = pts.copy()
+                    p2[:, 0] = float(w) - p2[:, 0]
+                    items[k_it] = (cid, order_box_points_clockwise(p2))
+            if do_flipud:
+                aug_im = cv2.flip(aug_im, 0)
+                for k_it, (cid, pts) in enumerate(items):
+                    p2 = pts.copy()
+                    p2[:, 1] = float(h) - p2[:, 1]
+                    items[k_it] = (cid, order_box_points_clockwise(p2))
+
+            out_stem = f"{src_p.stem}_agcaug{idx:04d}"
+            cv2.imwrite(str(dst_train_dir / "images" / f"{out_stem}.jpg"), aug_im, [int(cv2.IMWRITE_JPEG_QUALITY), 95])
+            (dst_train_dir / "labels" / f"{out_stem}.txt").write_text(
+                format_yolo_obb_lines(items, w, h) if items else "",
+                encoding="utf-8",
+            )
+            created_agc_imgs += 1
 
     return {
-        "augmented_images_created": created_imgs,
+        "augmented_copypaste_images": created_cp_imgs,
+        "augmented_agc_window_images": created_agc_imgs,
+        "augmented_images_created": created_cp_imgs + created_agc_imgs,
         "pasted_ModuleOpenCircuit": int(pasted_counts[3]),
         "pasted_Bypass": int(pasted_counts[2]),
+        "pasted_MultiHotSpot": int(pasted_counts[1]),
     }
 
 
 def prepare_ai2b_thermal(out_base: Path, make_zips: bool = True) -> dict:
     print("\n=================================================================")
-    print("[2/2] Chuẩn bị bộ dữ liệu AI 2B (Thermal 4-Class OBB + Copy-Paste)")
+    print("[2/2] Chuẩn bị bộ dữ liệu AI 2B (Thermal 4-Class OBB + Ironbow ΔY Copy-Paste)")
     print("=================================================================")
     rng = random.Random(SEED)
 
@@ -804,20 +1079,27 @@ def prepare_ai2b_thermal(out_base: Path, make_zips: bool = True) -> dict:
             shutil.rmtree(d)
         d.mkdir(parents=True, exist_ok=True)
 
-    # 1. Copy valid & test cho Full + chia test bao phủ 100% 476 ảnh theo tầng độ cao thực tế (20m, 31m, 35m, 42m)
+    # 1. Copy valid & test cho Full + chia tập đánh giá phân tách rõ:
+    #    - 3 độ cao chuẩn cùng cảm biến DJI_ZH20T: `test_31m` (272 ảnh), `test_35m` (65 ảnh), `test_42m` (72 ảnh TN19 42M)
+    #    - 2 tập kiểm thử chéo trang trại / chéo cảm biến: `test_39m_tt12` (56 ảnh TT12 39M), `test_20m` (11 ảnh BIM2 M2EA 20M)
+    #    Tổng cộng: 11 + 272 + 65 + 72 + 56 = 476 ảnh (bao phủ 100% tập Test độc lập cách ly 15m).
     for split in ("valid", "test"):
         img_files = sorted((AI2B_SRC_DIR / split / "images").glob("*"))
         lbl_dir = AI2B_SRC_DIR / split / "labels"
         for img_p in img_files:
             copy_split_pair(img_p, lbl_dir / f"{img_p.stem}.txt", full_dir / split)
             if split == "test":
-                agl = float(meta_by_name.get(img_p.name, {}).get("recorded_agl_m", 35.0))
+                m_info = meta_by_name.get(img_p.name, {})
+                agl = float(m_info.get("recorded_agl_m", 35.0))
+                plant = m_info.get("plant_code", "TN19")
                 if agl < 25.0:
                     copy_split_pair(img_p, lbl_dir / f"{img_p.stem}.txt", full_dir / "test_20m")
                 elif 25.0 <= agl < 33.0:
                     copy_split_pair(img_p, lbl_dir / f"{img_p.stem}.txt", full_dir / "test_31m")
                 elif 33.0 <= agl < 38.0:
                     copy_split_pair(img_p, lbl_dir / f"{img_p.stem}.txt", full_dir / "test_35m")
+                elif plant == "TT12":
+                    copy_split_pair(img_p, lbl_dir / f"{img_p.stem}.txt", full_dir / "test_39m_tt12")
                 else:
                     copy_split_pair(img_p, lbl_dir / f"{img_p.stem}.txt", full_dir / "test_42m")
 
@@ -851,24 +1133,26 @@ def prepare_ai2b_thermal(out_base: Path, make_zips: bool = True) -> dict:
         for img_p in sorted(chosen):
             copy_split_pair(img_p, lbl_dir / f"{img_p.stem}.txt", sub_dir / sub_target_name)
 
-    # 3. Sinh OBB Copy-Paste cho cả Subset30 (`train_copypaste`) và Full (`train`)
-    print("  -> Đang sinh OBB Copy-Paste cho Subset 30% (`train_copypaste`)...")
+    # 3. Sinh Ironbow ΔY Contiguous Copy-Paste + AGC Window-Shift cho cả Subset30 và Full
+    print("  -> Đang sinh Ironbow ΔY Copy-Paste + AGC Shift cho Subset 30% (`train_copypaste`)...")
     sub_cp_stats = generate_copypaste_train_set(
         sub_dir / "train_raw" / "images",
         sub_dir / "train_raw" / "labels",
         sub_dir / "train_copypaste",
         meta_by_name,
-        n_aug_images=96,
+        n_aug_images=48,
+        n_agc_images=28,
         seed=SEED,
     )
 
-    print("  -> Đang sinh OBB Copy-Paste cho Full Train (`ai2b_thermal_full_copypaste/train`)...")
+    print("  -> Đang sinh Ironbow ΔY Copy-Paste + AGC Shift cho Full Train (`ai2b_thermal_full_copypaste/train`)...")
     full_cp_stats = generate_copypaste_train_set(
         AI2B_SRC_DIR / "train" / "images",
         AI2B_SRC_DIR / "train" / "labels",
         full_dir / "train",
         meta_by_name,
-        n_aug_images=300,
+        n_aug_images=110,
+        n_agc_images=90,
         seed=SEED,
     )
 
@@ -897,7 +1181,8 @@ def prepare_ai2b_thermal(out_base: Path, make_zips: bool = True) -> dict:
         "test/images",
         cls_names,
     )
-    for tier in ("20m", "31m", "35m", "42m"):
+    eval_tiers = ("20m", "31m", "35m", "42m", "39m_tt12")
+    for tier in eval_tiers:
         write_colab_yaml(
             full_dir / f"colab_eval_{tier}.yaml",
             "/content/ai2b_thermal_full_copypaste",
@@ -922,7 +1207,7 @@ def prepare_ai2b_thermal(out_base: Path, make_zips: bool = True) -> dict:
         },
         "full_copypaste": {
             sp: count_split_boxes(full_dir / sp / "labels", 4)
-            for sp in ("train", "valid", "test", "test_20m", "test_31m", "test_35m", "test_42m")
+            for sp in ("train", "valid", "test", "test_20m", "test_31m", "test_35m", "test_42m", "test_39m_tt12")
         },
         "full_copypaste_stats": full_cp_stats,
         "zips": zips,

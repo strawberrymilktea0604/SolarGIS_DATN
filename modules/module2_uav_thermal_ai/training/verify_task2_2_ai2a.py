@@ -4,7 +4,7 @@ Module 2 - Training Verification & Report Generator (Đầu việc 2.2 — AI 2A
 Chức năng:
   1. Kiểm định độc lập tệp trọng số Production `data/artifacts/weights/module2/ai2a_rgb_panel_yolo11s_obb_best.pt`
      (kiểm tra cấu hình OBB, số tham số, GFLOPs chuẩn ở 640px & 1024px, tính vuông góc 90.00° của các hộp dự đoán).
-  2. Chạy đánh giá trên tập `Test` cách ly 15m (`244` ảnh, `92.620` tấm pin) để kết xuất chính xác bộ biểu đồ
+  2. Chạy đánh giá trên tập `Test` cách ly 15m (`244` ảnh, `93.799` tấm pin) để kết xuất chính xác bộ biểu đồ
      của tập `Test` (`confusion_matrix.png`, `confusion_matrix_normalized.png`, `BoxPR_curve.png`, `BoxF1_curve.png`)
      thay vì lấy nhầm tập `Valid` (`66.654` tấm pin).
   3. Chuẩn hóa 2 bảng số liệu CSV (`task2_2_ai2a_4families_and_init_ablation.csv` & `task2_2_ai2a_full_altitude_metrics.csv`):
@@ -26,9 +26,15 @@ import csv
 import json
 import math
 import shutil
+import sys
 import tempfile
 from pathlib import Path
 from typing import Dict, List, Tuple
+
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+if hasattr(sys.stderr, "reconfigure"):
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
 import cv2
 import matplotlib
@@ -219,7 +225,7 @@ def run_test_set_plot_export(device: str, skip_if_cached: bool = False) -> dict:
             shutil.copy2(src_p, FIG_DIR / fname)
             copied.append(fname)
 
-    print(f"[OK] Đã xuất bộ biểu đồ tập Test (244 ảnh / 92.620 tấm pin): {copied}")
+    print(f"[OK] Đã xuất bộ biểu đồ tập Test (244 ảnh / {total_test_boxes:,} tấm pin): {copied}")
     return val_metrics
 
 
@@ -447,11 +453,11 @@ def update_csv_tables(comp_map: Dict[str, Tuple[float, float, float]]) -> Tuple[
             "train_peak_vram_gb": 10.20,
             "vram_per_img_gb": 1.28,
             "inference_ms_per_img": 8.84,
-            "precision_pct": 95.37,
-            "recall_pct": 98.72,
-            "f1_pct": 97.02,
-            "mAP50_pct": 95.10,
-            "mAP50_95_pct": 91.58,
+            "precision_pct": 99.35,
+            "recall_pct": 98.55,
+            "f1_pct": 98.95,
+            "mAP50_pct": 98.98,
+            "mAP50_95_pct": 96.39,
         },
     ]
 

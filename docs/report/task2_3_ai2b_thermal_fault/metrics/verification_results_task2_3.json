@@ -1,0 +1,90 @@
+{
+  "task": "2.3_ai2b_thermal_4class_obb",
+  "pipeline_revision": "v2_radiometric_cp_swa",
+  "production_weights": {
+    "path": "data/artifacts/weights/module2/ai2b_thermal_4class_yolo11s_obb_best.pt",
+    "val3cls_reference_path": "data/artifacts/weights/module2/ai2b_thermal_4class_yolo11s_obb_val3cls_only.pt",
+    "size_mb": 18.88,
+    "architecture": "YOLO11s-OBB (ProbIoU + ClassWeightedFocalBCE + Cosine-Trajectory SWA)",
+    "selected_checkpoint": "swa_best.pt (0.30*best_ep44 + 0.22*ep90 + 0.18*ep135 + 0.30*last_ep150)",
+    "swa_tensor_max_abs_diff": 0.0,
+    "params_M": 9.72,
+    "gflops_at_640": 22.54,
+    "imgsz": 640,
+    "max_det": 300,
+    "locked_shear": 0.0,
+    "locked_perspective": 0.0,
+    "classes": [
+      "SingleHotSpot",
+      "MultiHotSpot",
+      "Bypass",
+      "ModuleOpenCircuit"
+    ],
+    "recommended_worker_conf_range": [
+      0.35,
+      0.45
+    ]
+  },
+  "hardware_benchmark_env": "Google Colab Pro — NVIDIA L4 (24GB VRAM) + High-RAM (53GB)",
+  "overall_test_set_metrics": {
+    "test_images": 476,
+    "test_gt_boxes": 1759,
+    "per_class_gt_boxes": {
+      "0_SingleHotSpot": 1090,
+      "1_MultiHotSpot": 237,
+      "2_Bypass": 414,
+      "3_ModuleOpenCircuit": 18
+    },
+    "precision_pct": 69.84,
+    "recall_pct": 76.88,
+    "f1_pct": 73.19,
+    "mAP50_pct": 69.6,
+    "mAP50_95_pct": 69.03,
+    "altitude_31m_mAP50_pct": 84.33,
+    "altitude_35m_mAP50_pct": 63.54,
+    "altitude_42m_mAP50_pct": 77.01,
+    "hard_agc_39m_tt12_mAP50_pct": 6.4,
+    "low_alt_20m_bim2_mAP50_pct": 54.26
+  },
+  "standardized_non_obb_skew_iou50_macro_recall_pct": {
+    "fam1_yv8s_hbb": 63.92,
+    "fam2_retinanet": 52.33,
+    "fam3_rtdetr_l": 57.32
+  },
+  "geometry_orthogonality_check": {
+    "max_corner_orthogonality_error_deg": 8e-05,
+    "samples": [
+      {
+        "tier": "test_31m",
+        "image": "ThuanNam19__31M__DJI_20260411082813_0011_T.jpg",
+        "gt_boxes": 12,
+        "pred_boxes_conf040": 10,
+        "pred_by_class": {
+          "SingleHotSpot": 9,
+          "MultiHotSpot": 1
+        }
+      },
+      {
+        "tier": "test_35m",
+        "image": "ThuanNam19__35M__DJI_20260411104235_0206_T.jpg",
+        "gt_boxes": 6,
+        "pred_boxes_conf040": 5,
+        "pred_by_class": {
+          "Bypass": 5
+        }
+      },
+      {
+        "tier": "test_42m",
+        "image": "ThuanNam19__42M__DJI_20260411120023_0184_T.jpg",
+        "gt_boxes": 21,
+        "pred_boxes_conf040": 17,
+        "pred_by_class": {
+          "Bypass": 2,
+          "SingleHotSpot": 5,
+          "MultiHotSpot": 4,
+          "ModuleOpenCircuit": 6
+        }
+      }
+    ]
+  }
+}

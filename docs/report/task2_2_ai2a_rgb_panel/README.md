@@ -1,16 +1,17 @@
 # Đầu việc 2.2 (Module 2 — AI 2A): Khảo sát 4 Họ Kiến trúc & Huấn luyện Mô hình Nhận diện Tấm pin trên Ảnh lẻ RGB (`1024×1024`, `P=K`)
 
 ## 1. Tóm tắt kết quả thực hiện & Trọng số bàn giao Production
-- **Tuân thủ tuyệt đối Nguyên tắc #1 Đặc tả ĐATN V6.1 (`0%` kế thừa `.pt`/`.csv` cũ, `0%` rò rỉ không gian):**
+- **Tuân thủ Nguyên tắc #1 Đặc tả ĐATN V6.1 (`0%` kế thừa `.pt`/`.csv` cũ; chia Train/Valid/Test theo đệm không gian `15m`):**
   - Huấn luyện mới hoàn toàn trên bộ dữ liệu ảnh lẻ RGB đã kiểm chuẩn khử méo ống kính `DewarpData` (`(W/2, H/2)` + `cv2.undistortPoints(..., P=K)`) và chia tập theo dải đệm cách ly không gian **`15m`** từ [Đầu việc 1.4](../task1_4_rgb_split_dewarp/README.md):
-    - **Tập đầy đủ (`Full 15m Split` — `966` ảnh):** `Train = 577` ảnh (`223.816` tấm pin), `Valid = 145` ảnh (`66.654` tấm pin), `Test = 244` ảnh (`93.799` tấm pin trên 3 nhà máy `TN19`, `TNDL`, `BIM2`).
-    - **Tập con đại diện phân tầng (`Stratified Subset 30%`, cố định `seed=42` — `290` ảnh):** `Train = 173` ảnh (`66.844` tấm pin), `Valid = 44` ảnh (`20.160` tấm pin), `Test = 73` ảnh (`28.082` tấm pin).
+    - **Tập đầy đủ (`Full 15m Split` — `966` ảnh):** `Train = 577` ảnh (`222.395` tấm pin hợp lệ sau lọc hộp suy biến `< 0,004`), `Valid = 145` ảnh (`66.654` tấm pin), `Test = 244` ảnh (`93.799` tấm pin trên 3 nhà máy `TN19`, `TNDL`, `BIM2`).
+    - **Tập con đại diện phân tầng (`Stratified Subset 30%`, cố định `seed=42` — `290` ảnh):** `Train = 173` ảnh (`66.452` tấm pin hợp lệ), `Valid = 44` ảnh (`20.160` tấm pin), `Test = 73` ảnh (`28.082` tấm pin).
+  - **Lưu ý về đánh giá:** Subset 30% được lấy bên trong từng phần Train/Valid/Test của bộ đầy đủ. Vì 73 ảnh Subset Test đã được dùng trong ablation, chúng cũng nằm trong Full Test 244 ảnh; Full Test vẫn tách không gian khỏi Train theo split 15m nhưng không còn là tập khóa chưa từng tham gia chọn mô hình. Hãy đọc các chỉ số Full Test như kết quả hậu kiểm phát triển, không phải ước lượng cuối cùng hoàn toàn độc lập.
 - **Giải quyết triệt để bài toán vật thể dày đặc (`~385–642` tấm pin/ảnh) & bảo toàn góc vuông `90°` OBB:**
   - Nâng trần hậu xử lý **`max_det = 1000`** (vì `100%` ảnh Valid Subset30 và `93,8%` ảnh Valid Full vượt ngưỡng mặc định `300` của YOLO; khi ghép `Mosaic` số hộp lên tới `~1.800` hộp/ảnh).
   - Khóa cứng hai tham số cấm **`shear = 0.0`** và **`perspective = 0.0`**, đảm bảo toàn bộ hộp dự đoán OBB giữ góc vuông chuẩn xác (sai số góc vuông tối đa kiểm định thực tế **`< 0,001°`**).
 - **Trọng số bàn giao Production (`YOLO11s-OBB` + `ProbIoU Loss`):**
   - Đường dẫn: `data/artifacts/weights/module2/ai2a_rgb_panel_yolo11s_obb_best.pt` (`18,91 MB`, FP16, `9,71M` tham số, `22,53 GFLOPs @640` / **`57,69 GFLOPs @1024`**).
-  - Hội tụ tối ưu tại **Epoch `111 / 146`** (`val/angle_loss = 0,0015`), đạt trên tập `Test` độc lập (`244` ảnh, `93.799` tấm pin): **`Precision = 98,67%`**, **`Recall = 98,99%`**, **`F1 = 98,83%`**, **`mAP@50 = 98,98%`**, **`mAP@50:95 = 96,85%`**, tốc độ suy luận **`8,64 ms/ảnh`** trên GPU `NVIDIA L4 (24GB)`.
+  - Hội tụ tối ưu tại **Epoch `111 / 146`** (`val/angle_loss = 0,0013`), đạt trên Full Test theo split không gian (`244` ảnh, `93.799` tấm pin; có 73 ảnh đã dùng trong ablation): **`Precision = 98,67%`**, **`Recall = 98,99%`**, **`F1 = 98,83%`**, **`mAP@50 = 98,98%`**, **`mAP@50:95 = 96,85%`**, tốc độ suy luận **`8,64 ms/ảnh`** trên GPU `NVIDIA L4 (24GB)`.
 
 ---
 
@@ -39,7 +40,7 @@ Chi tiết số liệu gốc: [metrics/task2_2_ai2a_4families_and_init_ablation.
 2. **Chứng minh chi phí phần cứng đắt đỏ của Họ 2 (`Faster R-CNN` & `RetinaNet`):** Trên mật độ dày đặc, tầng sinh vùng đề xuất RPN (`2.000` proposals) và mạng Anchor đặc ngốn **`4,17 – 5,23 GB VRAM` ngay ở `batch = 1`** (tức **`4,17 – 5,23 GB/ảnh`**, cao gấp **`3,4 – 4,2` lần** mức `1,24 GB/ảnh` ở `batch = 8` của `YOLO11s-OBB`; nếu chạy cùng `batch = 8` sẽ vượt quá `24 GB VRAM`), đồng thời chi phí tính toán vọt lên **`205 – 280 GFLOPs`** và độ trễ **`30,30 – 57,77 ms/ảnh`** (chậm hơn `3,3 – 6,3` lần).
 3. **Chứng minh giới hạn hình học của Họ 1 (`YOLOv8s-HBB` không xoay):** Dù các dải bay tại `TN19` có hướng bay gần vuông góc trục Đông–Tây giúp hộp ngang vẫn khớp tạm trên dãy thẳng, khi đối chiếu `Skew-IoU ≥ 0.50` với đa giác nghiêng thật trên toàn tập Test (gồm cả các dải bay góc nghiêng tại `BIM2`), `Recall` của HBB sụt từ **`99,34%` xuống `96,96%`** (`-2,38%`, tương đương lệch/mất hơn `2.200` tấm pin trên tập Test). Quan trọng hơn, HBB hoàn toàn không cung cấp góc phương vị `θ` và thứ tự 4 đỉnh định hướng `(TL, TR, BR, BL)` cần thiết cho phép chiếu `8-DoF DLT Homography` ở Tuần 3–4.
 4. **Đối chứng minh bạch `Pure Scratch (300 epochs)` vs `Pretrained Backbone` & Lựa chọn cỡ mạng `Small`:**
-   - Khi khởi tạo ngẫu nhiên hoàn toàn (`weights=None`, `300 epochs` + `Cosine Annealing LR` + `Warm-up 5ep`), `YOLO11s-OBB` tự hội tụ ở Epoch `213` và đạt **`98,97%` mAP@50** (`Recall = 99,11%`), chứng minh bộ dữ liệu tự xây dựng hoàn toàn độc lập, sạch và đủ lớn để học từ con số 0.
+   - Khi khởi tạo ngẫu nhiên hoàn toàn (`weights=None`, `300 epochs` + `Cosine Annealing LR` + `Warm-up 5ep`), `YOLO11s-OBB` tự hội tụ ở Epoch `213` và đạt **`98,97%` mAP@50** (`Recall = 99,11%`), cho thấy mô hình có thể học từ bộ dữ liệu tự xây dựng mà không cần khởi tạo từ backbone pretrained.
    - Khi khởi tạo từ `Pretrained Backbone` công khai của Ultralytics, mô hình hội tụ nhanh gấp **4 lần** (đạt đỉnh ở Epoch `53`, tốn `0,25h` thay vì `0,88h`) và nâng `Recall` lên **`99,34%`**.
    - So với `YOLOv8s-OBB` (`75,86 GFLOPs`) và `YOLO11m-OBB` (`184,02 GFLOPs`, `21,86 ms/ảnh`, `14,69 GB VRAM`), **`YOLO11s-OBB`** (`57,69 GFLOPs`, `9,10 ms/ảnh`, `9,91 GB VRAM`) giảm **24% GFLOPs** so với thế hệ `v8` và nhẹ hơn **3,19 lần** so với bản `Medium` trong khi chỉ số `mAP@50` chênh lệch vỏn vẹn `0,01%`.
 
@@ -52,10 +53,10 @@ Chi tiết số liệu gốc: [metrics/task2_2_ai2a_4families_and_init_ablation.
 | **`All_Test_15m`** *(Thực địa gộp 3 nhà máy)* | **244** | **93.799** | **57,69** | **10,20 GB** (`1,28G/ảnh`) | **8,64** | **98,67** | **98,99** | **98,83** | **98,98** | **96,85** |
 | **`Tier_31m_Real`** *(Thực địa `TN19` / `TNDL` / `BIM2`)* | 185 | 68.669 | 57,69 | 10,20 GB (`1,28G/ảnh`) | 8,90 | **99,06** | **99,15** | **99,10** | **98,99** | **97,13** |
 | **`Tier_35m_Real`** *(Thực địa `TNDL` 35m)* | 59 | 25.130 | 57,69 | 10,20 GB (`1,28G/ảnh`) | 9,02 | 97,61 | 98,54 | 98,07 | **98,93** | **95,70** |
-| **`Tier_42m_GSD_Scaled`** *(Mô phỏng `scale=31/42`)* | 47 | 14.627 | 57,69 | 10,20 GB (`1,28G/ảnh`) | 8,84 | 95,37 | **98,72** | 97,02 | **95,10** | **91,58** |
+| **`Tier_42m_GSD_Scaled`** *(Mô phỏng `scale=31/42`)* | 47 | 15.280 | 57,69 | 10,20 GB (`1,28G/ảnh`) | 8,84 | **99,35** | **98,55** | **98,95** | **98,98** | **96,39** |
 
 > **Ghi chú học thuật minh bạch:**
-> 1. **Về tầng `Tier_42m_GSD_Scaled`:** Do bộ nhãn OBB ảnh lẻ RGB gốc (`Datasethaslabel`) chỉ thu thập ở hai dải bay `30–31m` và `35m` (trong khi bộ ảnh nhiệt ở Đầu việc 2.3 có đủ ảnh thực tế ở `31m`, `35m`, `42m`), kịch bản [01_prepare_colab_datasets.py](../../../modules/module2_uav_thermal_ai/training/01_prepare_colab_datasets.py) đã sinh tập kiểm thử tương đương độ phân giải `42m` bằng phép thu phóng đẳng hướng `scale = 31 / 42 = 0,7381` (giữ nguyên tỉ lệ khung hình và ma trận `P=K`) từ `47` ảnh chụp thẳng đứng Nadir tại `TN19 31m` thuộc tập `Test`. Ngay cả khi chưa từng nhìn thấy tỷ lệ `42m` lớn như vậy lúc train, `YOLO11s-OBB` vẫn bảo toàn **`Recall = 98,72%`** và **`mAP@50 = 95,10%`**.
+> 1. **Về tầng `Tier_42m_GSD_Scaled`:** Do bộ nhãn OBB ảnh lẻ RGB gốc (`Datasethaslabel`) chỉ thu thập ở hai dải bay `30–31m` và `35m` (trong khi bộ ảnh nhiệt ở Đầu việc 2.3 có đủ ảnh thực tế ở `31m`, `35m`, `42m`), kịch bản [01_prepare_colab_datasets.py](../../../modules/module2_uav_thermal_ai/training/01_prepare_colab_datasets.py) đã sinh tập kiểm thử tương đương độ phân giải `42m` bằng phép thu phóng đẳng hướng `scale = 31 / 42 = 0,7381` (giữ nguyên tỉ lệ khung hình và ma trận `P=K`) từ `47` ảnh chụp thẳng đứng Nadir tại `TN19 31m` thuộc tập `Test` (`15.280` tấm pin). Ngay cả khi chưa từng nhìn thấy tỷ lệ thu nhỏ tương đương `42m` lúc train (`scale = 0,25` chỉ quét `[0,75; 1,25]`), `YOLO11s-OBB` vẫn bảo toàn **`Precision = 99,35%`**, **`Recall = 98,55%`** và **`mAP@50 = 98,98%`** (`mAP@50:95 = 96,39%`).
 > 2. **Về quy ước tích phân AP 101 điểm giữa hai phiên bản Ultralytics:** Các chỉ số trong bảng CSV được trích xuất trực tiếp từ phiên chạy GPU trên Google Colab (`Ultralytics 8.4.224`, chuẩn hóa trần tích phân recall `98,98%`); khi kết xuất lại đồ thị đường cong PR trên máy cục bộ (`Ultralytics 8.3.163`), `Precision = 98,68%` và `Recall = 98,99%` khớp tuyệt đối từng phần trăm, còn diện tích dưới đường cong PR hiển thị `0.995` theo quy ước nối mút `R=1.0` của bản `8.3`.
 
 Chi tiết số liệu: [metrics/task2_2_ai2a_full_altitude_metrics.csv](metrics/task2_2_ai2a_full_altitude_metrics.csv), [metrics/verification_results_task2_2.json](metrics/verification_results_task2_2.json).
@@ -71,8 +72,8 @@ Chi tiết số liệu: [metrics/task2_2_ai2a_full_altitude_metrics.csv](metrics
 ### 4.2. Đường cong hội tụ quá trình huấn luyện Full Dataset (`146` epochs, hội tụ đỉnh tại Epoch `111`)
 ![Đường cong hội tụ huấn luyện AI 2A YOLO11s-OBB 1024x1024](figures/results.png)
 
-### 4.3. Ma trận nhầm lẫn & Đường cong `PR` / `F1-Confidence` trên tập `Test` độc lập (`244` ảnh — `93.799` tấm pin)
-*(Bắt trúng **`93.579 / 93.799` tấm pin = `99,77%`**, chỉ bỏ sót `220` tấm `= 0,23%` trên toàn bộ `244` khung hình mật độ cao; đường cong F1 phẳng rộng đạt `0,99` quanh ngưỡng tối ưu `conf = 0,532`).*
+### 4.3. Ma trận nhầm lẫn & Đường cong `PR` / `F1-Confidence` trên Full Test theo split không gian (`244` ảnh — `93.799` tấm pin; gồm 73 ảnh đã dùng trong ablation)
+*(Bắt trúng **`93.579 / 93.799` tấm pin = `99,77%`**, chỉ bỏ sót `220` tấm `= 0,23%` trên toàn bộ `244` khung hình mật độ cao; đường cong F1 phẳng rộng đạt `0,99` quanh ngưỡng tối ưu `conf = 0,532`. Lưu ý cột `True = background` (`5.730`) xuất hiện do Ultralytics mặc định vẽ ma trận nhầm lẫn ở ngưỡng thấp `conf = 0,25` và mô hình phát hiện đúng cả các tấm pin bị cắt dở ở mép khung hình chưa được gán nhãn trong GT).*
 
 | Ma trận nhầm lẫn tuyệt đối (`Test Set`: `93.799` tấm) | Đường cong `Precision-Recall` (`Test Set`) | Đường cong `F1-Confidence` (`Test Set`) |
 | :---: | :---: | :---: |
