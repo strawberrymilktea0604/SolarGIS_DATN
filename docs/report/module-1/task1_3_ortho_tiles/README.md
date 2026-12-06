@@ -22,6 +22,8 @@
 | **BIM2** | `235` | `0` | `0` | `33` | **`268`** |
 | **Tổng** | **`774`** | **`12`** | **`87`** | **`178`** | **`1051`** |
 
+> *Ghi chú đồng bộ phiên bản V3 (`commit 7d394eb`):* Sau khi nâng cấp [03_tile_slicer.py](../../../../modules/module1_ortho_pipeline/scripts/03_tile_slicer.py) lên bản V3 (tách thêm nhánh `BIM2` Block 2 theo Bắc–Nam kèm vùng đệm cách ly `±1.5m` để `BIM2` có mặt trong `Val` và siết chặt bộ lọc pixel hợp lệ), bộ dữ liệu đầu vào thực tế dùng để huấn luyện AI 1 tại [task2_1_ai1_ortho_obb/README.md](../task2_1_ai1_ortho_obb/README.md) gồm **`927` mảnh gốc** (`722 train` gốc + `68 val` + `137 test`), cộng thêm `354` ảnh `SeamlineShift + ElasticTransform` thành `1.076` ảnh `train`. Bảng 2.2 ở trên lưu lại thống kê lần cắt sơ bộ trước bản vá V3.
+
 ### 2.3. Thống kê hiệu quả cờ `--exclude -z 15-21` & 04 gói `PMTiles` bàn giao cho Module 3
 | Mã nhà máy | Gói bàn giao | Ô thô (`-z 14-22` không lọc) | Ô thực xuất (`--exclude -z 15-21`) | Tỷ lệ giảm ô rỗng/dư | Dung lượng | Tốc độ tải TB |
 | :---: | :--- | :---: | :---: | :---: | :---: | :---: |

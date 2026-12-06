@@ -1,0 +1,27 @@
+{
+  "task": "4.2B_ai2b_strict_untouched_test",
+  "weights": "data/artifacts/weights/module2/ai2b_thermal_4class_yolo11s_obb_best.pt",
+  "full_test_images": 476,
+  "subset_test_images": 147,
+  "strict_untouched_images": 329,
+  "strict_untouched_gt_boxes": 1173,
+  "per_class_gt_boxes": {
+    "0_SingleHotSpot": 722,
+    "1_MultiHotSpot": 157,
+    "2_Bypass": 294,
+    "3_ModuleOpenCircuit": 0
+  },
+  "note": "Toàn bộ 18 hộp ModuleOpenCircuit nằm trong 147 ảnh Subset Test nên Strict Untouched Test (329 ảnh) đánh giá độc lập 3 lớp còn lại.",
+  "metrics": {
+    "precision_pct": 81.72,
+    "recall_pct": 74.22,
+    "f1_pct": 77.79,
+    "mAP50_pct": 79.15,
+    "mAP50_95_pct": 78.75,
+    "per_class_ap50_pct": {
+      "0_SingleHotSpot": 89.51,
+      "1_MultiHotSpot": 48.48,
+      "2_Bypass": 99.46
+    }
+  }
+}

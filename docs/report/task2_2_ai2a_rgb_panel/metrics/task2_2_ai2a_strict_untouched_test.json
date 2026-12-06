@@ -1,0 +1,15 @@
+{
+  "task": "4.2B_ai2a_strict_untouched_test",
+  "weights": "data/artifacts/weights/module2/ai2a_rgb_panel_yolo11s_obb_best.pt",
+  "full_test_images": 244,
+  "subset_test_images": 73,
+  "strict_untouched_images": 171,
+  "strict_untouched_gt_boxes": 65717,
+  "metrics": {
+    "precision_pct": 98.41,
+    "recall_pct": 98.92,
+    "f1_pct": 98.66,
+    "mAP50_pct": 99.46,
+    "mAP50_95_pct": 98.05
+  }
+}

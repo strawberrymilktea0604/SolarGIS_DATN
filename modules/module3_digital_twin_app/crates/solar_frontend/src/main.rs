@@ -25,7 +25,7 @@ struct PlantCatalogItem {
     zoom: f64,
 }
 
-/// Danh mục chuẩn 04 nhà máy Ninh Thuận khớp 100% kết quả kiểm kê 148.899 tấm pin (PCA + DBSCAN eps=3.0m)
+/// Danh mục chuẩn 04 nhà máy Ninh Thuận khớp 100% kết quả kiểm kê V3 145.979 tấm pin (PCA + DBSCAN eps=3.0m)
 const PLANTS_CATALOG: [PlantCatalogItem; 4] = [
     PlantCatalogItem {
         code: "TN19",
@@ -39,9 +39,9 @@ const PLANTS_CATALOG: [PlantCatalogItem; 4] = [
     },
     PlantCatalogItem {
         code: "BIM2",
-        label: "2. Nhà máy BIM 2 (21.486 tấm pin - BIM2)",
-        total_modules: 21_486,
-        recovered_modules: 350,
+        label: "2. Nhà máy BIM 2 (21.418 tấm pin - BIM2)",
+        total_modules: 21_418,
+        recovered_modules: 282,
         pmtiles_path: "/tiles/bim2_ortho.pmtiles",
         center_lon: 108.874313,
         center_lat: 11.453177,
@@ -49,9 +49,9 @@ const PLANTS_CATALOG: [PlantCatalogItem; 4] = [
     },
     PlantCatalogItem {
         code: "TNDL",
-        label: "3. Thuận Nam Đức Long (50.890 tấm pin - TNDL)",
-        total_modules: 50_890,
-        recovered_modules: 324,
+        label: "3. Thuận Nam Đức Long (50.825 tấm pin - TNDL)",
+        total_modules: 50_825,
+        recovered_modules: 259,
         pmtiles_path: "/tiles/tndl_ortho.pmtiles",
         center_lon: 108.855014,
         center_lat: 11.413183,
@@ -59,9 +59,9 @@ const PLANTS_CATALOG: [PlantCatalogItem; 4] = [
     },
     PlantCatalogItem {
         code: "TT12",
-        label: "4. Điện mặt trời Thiên Tân 1.2 (39.784 tấm pin - TT12)",
-        total_modules: 39_784,
-        recovered_modules: 8_004,
+        label: "4. Điện mặt trời Thiên Tân 1.2 (36.997 tấm pin - TT12)",
+        total_modules: 36_997,
+        recovered_modules: 5_219,
         pmtiles_path: "/tiles/tt12_ortho.pmtiles",
         center_lon: 108.778551,
         center_lat: 11.443612,
@@ -169,6 +169,7 @@ fn SolarDigitalTwinApp() -> impl IntoView {
             let cb = Closure::wrap(Box::new(move |ev: web_sys::MessageEvent| {
                 if let Some(json_txt) = ev.data().as_string() {
                     if let Ok(evt) = serde_json::from_str::<CampaignProgressEvent>(&json_txt) {
+                        let mut incoming_faults = Vec::with_capacity(evt.updated_modules.len());
                         for item in &evt.updated_modules {
                             let f_str = format!("{:?}", item.fault_class);
                             let p_str = format!("{:?}", item.om_priority);
@@ -178,6 +179,28 @@ fn SolarDigitalTwinApp() -> impl IntoView {
                                 &f_str,
                                 &p_str,
                             );
+                            incoming_faults.push(ModuleFaultStateItem {
+                                mvt_id: item.mvt_id,
+                                fault_class: item.fault_class,
+                                iec_coa_class: item.iec_coa_class,
+                                om_priority: item.om_priority,
+                                qc_status: item.qc_status,
+                            });
+                        }
+                        set_active_faults.update(|list| {
+                            for f in incoming_faults {
+                                if let Some(existing) = list.iter_mut().find(|x| x.mvt_id == f.mvt_id) {
+                                    *existing = f;
+                                } else {
+                                    list.push(f);
+                                }
+                            }
+                        });
+                        set_has_feature_overlay.set(true);
+                        let cur_filter = active_filter.get_untracked();
+                        if cur_filter == "COA2" || cur_filter == "COA3" {
+                            let faults_now = active_faults.get_untracked();
+                            filter_modules_on_webgl(&faults_now, true, &cur_filter);
                         }
                         set_status_banner.set(Some(format!(
                             "SSE Realtime: Đã cập nhật {} tấm pin lỗi ({}/{} cặp ảnh)",

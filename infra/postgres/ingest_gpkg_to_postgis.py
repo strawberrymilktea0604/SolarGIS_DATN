@@ -2,17 +2,17 @@
 # -*- coding: utf-8 -*-
 """
 ingest_gpkg_to_postgis.py
-Nạp siêu tốc toàn bộ đa giác tấm pin từ bộ tệp .gpkg đã hoàn thiện vùng méo của 4 trang trại:
+Nạp siêu tốc toàn bộ đa giác tấm pin từ bộ tệp .gpkg chuẩn V3 đã hoàn thiện vùng méo của 4 trang trại:
   - thuannam19_completed.gpkg (TN19 - 36.739 tấm pin)
-  - BIM2_completed.gpkg (BIM2 - 21.486 tấm pin)
-  - thuannamduclong_completed.gpkg (TNDL - 50.890 tấm pin)
-  - thientan_completed.gpkg (TT12 - 39.784 tấm pin)
+  - BIM2_completed.gpkg (BIM2 - 21.418 tấm pin)
+  - thuannamduclong_completed.gpkg (TNDL - 50.825 tấm pin)
+  - thientan_completed.gpkg (TT12 - 36.997 tấm pin)
 vào bảng solar_plants, solar_blocks, solar_strings, solar_modules trong PostGIS (EPSG:32649).
 
 Ưu điểm:
 - Đọc trực tiếp chuẩn nhị phân GeoPackage SQLite + WKB (chỉ dùng sqlite3 chuẩn, không cần cài geopandas/fiona/psycopg).
 - Tự động truyền luồng SQL nạp hàng loạt (Batch COPY / INSERT) trực tiếp vào container `solargis_postgis`.
-- Có cờ `--all` để nạp trọn bộ cả 4 nhà máy (~148.899 tấm pin) chỉ bằng 1 lệnh duy nhất.
+- Có cờ `--all` để nạp trọn bộ cả 4 nhà máy (145.979 tấm pin chuẩn V3) chỉ bằng 1 lệnh duy nhất.
 """
 
 from __future__ import print_function
@@ -28,8 +28,8 @@ import sys
 PLANT_META = {
     "TN19": ("Nhà máy Điện mặt trời Thuận Nam 19", 49.0, "data/gpkg/thuannam19_completed.gpkg", 1),
     "BIM2": ("Nhà máy Điện mặt trời BIM 2", 250.0, "data/gpkg/BIM2_completed.gpkg", 36740),
-    "TNDL": ("Nhà máy Điện mặt trời Thuận Nam Đức Long", 50.0, "data/gpkg/thuannamduclong_completed.gpkg", 58226),
-    "TT12": ("Nhà máy Điện mặt trời Thiên Tân 1.2", 100.0, "data/gpkg/thientan_completed.gpkg", 109116),
+    "TNDL": ("Nhà máy Điện mặt trời Thuận Nam Đức Long", 50.0, "data/gpkg/thuannamduclong_completed.gpkg", 58158),
+    "TT12": ("Nhà máy Điện mặt trời Thiên Tân 1.2", 100.0, "data/gpkg/thientan_completed.gpkg", 108983),
 }
 
 ENVELOPE_BYTE_LEN = {0: 0, 1: 32, 2: 48, 3: 48, 4: 64}

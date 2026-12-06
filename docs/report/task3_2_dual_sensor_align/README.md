@@ -31,19 +31,19 @@
 
 | Phương pháp | Tầng độ cao | Tỷ lệ khớp (`Skew-IoU >= 0,50`) | Mean `Skew-IoU` | Median `Skew-IoU` | Centroid RMSE (px) | Centroid RMSE (cm) |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| **`M1`: 1 Ma trận cố định trên ảnh chưa khử méo (`DewarpFlag=0`)** | 31m | 35,83% (`43/120`) | 0,4771 | 0,4555 | 65,04 | 68,33 |
-| **`M1`: 1 Ma trận cố định trên ảnh chưa khử méo (`DewarpFlag=0`)** | 35m | 23,21% (`13/56`) | 0,4305 | 0,3840 | 56,64 | 67,19 |
-| **`M1`: 1 Ma trận cố định trên ảnh chưa khử méo (`DewarpFlag=0`)** | 42m | 82,02% (`73/89`) | 0,6214 | 0,6646 | 25,25 | 35,96 |
-| **`M1`: Tổng 3 tầng độ cao** | **ALL** | **48,68% (`129/265`)** | **0,5157** | **0,4920** | **53,20** | **59,33** |
+| **`M1`: 1 Ma trận cố định trên ảnh chưa khử méo (`DewarpFlag=0`)** | 31m | 35,83% (`43/120`) | 0,4771 | 0,3817 | 65,04 | 68,33 |
+| **`M1`: 1 Ma trận cố định trên ảnh chưa khử méo (`DewarpFlag=0`)** | 35m | 23,21% (`13/56`) | 0,4305 | 0,4584 | 56,64 | 67,19 |
+| **`M1`: 1 Ma trận cố định trên ảnh chưa khử méo (`DewarpFlag=0`)** | 42m | 82,02% (`73/89`) | 0,6214 | 0,6581 | 25,25 | 35,96 |
+| **`M1`: Tổng 3 tầng độ cao** | **ALL** | **48,68% (`129/265`)** | **0,5157** | **0,4938** | **53,20** | **59,33** |
 | **`M2`: Khử méo thiếu `P=K` (`cv2.undistortPoints(..., P=None)`)** | **ALL** | **0,00% (`0/265`)** | **0,0000** | **0,0000** | — | — |
-| **`M3`: 1 Ma trận cố định + Khử méo `DewarpData (W/2, H/2, P=K)`** | 31m | 36,67% (`44/120`) | 0,4780 | 0,4608 | 65,61 | 68,93 |
-| **`M3`: 1 Ma trận cố định + Khử méo `DewarpData (W/2, H/2, P=K)`** | 35m | 33,93% (`19/56`) | 0,4298 | 0,4048 | 57,70 | 68,45 |
-| **`M3`: 1 Ma trận cố định + Khử méo `DewarpData (W/2, H/2, P=K)`** | 42m | 80,90% (`72/89`) | 0,6153 | 0,6671 | 25,78 | 36,71 |
-| **`M3`: Tổng 3 tầng độ cao** | **ALL** | **50,94% (`135/265`)** | **0,5139** | **0,5024** | **53,83** | **60,10** |
-| **`M4` *(Đề xuất)*: Khử méo `DewarpData (P=K)` + Ma trận riêng `31/35/42m` + $\beta^{(h)}$** | **31m** | **75,83% (`91/120`)** | **0,6397** | **0,6794** | **31,21** | **32,78** |
-| **`M4` *(Đề xuất)*: Khử méo `DewarpData (P=K)` + Ma trận riêng `31/35/42m` + $\beta^{(h)}$** | **35m** | **82,14% (`46/56`)** | **0,6518** | **0,6742** | **32,94** | **39,07** |
-| **`M4` *(Đề xuất)*: Khử méo `DewarpData (P=K)` + Ma trận riêng `31/35/42m` + $\beta^{(h)}$** | **42m** | **82,02% (`73/89`)** | **0,6385** | **0,7023** | **26,83** | **38,21** |
-| **`M4` *(Đề xuất)*: Tổng 3 tầng độ cao** | **ALL** | **79,25% (`210/265`)** | **0,6419** | **0,6838** | **30,21** | **36,01** |
+| **`M3`: 1 Ma trận cố định + Khử méo `DewarpData (W/2, H/2, P=K)`** | 31m | 36,67% (`44/120`) | 0,4780 | 0,3779 | 65,61 | 68,93 |
+| **`M3`: 1 Ma trận cố định + Khử méo `DewarpData (W/2, H/2, P=K)`** | 35m | 33,93% (`19/56`) | 0,4298 | 0,4655 | 57,70 | 68,45 |
+| **`M3`: 1 Ma trận cố định + Khử méo `DewarpData (W/2, H/2, P=K)`** | 42m | 80,90% (`72/89`) | 0,6153 | 0,6589 | 25,78 | 36,71 |
+| **`M3`: Tổng 3 tầng độ cao** | **ALL** | **50,94% (`135/265`)** | **0,5139** | **0,5013** | **53,83** | **60,10** |
+| **`M4` *(Đề xuất)*: Khử méo `DewarpData (P=K)` + Ma trận riêng `31/35/42m` + $\beta^{(h)}$** | **31m** | **75,83% (`91/120`)** | **0,6397** | **0,6745** | **31,21** | **32,78** |
+| **`M4` *(Đề xuất)*: Khử méo `DewarpData (P=K)` + Ma trận riêng `31/35/42m` + $\beta^{(h)}$** | **35m** | **82,14% (`46/56`)** | **0,6518** | **0,7204** | **32,94** | **39,07** |
+| **`M4` *(Đề xuất)*: Khử méo `DewarpData (P=K)` + Ma trận riêng `31/35/42m` + $\beta^{(h)}$** | **42m** | **82,02% (`73/89`)** | **0,6385** | **0,7261** | **26,83** | **38,21** |
+| **`M4` *(Đề xuất)*: Tổng 3 tầng độ cao** | **ALL** | **79,25% (`210/265`)** | **0,6419** | **0,7037** | **30,21** | **36,01** |
 
 ### Kết quả Tích hợp End-to-End (`AI 2B Thermal Fault -> DualSensorAligner -> AI 2A RGB Panel`, Tập `Test` 15m)
 
@@ -80,10 +80,10 @@ Chi tiết số liệu mở rộng: [metrics/task3_2_cross_plant_4plants.csv](me
 
 ## 5. Hình ảnh Kiểm chứng Trực quan
 
-### 4.1. So sánh định lượng Ablation trên 3 tầng độ cao (`31m`, `35m`, `42m`)
+### 5.1. So sánh định lượng Ablation trên 3 tầng độ cao (`31m`, `35m`, `42m`)
 ![Biểu đồ so sánh định lượng Ablation 3 độ cao](figures/ablation_alignment_3altitudes.png)
 
-### 4.2. Kiểm chứng chồng ảnh thực tế RGB–Nhiệt (`Baseline Fixed H` vs `Đề xuất Multi-Alt H^(h) + Dewarp P=K`)
+### 5.2. Kiểm chứng chồng ảnh thực tế RGB–Nhiệt (`Baseline Fixed H` vs `Đề xuất Multi-Alt H^(h) + Dewarp P=K`)
 ![Kiểm chứng chồng ảnh thực tế 3 độ cao](figures/alignment_visual_overlay_3altitudes.png)
 
 ### 5.3. Độ ổn định `Skew-IoU` theo bán kính tâm ảnh & Phân bố `dist_to_image_center_px` (đầu vào chọn ảnh nadir Tuần 5)
