@@ -63,6 +63,12 @@ Tập `Test` đầy đủ (`476` ảnh, `1.759` hộp) được chia thành **05
 | **`Altitude_42M`** *(`TN19` `42m` — Kiểm định cấp tấm pin/chuỗi, chứa đủ 4 lớp)* | 72 | 234 | 22,66 | 7,37 GB (`0,23G/ảnh`) | 4,60 | **79,02** | **74,98** | **76,94** | **77,01** | **76,67** |
 | **`HardAGC_39M_TT12`** *(Thực địa `TT12 39m` — Bão hòa vàng `AGC` & `4,50 px/cell`, `40` ảnh rỗng)* | 56 | 75 | 22,66 | 7,37 GB (`0,23G/ảnh`) | 4,67 | 18,63 | 21,05 | 19,77 | **6,40** | 6,04 |
 | **`LowAlt_20M_BIM2_M2EA`** *(Thực địa `BIM2 20m` — Chéo cao độ thấp trên `DJI_M2EA`)* | 11 | 11 | 22,66 | 7,37 GB (`0,23G/ảnh`) | 3,37 | 58,78 | 56,25 | 57,49 | **54,26** | 53,87 |
+| **`Strict_Untouched_Test`** *(Đầu việc `4.2B` — `476 - 147` ảnh chưa từng tham gia Subset 30%, 3 lớp)* | **329** | **1.173** | 22,66 | 7,37 GB (`0,23G/ảnh`) | CPU `8.3` | **81,72** | **74,22** | **77,79** | **79,15** | **78,75** |
+
+> **Ghi chú bổ sung Đầu việc `4.2B` (Vá Lỗ hổng Phương pháp luận #1 & #2 — `Valid -> Strict Test` & `Synthetic Val OBB`):**
+> - **Bảng chọn kiến trúc trên `Valid`:** Lưu tại [metrics/task2_3_ai2b_valid_selection_audit.csv](metrics/task2_3_ai2b_valid_selection_audit.csv) (trích trực tiếp từ `results.csv` 10 run ablation trên `Valid 3 lớp`).
+> - **Đánh giá độc lập `Strict_Untouched_Test` (`329` ảnh, `1.173` hộp):** Lưu tại [metrics/task2_3_ai2b_strict_untouched_test.json](metrics/task2_3_ai2b_strict_untouched_test.json), đạt **`mAP@50 = 79,15%`** (`SingleHotSpot = 89,51%`, `MultiHotSpot = 48,48%`, **`Bypass = 99,46%`**; lưu ý toàn bộ `18` hộp `ModuleOpenCircuit` nằm trong `147` ảnh Subset Test nên tập `329` ảnh này chấm độc lập 3 lớp còn lại).
+> - **Kiểm chứng lớp hiếm `ModuleOpenCircuit` không chạm `Test` (`Synthetic Val OBB`):** Lưu tại [metrics/task2_3_ai2b_synthetic_val_obb.json](metrics/task2_3_ai2b_synthetic_val_obb.json) (`22` ảnh nền lành `CoA 1` từ tập `Valid` dán `45` cụm `ModuleOpenCircuit` lấy từ `Train` với cân bằng độ chói `ΔY`): **`swa_best.pt` nâng `mAP@50:95` từ `94,36%` (`val3cls_only` ep44) lên `97,34%` (`+2,98%`)** ở ngưỡng định vị nghiêm ngặt.
 
 ### 3.2. Kết quả chi tiết theo từng lớp lỗi nhiệt trên `Overall_Test_15m` (Đối chiếu dải chuẩn `31M` / `42M`)
 | Lớp lỗi nhiệt (IEC TS 62446-3) | Số hộp GT (`Overall`) | `Precision` (%) | `Recall` (%) | `F1` (%) | **`Overall AP@50` (%)** | `Overall AP@50:95` (%) | Đối chiếu trên dải bay chuẩn (`31M` / `42M`) |

@@ -1,0 +1,27 @@
+{
+  "task": "4.2B_ai2b_synthetic_val_obb_module_open_circuit",
+  "protocol": "Zero-Test-Touch: Dán cụm ModuleOpenCircuit từ train (không có ảnh copy-paste) lên 36 ảnh nền lành CoA 1 của tập valid.",
+  "donor_train_images": 90,
+  "synthetic_val_images": 22,
+  "synthetic_val_module_oc_boxes": 45,
+  "val3cls_only_best_ep44": {
+    "precision_pct": 100.0,
+    "recall_pct": 100.0,
+    "f1_pct": 100.0,
+    "mAP50_pct": 99.5,
+    "mAP50_95_pct": 94.36,
+    "per_class_ap50_pct": {
+      "3_ModuleOpenCircuit": 99.5
+    }
+  },
+  "proposed_cosine_swa_best": {
+    "precision_pct": 100.0,
+    "recall_pct": 99.86,
+    "f1_pct": 99.93,
+    "mAP50_pct": 99.5,
+    "mAP50_95_pct": 97.34,
+    "per_class_ap50_pct": {
+      "3_ModuleOpenCircuit": 99.5
+    }
+  }
+}

@@ -49,12 +49,6 @@ export function init_solargis_map(
     style: {
       version: 8,
       sources: {
-        "osm-dark": {
-          type: "raster",
-          tiles: ["https://basemaps.cartocdn.com/dark_all/{z}/{x}/{y}@2x.png"],
-          tileSize: 256,
-          attribution: "&copy; OpenStreetMap &copy; CARTO",
-        },
         "plant-ortho-pmtiles": {
           type: "raster",
           url: `pmtiles://${resolvedPmtiles}`,
@@ -70,8 +64,10 @@ export function init_solargis_map(
       layers: [
         {
           id: "background-map",
-          type: "raster",
-          source: "osm-dark",
+          type: "background",
+          paint: {
+            "background-color": "#0f172a",
+          },
         },
         {
           id: "plant-ortho-layer",
@@ -95,7 +91,15 @@ export function init_solargis_map(
               "#f59e0b", // CoA 2 - Vàng cam (Thermal abnormality)
               "#22c55e", // CoA 1 - Xanh lá (Normal)
             ],
-            "fill-opacity": 0.44,
+            "fill-opacity": [
+              "match",
+              ["coalesce", ["feature-state", "coa_class"], ["get", "current_coa_class"]],
+              3,
+              0.88,
+              2,
+              0.88,
+              0.38,
+            ],
           },
         },
         {
@@ -105,16 +109,32 @@ export function init_solargis_map(
           "source-layer": "solar_modules_layer",
           paint: {
             "line-color": [
-              "case",
-              ["boolean", ["get", "is_distorted_recovered"], false],
-              "#38bdf8", // Viền xanh dương cho tấm pin vùng méo khôi phục bởi PCA + DBSCAN
-              "#0f172a",
+              "match",
+              ["coalesce", ["feature-state", "coa_class"], ["get", "current_coa_class"]],
+              3,
+              "#fecaca",
+              2,
+              "#fef08a",
+              [
+                "case",
+                ["boolean", ["get", "is_distorted_recovered"], false],
+                "#38bdf8", // Viền xanh dương cho tấm pin vùng méo khôi phục bởi PCA + DBSCAN
+                "#0f172a",
+              ],
             ],
             "line-width": [
-              "case",
-              ["boolean", ["get", "is_distorted_recovered"], false],
-              1.4,
-              0.7,
+              "match",
+              ["coalesce", ["feature-state", "coa_class"], ["get", "current_coa_class"]],
+              3,
+              2.2,
+              2,
+              2.2,
+              [
+                "case",
+                ["boolean", ["get", "is_distorted_recovered"], false],
+                1.4,
+                0.7,
+              ],
             ],
           },
         },
@@ -190,6 +210,7 @@ export function apply_campaign_fault_states(isLatest, faults) {
     ? ["coalesce", ["feature-state", "coa_class"], ["get", "current_coa_class"]]
     : ["coalesce", ["feature-state", "coa_class"], 1];
 
+  // Cập nhật đồng bộ CẢ 4 thuộc tính tô màu, độ đục, màu viền & độ dày viền để triệt tiêu 100% Ghost State
   activeMap.setPaintProperty("solar-modules-fill", "fill-color", [
     "match",
     activeCoaExpr,
@@ -199,6 +220,48 @@ export function apply_campaign_fault_states(isLatest, faults) {
     "#f59e0b",
     "#22c55e",
   ]);
+
+  activeMap.setPaintProperty("solar-modules-fill", "fill-opacity", [
+    "match",
+    activeCoaExpr,
+    3,
+    0.88,
+    2,
+    0.88,
+    0.38,
+  ]);
+
+  if (activeMap.getLayer("solar-modules-outline")) {
+    activeMap.setPaintProperty("solar-modules-outline", "line-color", [
+      "match",
+      activeCoaExpr,
+      3,
+      "#fecaca",
+      2,
+      "#fef08a",
+      [
+        "case",
+        ["boolean", ["get", "is_distorted_recovered"], false],
+        "#38bdf8",
+        "#0f172a",
+      ],
+    ]);
+
+    activeMap.setPaintProperty("solar-modules-outline", "line-width", [
+      "match",
+      activeCoaExpr,
+      3,
+      2.2,
+      2,
+      2.2,
+      [
+        "case",
+        ["boolean", ["get", "is_distorted_recovered"], false],
+        1.4,
+        0.7,
+      ],
+    ]);
+  }
 
   if (isLatest && (!faults || faults.length === 0)) {
     activeMap.setFilter("solar-modules-fill", null);

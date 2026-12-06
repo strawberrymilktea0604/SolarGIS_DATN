@@ -32,7 +32,7 @@
   - **SV3 — Nguyễn Hải Cường (`[Điền MSSV]`):** *Phân tích thiết kế và xây dựng nền tảng bản sao số hiệu năng cao quản lý, giám sát khuyết tật nhà máy điện mặt trời.*
 
 ### 2. Các dữ liệu ban đầu và tài liệu chính
-- Bộ cơ sở dữ liệu bản đồ số `.gpkg` (`148.899` tấm pin trên hệ quy chiếu phẳng `EPSG:32649`) và ảnh trực giao `.tif` của **04 nhà máy điện mặt trời tại Ninh Thuận** (`Thuận Nam 19`, `BIM 2`, `Thuận Nam Đức Long`, `Thiên Tân 1.2`) cùng dữ liệu bay khảo sát thực tế ở các độ cao `87m`, `42m`, `39m`, `35m`, `31m`, `30m`, `20m` (cặp ảnh lẻ RGB `_W.JPG` và ảnh nhiệt bức xạ 16-bit R-JPEG `_T.JPG` thu từ cảm biến `DJI Zenmuse H20T`, `DJI Mavic 2 Enterprise Advanced`, `DJI Zenmuse P1`).
+- Bộ cơ sở dữ liệu bản đồ số `.gpkg` (`145.979` tấm pin chuẩn V3 trên hệ quy chiếu phẳng `EPSG:32649`) và ảnh trực giao `.tif` của **04 nhà máy điện mặt trời tại Ninh Thuận** (`Thuận Nam 19`, `BIM 2`, `Thuận Nam Đức Long`, `Thiên Tân 1.2`) cùng dữ liệu bay khảo sát thực tế ở các độ cao `87m`, `42m`, `39m`, `35m`, `31m`, `30m`, `20m` (cặp ảnh lẻ RGB `_W.JPG` và ảnh nhiệt bức xạ 16-bit R-JPEG `_T.JPG` thu từ cảm biến `DJI Zenmuse H20T`, `DJI Mavic 2 Enterprise Advanced`, `DJI Zenmuse P1`).
 - Tiêu chuẩn quốc tế **IEC TS 62446-3:2017** (*Photovoltaic (PV) systems – Requirements for testing, documentation and maintenance – Part 3: Photovoltaic modules and plants – Outdoor infrared thermography*) và báo cáo kỹ thuật **IEA PVPS Task 13**.
 
 ### 3. Nội dung các phần thuyết minh và tính toán (Phân chia cân bằng `33% – 33% – 34%` theo Điều 7 – QĐ `483/QĐ-ĐHXDHN`)

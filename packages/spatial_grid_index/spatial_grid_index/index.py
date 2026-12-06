@@ -48,13 +48,44 @@ class BoundaryLandmark:
     point_utm: Tuple[float, float]
 
 
-def _extract_4_corners(geom) -> np.ndarray:
+def _extract_4_corners(
+    geom,
+    axis_u: np.ndarray | None = None,
+) -> np.ndarray:
+    """Trích xuất 4 đỉnh chuẩn thứ tự [TL, TR, BR, BL] trên hệ trục nội tại (u, v) theo DATA_CONTRACT.md."""
     mrr = geom.minimum_rotated_rectangle
     coords = list(mrr.exterior.coords)[:4]
     if len(coords) != 4:
         minx, miny, maxx, maxy = geom.bounds
         coords = [(minx, maxy), (maxx, maxy), (maxx, miny), (minx, miny)]
-    return np.asarray(coords, dtype=np.float64)
+    pts = np.asarray(coords, dtype=np.float64)
+
+    if axis_u is None:
+        u = np.array([1.0, 0.0], dtype=np.float64)
+    else:
+        u = np.asarray(axis_u, dtype=np.float64)
+        norm_u = float(np.linalg.norm(u))
+        u = (u / norm_u) if norm_u > 1e-12 else np.array([1.0, 0.0], dtype=np.float64)
+    v = np.array([-u[1], u[0]], dtype=np.float64)
+
+    rel = pts - pts.mean(axis=0)
+    u_proj = rel @ u
+    v_proj = rel @ v
+
+    # Chia 2 đỉnh phía trên (v lớn hơn: TL, TR) và 2 đỉnh phía dưới (v nhỏ hơn: BL, BR)
+    v_order = np.argsort(v_proj)
+    bottom_idx = v_order[:2]
+    top_idx = v_order[2:]
+
+    # Trong hàng trên: u nhỏ -> TL, u lớn -> TR
+    top_sorted = top_idx[np.argsort(u_proj[top_idx])]
+    tl, tr = pts[top_sorted[0]], pts[top_sorted[1]]
+
+    # Trong hàng dưới: u lớn -> BR, u nhỏ -> BL
+    bot_sorted = bottom_idx[np.argsort(u_proj[bottom_idx])]
+    bl, br = pts[bot_sorted[0]], pts[bot_sorted[1]]
+
+    return np.vstack([tl, tr, br, bl]).astype(np.float64)
 
 
 class _PlantIndexData:
@@ -62,21 +93,46 @@ class _PlantIndexData:
         self.candidates: List[ModuleCandidate] = []
         centroids = []
 
+        # Tính trước vector chỉ phương nội tại PCA (u) đã khóa dấu theo hiệp phương sai từng hàng Row_ID
+        string_axis_u: Dict[Tuple[str, str], np.ndarray] = {}
+        for (blk, sid), grp in gdf.groupby(["layer", "String_ID"]):
+            if len(grp) < 2:
+                string_axis_u[(str(blk), str(sid))] = np.array([1.0, 0.0], dtype=np.float64)
+                continue
+            pts = np.column_stack([grp["Tam_X"].values, grp["Tam_Y"].values]).astype(np.float64)
+            centered = pts - pts.mean(axis=0)
+            _, _, vt = np.linalg.svd(centered, full_matrices=False)
+            u = vt[0].copy()
+            cov_sum = 0.0
+            for _, rgrp in grp.groupby("Row_ID"):
+                if len(rgrp) < 2:
+                    continue
+                rpts = np.column_stack([rgrp["Tam_X"].values, rgrp["Tam_Y"].values]).astype(np.float64)
+                ru = (rpts - pts.mean(axis=0)) @ u
+                rpin = rgrp["ID_Pin"].to_numpy(dtype=np.float64)
+                cov_sum += float(np.sum((ru - ru.mean()) * (rpin - rpin.mean())))
+            if cov_sum < 0.0:
+                u = -u
+            string_axis_u[(str(blk), str(sid))] = u
+
         for idx, row in gdf.reset_index(drop=True).iterrows():
             geom = row.geometry
             cx = float(row["Tam_X"]) if "Tam_X" in row else float(geom.centroid.x)
             cy = float(row["Tam_Y"]) if "Tam_Y" in row else float(geom.centroid.y)
             mvt_id = int(row["mvt_id"]) if "mvt_id" in row else (idx + 1)
-            blk = str(row["layer"]).replace("thientan_master — ", "")
+            raw_blk = str(row["layer"])
+            raw_sid = str(row["String_ID"])
+            blk = raw_blk.replace("thientan_master — ", "")
+            axis_u = string_axis_u.get((raw_blk, raw_sid))
             cand = ModuleCandidate(
                 module_id=str(row["module_id"]),
                 mvt_id=mvt_id,
                 block_code=blk,
-                string_code=str(row["String_ID"]),
+                string_code=raw_sid,
                 row_id=int(row["Row_ID"]),
                 pin_index=int(row["ID_Pin"]),
                 centroid_utm=(cx, cy),
-                corners_utm=_extract_4_corners(geom),
+                corners_utm=_extract_4_corners(geom, axis_u=axis_u),
             )
             self.candidates.append(cand)
             centroids.append((cx, cy))

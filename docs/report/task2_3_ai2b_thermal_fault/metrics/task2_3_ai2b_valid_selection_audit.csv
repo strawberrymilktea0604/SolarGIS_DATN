@@ -1,0 +1,11 @@
+run_name,source,best_val_epoch,val_precision_pct,val_recall_pct,val_f1_pct,val_mAP50_pct,val_mAP50_95_pct
+fam1_yv8s_hbb,ultralytics_valid_results_csv,53.0,74.51,74.98,74.74,80.02,75.28
+fam2_retinanet,torchvision_pth_no_ultralytics_csv,,,,,,
+fam3_rtdetr_l,ultralytics_valid_results_csv,27.0,75.25,76.74,75.99,80.01,75.86
+fam4_y11m_pre_cp_focal,ultralytics_valid_results_csv,42.0,80.5,81.69,81.09,86.96,86.13
+fam4_y11n_pre_cp_focal,ultralytics_valid_results_csv,58.0,81.16,72.67,76.68,80.6,78.81
+fam4_y11s_pre_cp_focal,ultralytics_valid_results_csv,51.0,70.12,77.98,73.84,78.46,77.9
+fam4_y11s_pre_raw,ultralytics_valid_results_csv,39.0,73.73,83.21,78.18,83.72,83.05
+fam4_y11s_scratch_cp_focal,ultralytics_valid_results_csv,159.0,80.45,79.33,79.89,84.93,82.75
+fam4_y11s_scratch_raw,ultralytics_valid_results_csv,234.0,87.1,81.07,83.98,87.61,85.59
+fam4_yv8s_pre_cp_focal,ultralytics_valid_results_csv,60.0,71.91,81.65,76.47,78.33,77.35
