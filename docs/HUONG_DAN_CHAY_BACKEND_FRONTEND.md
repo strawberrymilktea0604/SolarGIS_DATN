@@ -1,12 +1,13 @@
-# HƯỚNG DẪN KHỞI CHẠY & KIỂM THỬ HỆ THỐNG 100% FULL-STACK RUST (POSTGIS, AXUM BACKEND & LEPTOS WASM MAPLIBRE FRONTEND)
+# HƯỚNG DẪN KHỞI CHẠY & KIỂM THỬ HỆ THỐNG 100% FULL-STACK RUST
+## (`PostGIS 16-3.4` + `Redis 7` + `Rust Axum Backend` + `Rust Leptos WASM / Trunk` + `Python AI Worker`)
 
 **Dự án:** Hệ thống Bản sao số (Digital Twin) & AI Đa luồng Giám sát Nhà máy Điện mặt trời (`SolarGIS_DATN`)  
-**Module phụ trách:** Module 3 — Thành viên 3 (`PostGIS 16-3.4` + `Rust Axum` + `Rust Leptos WASM / Trunk + MapLibre GL JS 60 FPS`)
+**Module phụ trách:** Module 3 — Thành viên 3 (`100% Full-Stack Rust` theo Đặc tả V6.1)
 
 ---
 
 ## 1. YÊU CẦU MÔI TRƯỜNG TRÊN MÁY PHÁT TRIỂN
-- **Docker Desktop:** `Docker version 29.x` (dùng để chạy container `PostGIS 16-3.4` và `Redis 7`).
+- **Docker Desktop:** `Docker version 29.x` (chạy container `PostGIS 16-3.4` và `Redis 7`).
 - **Rust Toolchain & WebAssembly Target (`100% Full-Stack Rust`):**
   - `cargo` & `rustc` (chạy `solar_backend` trên cổng `8080` và biên dịch `solar_frontend` dùng chung `solar_shared`).
   - Target WebAssembly & trình đóng gói `Trunk` cho `Leptos CSR`:
@@ -14,120 +15,215 @@
     rustup target add wasm32-unknown-unknown
     cargo install trunk
     ```
+- **Python 3.11+ (cho script nạp `.gpkg` và chạy Python Redis Worker Tuần 3):**
+  - Cài thêm 2 gói nhẹ cho Worker khi chạy cục bộ trên Windows:
+    ```powershell
+    pip install redis "psycopg[binary]"
+    ```
+- **Bộ dữ liệu nền đã chép vào máy:**
+  - 4 tệp lưới `.gpkg` đặt trong `data/gpkg/` (`thuannam19_completed.gpkg`, `BIM2_completed.gpkg`, `thuannamduclong_completed.gpkg`, `thientan_completed.gpkg`).
+  - 4 tệp bản đồ trực giao `.pmtiles` đặt trong `data/artifacts/` (`tn19_ortho.pmtiles`, `bim2_ortho.pmtiles`, `tndl_ortho.pmtiles`, `tt12_ortho.pmtiles`) để `solar_backend` phục vụ trực tiếp tại route `/tiles/`.
 
 ---
 
-## 2. QUY TRÌNH 4 BƯỚC CHẠY THỬ NGAY TRÊN MÁY CỤC BỘ (WINDOWS POWERSHELL)
+## 2. QUY TRÌNH 4 BƯỚC CHẠY HỆ THỐNG CƠ BẢN (MỐC M1 — TUẦN 1 & TUẦN 2)
 
-Để quá trình phát triển và gỡ lỗi (debug) thuận tiện nhất, bạn bật **PostGIS + Redis bằng Docker**, còn **Rust Axum Backend** và **Rust Leptos WASM Frontend (`Trunk`)** chạy trực tiếp trên PowerShell để có Hot-Reload nhanh.
+Để phát triển và gỡ lỗi thuận tiện nhất, bật **PostGIS + Redis bằng Docker**, còn **Rust Axum Backend (`8080`)** và **Rust Leptos WASM Frontend (`Trunk`, cổng `3000`)** chạy trực tiếp trên PowerShell.
 
-### Bước 1: Kiểm tra file `.env` & Khởi chạy Cơ sở dữ liệu PostGIS 16-3.4 + Redis 7
-Toàn bộ mật khẩu CSDL (`POSTGRES_PASSWORD`) và chuỗi kết nối (`DATABASE_URL`) đã được tách riêng ra file `.env` ở thư mục gốc (file này đã nằm trong `.gitignore` nên không bao giờ bị lộ lên Git; khi thành viên khác clone repo về chỉ cần copy từ [`.env.example`](../.env.example) sang `.env`).
+### Bước 1: Kiểm tra file `.env` & Khởi chạy PostGIS 16-3.4 + Redis 7
+Toàn bộ mật khẩu CSDL (`POSTGRES_PASSWORD`) và chuỗi kết nối (`DATABASE_URL`) nằm trong file `.env` ở thư mục gốc (đã được [`.gitignore`](../.gitignore) chặn đẩy lên Git; thành viên khác chỉ cần copy từ [`.env.example`](../.env.example) sang `.env`).
 
 Mở **PowerShell #1** tại thư mục gốc của dự án (`SolarGIS_DATN`) và chạy:
 
 ```powershell
-# 1. Khởi chạy riêng 2 container nền tảng là PostGIS và Redis (nạp biến từ file .env)
+# 1. Khởi chạy 2 container nền tảng PostGIS 16-3.4 và Redis 7 (nạp biến từ file .env)
 docker compose --env-file .env -f infra/docker-compose.yml up -d postgis redis
 
-# 2. Kiểm tra trạng thái container (đợi chữ "healthy")
+# 2. Kiểm tra trạng thái container (đợi cả hai hiện chữ "healthy")
 docker ps
 ```
 
-Khi container `solargis_postgis` khởi chạy lần đầu, nó sẽ **tự động thực thi theo thứ tự** 4 file SQL trong thư mục [infra/postgres/init/](../infra/postgres/init/):
-1. [01_schema.sql](../infra/postgres/init/01_schema.sql): Tạo 7 bảng không gian (`EPSG:32649`), khóa nguyên `mvt_id BIGSERIAL` và chỉ mục R-Tree `GIST`.
-2. [02_triggers.sql](../infra/postgres/init/02_triggers.sql): Tạo Trigger `trg_sync_module_health_after_inspection` (kiểm tra `MAX(flight_date)` và bắt đủ `INSERT / UPDATE / DELETE`).
-3. [03_mvt_funcs.sql](../infra/postgres/init/03_mvt_funcs.sql): Tạo hàm `get_solar_modules_mvt(z, x, y, plant_id)` xuất Vector Tiles nhị phân (`ST_AsMVT`).
-4. [04_seed_and_benchmark.sql](../infra/postgres/init/04_seed_and_benchmark.sql): Tạo sẵn danh mục 4 trang trại (`TN19`, `BIM2`, `TNDL`, `TT12`) và hàm sinh lưới mẫu `seed_synthetic_tn19_modules()`.
+Khi `solargis_postgis` khởi chạy lần đầu, nó tự động chạy theo thứ tự 4 file SQL trong [`infra/postgres/init/`](../infra/postgres/init/):
+1. [`01_schema.sql`](../infra/postgres/init/01_schema.sql): Tạo 7 bảng không gian (`EPSG:32649`), khóa nguyên `mvt_id BIGSERIAL`, cột `lrf_target_distance_m` (V6.1) và chỉ mục R-Tree `GIST`.
+2. [`02_triggers.sql`](../infra/postgres/init/02_triggers.sql): Tạo Trigger `trg_sync_module_health_after_inspection` (kiểm tra `MAX(flight_date)` và bắt đủ `INSERT / UPDATE / DELETE`).
+3. [`03_mvt_funcs.sql`](../infra/postgres/init/03_mvt_funcs.sql): Tạo hàm `get_solar_modules_mvt(z, x, y, plant_id)` xuất Vector Tiles nhị phân (`ST_AsMVT`).
+4. [`04_seed_and_benchmark.sql`](../infra/postgres/init/04_seed_and_benchmark.sql): Tạo sẵn danh mục 4 trang trại (`TN19`, `BIM2`, `TNDL`, `TT12`) và hàm sinh lưới mẫu `seed_synthetic_tn19_modules()`.
 
 ---
 
-### Bước 2: Sinh 36.544 Tấm pin Mẫu của Thuận Nam 19 (hoặc Nạp file `.gpkg` thật) & Đo `EXPLAIN ANALYZE`
-
-#### Trường hợp A: Chưa có file `.gpkg` từ TV1 (Chạy lưới mẫu 36.544 tấm pin Thuận Nam 19 ngay lập tức)
-Chạy lệnh sau trên **PowerShell #1** để sinh 36.544 tấm pin của nhà máy Thuận Nam 19 (đúng tọa độ `EPSG:32649`, kích thước chuẩn $\Delta u = 1,13\text{ m}, \Delta v = 2,27\text{ m}$) và gán thử một số tấm pin bị lỗi `CoA 2` (vàng) và `CoA 3` (đỏ) để thấy rõ màu sắc trên bản đồ:
+### Bước 2: Nạp 4 File `.gpkg` (148.899 Tấm pin) vào PostGIS & Đo `EXPLAIN ANALYZE`
 
 ```powershell
-# 1. Gọi hàm sinh 36.544 tấm pin chuẩn cho Thuận Nam 19
-docker exec -it solargis_postgis psql -U solargis -d solargis_db -c "SELECT seed_synthetic_tn19_modules(36544); ANALYZE solar_modules;"
-
-# 2. (Tùy chọn) Giả lập 1 đợt bay mới nhất và chèn thử lỗi nhiệt CoA 2 / CoA 3 để kiểm chứng Trigger tự động đổi màu tấm pin
-docker exec -it solargis_postgis psql -U solargis -d solargis_db -c "
-UPDATE solar_modules SET current_coa_class = 3, current_health_status = 'Bypass' WHERE mvt_id % 47 = 0;
-UPDATE solar_modules SET current_coa_class = 2, current_health_status = 'SingleHotSpot' WHERE mvt_id % 23 = 0;
-"
-```
-
-#### Trường hợp B: Khi đã có bộ file `.gpkg` hoàn chỉnh trong `data/gpkg/`
-```powershell
-# Nạp riêng nhà máy Thuận Nam 19 (thuannam19_completed.gpkg)
-python infra/postgres/ingest_gpkg_to_postgis.py --plant TN19
-
-# Hoặc nạp tự động trọn bộ cả 4 nhà máy (~147.065 tấm pin)
+# Nạp tự động trọn bộ cả 4 nhà máy (TN19, BIM2, TNDL, TT12) từ data/gpkg/ vào PostGIS
 python infra/postgres/ingest_gpkg_to_postgis.py --all
 ```
 
-#### Chạy lệnh khảo sát `EXPLAIN ANALYZE` (lấy số liệu cho Đầu việc 1.6):
+Đối chiếu nhanh số lượng tấm pin từng nhà máy trong PostGIS với file [`data/artifacts/audit_pca_summary.csv`](../data/artifacts/audit_pca_summary.csv):
 ```powershell
-# Đo thời gian xuất 1 ô Vector Tile động ST_AsMVT (< 8 ms, < 30 KB)
-docker exec -it solargis_postgis psql -U solargis -d solargis_db -c "EXPLAIN (ANALYZE, BUFFERS) SELECT OCTET_LENGTH(get_solar_modules_mvt(17, 104674, 61072, 1));"
+docker exec -it solargis_postgis psql -U solargis -d solargis_db -c "
+SELECT p.plant_code,
+       COUNT(m.module_id) FILTER (WHERE NOT m.is_distorted_recovered) AS original_qgis,
+       COUNT(m.module_id) FILTER (WHERE m.is_distorted_recovered) AS recovered_pca,
+       COUNT(m.module_id) AS total_completed
+FROM solar_plants p
+LEFT JOIN solar_modules m ON m.plant_id = p.id
+GROUP BY p.id, p.plant_code
+ORDER BY p.id;
+"
+```
+
+Chạy khảo sát `EXPLAIN ANALYZE` (đo tốc độ xuất Vector Tiles động `ST_AsMVT` `< 8 ms`, `< 30 KB/tile`):
+```powershell
+docker exec -it solargis_postgis psql -U solargis -d solargis_db -c "EXPLAIN (ANALYZE, BUFFERS) SELECT OCTET_LENGTH(get_solar_modules_mvt(16, 52584, 30674, 1));"
 ```
 
 ---
 
-### Bước 3: Khởi chạy Backend 100% Rust (`Axum` + `Tokio` + `SQLx`)
-Backend Rust (`solar_backend`) đã được tích hợp sẵn bộ đọc tự động file `.env` ở thư mục gốc (`load_dotenv_file()`), nên bạn **không cần gõ tay mật khẩu trên PowerShell nữa**. Mở **PowerShell #2** tại thư mục gốc dự án, di chuyển vào thư mục Module 3 và chạy:
+### Bước 3: Khởi chạy Backend 100% Rust (`Axum` + `Tokio` + `SQLx` + `Redis Pub/Sub`)
+Backend Rust (`solar_backend`) tự động đọc `.env` ở thư mục gốc (`load_dotenv_file()`). Mở **PowerShell #2** tại thư mục gốc dự án:
 
 ```powershell
 cd modules\module3_digital_twin_app
 
-# Biên dịch và khởi chạy server Rust Axum tại cổng 8080 (tự động đọc DATABASE_URL từ file .env)
+# Biên dịch và khởi chạy server Rust Axum tại cổng 8080
 cargo run --bin solar_backend
 ```
 
-Khi thấy dòng log:
+Khi thấy log:
 ```text
+INFO solar_backend: Serving static PMTiles/Raster tiles from '../../data/artifacts' at /tiles
+INFO solar_backend: Redis Pub/Sub bridge đang lắng nghe kênh 'pubsub:solargis:campaign_events'
 INFO solar_backend: SolarGIS Rust Axum Backend listening on http://0.0.0.0:8080
 ```
-Bạn có thể mở trình duyệt hoặc chạy `curl` để kiểm tra ngay các API:
-- Kiểm tra kết nối PostGIS: `http://localhost:8080/api/health`
-- Danh sách 4 trang trại: `http://localhost:8080/api/plants`
-- Luồng Vector Tiles `.mvt`: `http://localhost:8080/api/tiles/1/17/104674/61072.mvt`
+Kiểm tra nhanh các API trên trình duyệt:
+- Kiểm tra sức khỏe (phải báo cả `postgis_connected: true` và `redis_connected: true`): `http://localhost:8080/api/health`
+- Bộ đếm hiệu năng cache Vector Tiles: `http://localhost:8080/api/metrics`
+- Danh sách 4 nhà máy kèm tâm WGS84: `http://localhost:8080/api/plants`
+- Vector Tile `.mvt` mẫu của Thuận Nam 19: `http://localhost:8080/api/tiles/TN19/16/52584/30674.mvt`
 
 ---
 
-### Bước 4: Khởi chạy Giao diện WebAssembly 100% Rust (`Leptos CSR/WASM` + `Trunk` + `MapLibre GL JS` 60 FPS)
-Mở **PowerShell #3** tại thư mục gốc dự án, di chuyển vào crate `solar_frontend` của Module 3:
+### Bước 4: Khởi chạy Frontend 100% Rust WebAssembly (`Leptos CSR/WASM` + `Trunk`)
+Mở **PowerShell #3** tại thư mục gốc dự án, di chuyển vào crate `solar_frontend`:
 
 ```powershell
 cd modules\module3_digital_twin_app\crates\solar_frontend
 
-# Biên dịch sang wasm32-unknown-unknown và khởi chạy máy chủ Trunk Hot-Reload ở cổng 3000
+# Biên dịch sang wasm32-unknown-unknown & chạy máy chủ Trunk (tự proxy /api và /tiles sang cổng 8080)
 trunk serve --port 3000
 ```
 
-Sau khi `trunk` báo `serving static assets at -> http://127.0.0.1:3000`, hãy mở trình duyệt truy cập:
+Khi thấy dòng `serving static assets at -> http://127.0.0.1:3000`, mở trình duyệt truy cập:
 - **`http://localhost:3000`**
 
 ---
 
-## 3. CÁC TÍNH NĂNG BẠN CÓ THỂ TƯƠNG TÁC NGAY TRÊN GIAO DIỆN WEB (`http://localhost:3000`)
-1. **Kiểm tra trạng thái kết nối:** Ở góc trên thanh bên trái (Sidebar), Signal của `Leptos` sẽ báo màu xanh lá: **`Đã kết nối PostGIS & Rust Axum`**.
-2. **Hiển thị 36.544 tấm pin ở 60 FPS qua Vector Tiles (`ST_AsMVT`):**
-   - Cầu nối `wasm-bindgen` (`js/maplibre_bridge.js`) khởi tạo bản đồ `MapLibre GL JS` tự động phóng tới khu vực lưới pin của **Nhà máy Thuận Nam 19** (`center: [108.893, 11.439], zoom: 17.2`).
-   - Các tấm pin khỏe mạnh hiển thị màu **Xanh lá (`CoA 1`)**, các tấm pin bất thường nhiệt hiển thị màu **Vàng cam (`CoA 2`)** và **Đỏ (`CoA 3`)** theo đúng chuẩn **IEC TS 62446-3:2017**.
-3. **Bấm chọn từng tấm pin (Inspector Drawer):**
-   - Click chuột vào bất kỳ ô đa giác tấm pin nào trên bản đồ, callback `Closure` gửi thẳng khóa nguyên `mvt_id` và thuộc tính `module_id` (ví dụ `tn19_block1_string4_00015`), `Row_ID`, `ID_Pin`, trạng thái lỗi và phân hạng `CoA 1 / 2 / 3` về Reactive Signal của `Leptos` mà không tốn chi phí Virtual DOM.
-4. **Bộ lọc nhanh theo cấp độ bất thường (`Tất cả` / `CoA 2` / `CoA 3`):**
-   - Bấm vào các nút lọc ở Sidebar để lọc mảng `Vec<f64>` ngay trên bộ nhớ tuyến tính WASM và chỉ hiển thị các tấm pin đang gặp sự cố nhiệt trên bản đồ.
+## 3. CÁC TÍNH NĂNG KIỂM CHỨNG NGAY TRÊN GIAO DIỆN LEPTOS WASM (`http://localhost:3000`)
+
+1. **Trạng thái kết nối Full-Stack:** Góc trên thanh bên trái (Sidebar) hiện màu xanh lá: **`Đã kết nối PostGIS + Redis & Rust Axum`**.
+2. **Chuyển đổi 04 Nhà máy & 04 Gói `.pmtiles` (148.899 tấm pin ở 60 FPS):**
+   - Chọn lần lượt `TN19 (36.739)`, `BIM2 (21.486)`, `TNDL (50.890)`, `TT12 (39.784)` trên dropdown.
+   - Cầu nối `#[wasm_bindgen]` ([`map_bridge.rs`](../modules/module3_digital_twin_app/crates/solar_frontend/src/map_bridge.rs) $\leftrightarrow$ [`maplibre_bridge.js`](../modules/module3_digital_twin_app/crates/solar_frontend/js/maplibre_bridge.js)) tự động tải đúng file `/tiles/{code}_ortho.pmtiles` từ Rust Axum, đưa camera tới đúng tâm WGS84 của nhà máy và phủ khít lớp Vector Tiles `.mvt` từ PostGIS.
+3. **Kiểm chứng Mốc M1 — Khóa nguyên `mvt_id` & Chống "Bóng ma trạng thái" (`Ghost State`):**
+   - Bấm **`Nạp JSON Lỗi (setFeatureState)`**: Tải 120 khóa nguyên `mvt_id` từ `/api/plants/{code}/sample_fault_mvt_ids`, tô màu `CoA 2` (Vàng) / `CoA 3` (Đỏ) và in thời gian cập nhật `WASM -> WebGL` (`~0,5–1,5 ms`).
+   - Bấm **`CoA 3 (Đỏ)`**, **`CoA 2 (Vàng)`**, **`Vùng méo PCA`**: Lọc mảng `Vec<f64>` ngay trên bộ nhớ tuyến tính WASM bằng `['in', ['id'], ['literal', matchedMvtIds]]` (lách hoàn hảo MapLibre Issue #6213).
+   - Bấm **`Xóa Ghost (removeFeatureState)`**: Xóa sạch trạng thái lịch sử về `CoA 1` (Xanh lá) trong `< 0,5 ms`.
+4. **Chi tiết Tấm pin (`Leptos Signal Inspector`):** Click trực tiếp vào bất kỳ tấm pin nào trên bản đồ để xem `module_id`, khóa nguyên `mvt_id`, `Row_ID / ID_Pin`, trạng thái nhiệt và cờ khôi phục vùng méo PCA.
 
 ---
 
-## 4. CÁC LỆNH XỬ LÝ SỰ CỐ THƯỜNG GẶP (TROUBLESHOOTING)
-- **Làm mới hoàn toàn CSDL PostGIS (khi bạn sửa file trong `infra/postgres/init/`):**
+## 4. HƯỚNG DẪN CHẠY NGHIỆM THU THỰC TẾ LUỒNG MOCK END-TO-END 10 CẶP ẢNH MẪU (TUẦN 3 — ĐẦU VIỆC 3.3)
+
+Phần này hướng dẫn bạn **tự tay chạy kiểm chứng toàn trình 5 tầng** (`Leptos WASM` $\rightarrow$ `Rust Axum` $\rightarrow$ `Redis Queue` $\rightarrow$ `Python AI Worker` $\rightarrow$ `PostGIS Trigger` $\rightarrow$ `Redis Pub/Sub` $\rightarrow$ `SSE đổi màu bản đồ < 100 ms`) để ghi số liệu thực tế và ảnh chụp màn hình vào bảng nghiệm thu cuối file [`docs/report/module-3/tuan_3_tong_ket_module3.md`](report/module-3/tuan_3_tong_ket_module3.md).
+
+### Bước 4.1: Đảm bảo 3 tiến trình nền đang chạy
+Giữ nguyên 3 cửa sổ PowerShell từ Mục 2 đang chạy bình thường:
+- **PowerShell #1:** Docker `solargis_postgis` & `solargis_redis` (`healthy`).
+- **PowerShell #2:** `cargo run --bin solar_backend` (cổng `8080`, thấy log `Redis Pub/Sub bridge đang lắng nghe kênh 'pubsub:solargis:campaign_events'`).
+- **PowerShell #3:** `trunk serve --port 3000` (mở trình duyệt tại `http://localhost:3000`, chọn nhà máy **Thuận Nam 19**).
+
+### Bước 4.2: Bật Python Redis Worker ở chế độ `MOCK`
+Mở **PowerShell #4** tại thư mục gốc dự án (`SolarGIS_DATN`). Đọc tự động mật khẩu từ file `.env` (không gõ tay mật khẩu) rồi chạy [`redis_consumer.py`](../modules/module2_uav_thermal_ai/worker/redis_consumer.py):
+
+```powershell
+# Tự động nạp biến môi trường từ file .env cục bộ vào phiên PowerShell hiện tại
+Get-Content .env | ForEach-Object {
+    if ($_ -match '^\s*([^#][^=]+)=(.*)$') {
+        [Environment]::SetEnvironmentVariable($matches[1].Trim(), $matches[2].Trim(), "Process")
+    }
+}
+
+# Bật chế độ MOCK Tuần 3 và chạy Worker lắng nghe hàng đợi queue:solargis:strip_inspection_jobs
+$env:WORKER_MODE="MOCK"
+python modules/module2_uav_thermal_ai/worker/redis_consumer.py
+```
+
+Khi Worker khởi động thành công, màn hình **PowerShell #4** sẽ hiện:
+```text
+[INFO] [solargis-worker] Khởi động SolarGIS Python AI Worker | mode=MOCK | ...
+[INFO] [solargis-worker] Đang lắng nghe hàng đợi Redis: queue:solargis:strip_inspection_jobs ...
+```
+
+### Bước 4.3: (Tùy chọn) Mở thêm cửa sổ theo dõi trực tiếp luồng SSE để đo độ trễ
+Nếu muốn nhìn thấy nguyên gói JSON sự kiện `STRIP_PROCESSED` chạy qua đường ống SSE từ Rust Axum, mở **PowerShell #5** và chạy:
+```powershell
+curl.exe -N http://127.0.0.1:8080/api/events/stream
+```
+
+### Bước 4.4: Kích hoạt Mock End-to-End 10 Cặp Ảnh Mẫu & Kiểm tra 04 Tiêu chí Nghiệm thu
+Quay lại trình duyệt **`http://localhost:3000`**, ở thanh bên trái (Sidebar), bấm nút màu xanh dương:
+> **`Chạy Mock Pipeline 10 Cặp Ảnh (Redis -> PostGIS -> SSE)`**
+
+Quan sát và ghi lại **4 minh chứng nghiệm thu** (chụp màn hình lưu vào `docs/report/module-3/figures/`):
+
+1. **Minh chứng 1 — Đẩy Job & Xử lý bất đồng bộ (PowerShell #4 - Worker):**
+   - Trong tích tắc, PowerShell #4 in log nhận job `strip_id=TN19_MOCK_31M_STRIP_01 | pairs=10`, ghi nhận thời gian **`processing_ms`** (thường `< 40 ms`), và báo `Đã PUBLISH sự kiện STRIP_PROCESSED lên kênh pubsub:solargis:campaign_events`.
+2. **Minh chứng 2 — Đổi màu bản đồ tức thì qua SSE (`< 100 ms` trên Trình duyệt):**
+   - Ngay lập tức, thanh trạng thái trên giao diện `Leptos WASM` chuyển thành dòng chữ xanh lá:
+     **`SSE Realtime: Đã cập nhật 10 tấm pin lỗi (10/10 cặp ảnh)`**.
+   - Các tấm pin đầu tiên của nhà máy Thuận Nam 19 trên bản đồ WebGL lập tức đổi sang màu **Vàng (`CoA 2`)** và **Đỏ (`CoA 3`)** mà không cần tải lại trang!
+   - Bấm vào 1 trong 10 tấm pin vừa đổi màu để kiểm tra **Leptos Signal Inspector** hiển thị đúng loại lỗi (`Bypass`, `MultiHotSpot`, `ModuleOpenCircuit`, `SingleHotSpot`) và `CoA 2/3`.
+3. **Minh chứng 3 — Kiểm chứng Trigger PostGIS (`trg_sync_module_health_after_inspection`) & Test F5:**
+   - Bấm **`F5` (hoặc `Ctrl + Shift + R`)** tải lại toàn bộ trang web `http://localhost:3000`: **10 tấm pin vừa đổi màu Vàng/Đỏ vẫn GIỮ NGUYÊN MÀU 100%** (chứng minh Trigger PostGIS đã tự động đồng bộ ngược vào bảng `solar_modules` VÀ Rust Axum đã tự động xóa `tile_cache` cũ khi nhận sự kiện Pub/Sub!).
+   - Chạy lệnh SQL đối chiếu trực tiếp trong PostGIS để chụp log đưa vào báo cáo:
+     ```powershell
+     docker exec -it solargis_postgis psql -U solargis -d solargis_db -c "
+     SELECT m.mvt_id, m.module_id, m.current_health_status, m.current_coa_class,
+            l.temp_delta_measured_c, l.temp_delta_norm_1000wm2_c, l.qc_status
+     FROM solar_modules m
+     JOIN module_inspection_logs l ON l.module_id = m.module_id
+     ORDER BY l.updated_at DESC
+     LIMIT 10;
+     "
+     ```
+4. **Minh chứng 4 — Kiểm tra đóng gói Docker Worker với `DJI Thermal SDK` (Phối hợp cùng TV1 & TV2):**
+   - Đảm bảo đã chép bộ 4 file Linux SDK (`libdirp.so`, `libv_dirp.so`, `libv_iirp.so`, `libv_list.ini`) vào đúng thư mục `infra/dji_tsdk/linux/`.
+   - Chạy build kiểm tra container `worker` kiến trúc `linux/amd64`:
+     ```powershell
+     docker compose --env-file .env -f infra/docker-compose.yml build worker
+     ```
+
+### Bước 4.5: Dọn dữ liệu Mock sau khi test xong (Nếu muốn đưa bản đồ về 100% xanh lá sạch sẽ)
+Sau khi chụp đủ ảnh màn hình và ghi lại số liệu nghiệm thu, bạn có thể xóa chiến dịch Mock vừa chạy — **Trigger `AFTER DELETE` sẽ tự động trả cả 10 tấm pin về `'NORMAL'` và `CoA 1` (Xanh lá)** (đồng thời kiểm chứng luôn nhánh `DELETE` của Trigger!):
+```powershell
+docker exec -it solargis_postgis psql -U solargis -d solargis_db -c "
+DELETE FROM module_inspection_logs WHERE campaign_id IN (SELECT id FROM flight_campaigns WHERE campaign_name LIKE 'Mock E2E%');
+DELETE FROM flight_campaigns WHERE campaign_name LIKE 'Mock E2E%';
+"
+```
+*(Sau đó khởi động lại `solar_backend` hoặc bấm `Ctrl + Shift + R` trên trình duyệt để thấy toàn bộ 10 tấm pin tự động xanh trở lại).*
+
+---
+
+## 5. CÁC LỆNH XỬ LÝ SỰ CỐ THƯỜNG GẶP (TROUBLESHOOTING)
+- **Làm mới hoàn toàn CSDL PostGIS (khi sửa file SQL trong `infra/postgres/init/`):**
   ```powershell
   docker compose --env-file .env -f infra/docker-compose.yml down -v
   docker compose --env-file .env -f infra/docker-compose.yml up -d postgis redis
   ```
-  *(Cờ `-v` sẽ xóa volume cũ để container PostGIS chạy lại các file `01_schema.sql` $\rightarrow$ `04_seed_and_benchmark.sql` từ đầu).*
-- **Đổi cổng Proxy Backend nếu cổng `8080` bị chiếm:** Cập nhật mục `[[proxy]] backend = "http://localhost:8081/api/"` trong `Trunk.toml` trước khi chạy `trunk serve`.
+  *(Cờ `-v` xóa volume cũ để container PostGIS chạy lại các file `01_schema.sql` $\rightarrow$ `04_seed_and_benchmark.sql` từ đầu; sau đó chạy lại `python infra/postgres/ingest_gpkg_to_postgis.py --all`).*
+- **Đổi cổng Proxy Backend nếu cổng `8080` bị chiếm:** Cập nhật mục `[[proxy]] backend = "http://127.0.0.1:8081/api/"` và `/tiles/` trong [`modules/module3_digital_twin_app/crates/solar_frontend/Trunk.toml`](../modules/module3_digital_twin_app/crates/solar_frontend/Trunk.toml) trước khi chạy `trunk serve`.
+- **Chạy lại kịch bản đo tải 100–500 req/s thực tế vào cổng `8080` (Mốc M1):**
+  ```powershell
+  python modules/module3_digital_twin_app/scripts/benchmark_week2_m1.py --live
+  ```
