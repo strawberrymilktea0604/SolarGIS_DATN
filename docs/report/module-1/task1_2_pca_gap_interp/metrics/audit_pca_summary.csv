@@ -1,0 +1,5 @@
+﻿plant_code,mean_angle_deg,median_du_m,median_dv_m,reverse_strings,zigzag_strings,original_modules,recovered_in_row,recovered_cross_row,rejected_overlap,rejected_raster,total_completed,output_size_mb
+TN19,-0.36,1.904,0.96,4,0,36544,195,0,0,0,36739,14.82
+TNDL,-0.47,1.049,2.05,0,0,50566,259,0,0,0,50825,21.63
+TT12,-0.53,1.04,2.05,13,0,31778,5219,0,18,0,36997,15.2
+BIM2,-0.64,1.029,1.982,1,0,21136,282,0,0,0,21418,8.24

@@ -1,0 +1,35 @@
+{
+  "weights_path": "data/artifacts/ai1_ortho_obb_best.pt",
+  "weights_exists": true,
+  "weights_size_mb": 18.94,
+  "selected_architecture": "YOLO11s-OBB (Pretrained Backbone + SeamlineShift & ElasticTransform)",
+  "gpu_benchmark": "NVIDIA L4",
+  "input_resolution": 1024,
+  "subset30_models_evaluated": 5,
+  "full_v3_experiments_evaluated": 3,
+  "yolo11s_obb_full_test_metrics": {
+    "params_M": 9.71,
+    "gflops_1024": 58.48,
+    "inference_ms_b1": 10.41,
+    "e2e_ms_b1": 14.27,
+    "fps_e2e_b1": 70.1,
+    "test_precision_pct": 96.63,
+    "test_recall_pct": 97.86,
+    "test_map50_pct": 98.63,
+    "test_map50_95_pct": 87.94,
+    "test_recall_normal_skew_pct": 99.19,
+    "test_recall_distorted_seamline_pct": 67.51,
+    "test_distorted_seamline_matched": "1145/1696",
+    "val_distorted_seamline_recall_pct": 83.58
+  },
+  "ablation_seamaug_gain": {
+    "test_recall_distorted_seamline_gain_pct": 3.48,
+    "extra_distorted_panels_recovered_on_test": 59,
+    "val_distorted_seamline_recall_gain_pct": 6.08
+  },
+  "v11_vs_v8_efficiency": {
+    "params_reduction_pct": 14.97,
+    "gflops_reduction_pct": 22.9,
+    "test_seamline_recall_gain_pct": 1.53
+  }
+}

@@ -8,6 +8,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 from PIL import Image
+from scipy.spatial import cKDTree
 from shapely.geometry import box
 from shapely.ops import unary_union
 from shapely.strtree import STRtree
@@ -114,7 +115,7 @@ def compute_exclude_zoom_savings() -> pd.DataFrame:
 
 def compute_window_640_vs_1024_comparison() -> pd.DataFrame:
     """
-    Khảo sát thực nghiệm trực tiếp trên 148.899 đa giác tấm pin của 4 nhà máy:
+    Khảo sát thực nghiệm trực tiếp trên toàn bộ đa giác tấm pin của 4 nhà máy:
     Đối sánh kích thước cửa sổ trượt 640x640 vs 1024x1024 (cùng chồng lấn 20%, MIN_VISIBLE_RATIO=0.60).
     """
     rows = []
@@ -172,7 +173,7 @@ def compute_window_640_vs_1024_comparison() -> pd.DataFrame:
 
 
 def build_task1_2_report():
-    root = Path("docs/report/task1_2_pca_gap_interp")
+    root = Path("docs/report/module-1/task1_2_pca_gap_interp")
     fig_dir = root / "figures"
     met_dir = root / "metrics"
     fig_dir.mkdir(parents=True, exist_ok=True)
@@ -183,7 +184,13 @@ def build_task1_2_report():
     shutil.copy2(src_csv, dst_csv)
     df = pd.read_csv(dst_csv)
 
-    verify = {"all_epsg_32649": True, "all_unique_module_ids": True, "all_unique_mvt_ids": True, "plants": {}}
+    verify = {
+        "all_epsg_32649": True,
+        "all_unique_module_ids": True,
+        "all_unique_mvt_ids": True,
+        "all_zero_duplicate_centroids_035m": True,
+        "plants": {},
+    }
     seen_mvt = set()
 
     # 1. Vẽ hình tổng hợp 2x2 bản đồ 4 nhà máy (Tấm gốc vs Tấm PCA khôi phục)
@@ -205,6 +212,10 @@ def build_task1_2_report():
         verify["all_unique_module_ids"] &= is_uniq
         verify["all_unique_mvt_ids"] &= mvt_uniq
 
+        c_pts = np.column_stack([gdf.geometry.centroid.x.values, gdf.geometry.centroid.y.values])
+        dup_pairs_035 = len(cKDTree(c_pts).query_pairs(r=0.35))
+        verify["all_zero_duplicate_centroids_035m"] &= (dup_pairs_035 == 0)
+
         is_rec = gdf["is_distorted_recovered"].astype(bool)
         orig = gdf[~is_rec]
         rec = gdf[is_rec]
@@ -216,6 +227,7 @@ def build_task1_2_report():
             "recovered_pca": int(len(rec)),
             "total_completed": int(len(gdf)),
             "unique_module_id": is_uniq,
+            "duplicate_pairs_lt_035m": int(dup_pairs_035),
             "mvt_id_range": [int(gdf["mvt_id"].min()), int(gdf["mvt_id"].max())],
             "mean_angle_deg": float(row_info["mean_angle_deg"]),
             "reverse_strings_caught": int(row_info.get("reverse_strings", 0)),
@@ -290,9 +302,15 @@ def build_task1_2_report():
     tot_rec = int((df["recovered_in_row"] + df["recovered_cross_row"]).sum())
     tot_all = int(df["total_completed"].sum())
     tot_rev = int(df["reverse_strings"].sum())
+    tot_zig = int(df["zigzag_strings"].sum())
     tot_mb = round(float(df["output_size_mb"].sum()), 2)
+    rev_detail = ", ".join(
+        f"`{int(r['reverse_strings'])}` dãy tại `{r['plant_code']}`"
+        for _, r in df.iterrows()
+        if int(r["reverse_strings"]) > 0
+    )
     table_lines.append(
-        f"| **Tổng** | — | — | — | **`{tot_rev}`** | `0` | **`{tot_orig:,}`** | **`+{tot_rec:,}`** | **`{tot_all:,}`** | **`1..{tot_all:,}`** | **`{tot_mb} MB`** |"
+        f"| **Tổng** | — | — | — | **`{tot_rev}`** | `{tot_zig}` | **`{tot_orig:,}`** | **`+{tot_rec:,}`** | **`{tot_all:,}`** | **`1..{tot_all:,}`** | **`{tot_mb} MB`** |"
     )
 
     fence = "`" * 3
@@ -300,9 +318,9 @@ def build_task1_2_report():
 
 ## 1. Tóm tắt kết quả thực hiện
 - Chuẩn hóa hệ trục nội tại $(\\vec{{u}}, \\vec{{v}})$ bằng **PCA khóa dấu theo hiệp phương sai từng hàng (`Row-Wise Covariance`)** kết hợp phân cụm không gian **`DBSCAN(eps=3.0m)`**:
-  - Tự động phát hiện và đảo dấu chính xác **`{tot_rev}` dãy bàn pin đánh số `ID_Pin` ngược chiều Đông → Tây** (`4` dãy tại `TN19` và `13` dãy tại `TT12`), đưa góc nghiêng vật lý trung vị của cả 4 nhà máy về chuẩn Đông–Tây (`-0.36°` đến `-0.64°`).
+  - Tự động phát hiện và đảo dấu chính xác **`{tot_rev}` dãy bàn pin đánh số `ID_Pin` ngược chiều Đông → Tây** ({rev_detail}), đưa góc nghiêng vật lý trung vị của cả 4 nhà máy về chuẩn Đông–Tây (`-0.36°` đến `-0.64°`).
   - Tách sạch các cụm bàn pin rời rạc bị đặt trùng `String_ID` tại Thiên Tân 1.2.
-- Bổ sung 2 lớp bảo vệ hình học & quang phổ: **cấm chồng đè `STRtree` ($\\le 15\\%$)** và **xác thực tỷ lệ pixel ảnh nền Ortho ($\\ge 45\\%$)** bên trong `aoi_boundary` (`rejected_raster = 0` trên cả 4 nhà máy).
+- Bổ sung 3 lớp bảo vệ hình học & quang phổ: **khử trùng lặp đa giác gốc bằng `cKDTree` (`< 0.35m`)**, **cấm chồng đè cấp toàn nhà máy (`STRtree` + `plant_new_geoms`, $\\le 15\\%$)** và **xác thực tỷ lệ pixel ảnh nền Ortho ($\\ge 45\\%$)** bên trong `aoi_boundary` (`0` cặp trùng tâm `< 0.35m` trên cả 4 nhà máy).
 - Toàn bộ **`{tot_all:,}` tấm pin** (`{tot_orig:,}` gốc + `{tot_rec:,}` khôi phục) đạt chuẩn `EPSG:32649`, **`0` mã `module_id` trùng lặp**, chuẩn hóa 100% về định dạng `{{plant}}_block{{B}}_string{{S}}_{{seq:05d}}` và đồng bộ cứng khóa nguyên toàn cục **`mvt_id = 1..{tot_all:,}`** với PostGIS & `spatial_grid_index`.
 
 ## 2. Bảng số liệu khảo sát 4 nhà máy
@@ -329,7 +347,7 @@ python modules\\module1_ortho_pipeline\\scripts\\05_generate_week1_reports.py
 
 
 def build_task1_3_report():
-    root = Path("docs/report/task1_3_ortho_tiles")
+    root = Path("docs/report/module-1/task1_3_ortho_tiles")
     fig_dir = root / "figures"
     met_dir = root / "metrics"
     fig_dir.mkdir(parents=True, exist_ok=True)
