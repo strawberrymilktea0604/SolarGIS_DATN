@@ -51,7 +51,7 @@ Khi `solargis_postgis` khởi chạy lần đầu, nó tự động chạy theo 
 
 ---
 
-### Bước 2: Nạp 4 File `.gpkg` (148.899 Tấm pin) vào PostGIS & Đo `EXPLAIN ANALYZE`
+### Bước 2: Nạp 4 File `.gpkg` (145.979 Tấm pin chuẩn V3) vào PostGIS & Đo `EXPLAIN ANALYZE`
 
 ```powershell
 # Nạp tự động trọn bộ cả 4 nhà máy (TN19, BIM2, TNDL, TT12) từ data/gpkg/ vào PostGIS
@@ -121,8 +121,8 @@ Khi thấy dòng `serving static assets at -> http://127.0.0.1:3000`, mở trìn
 ## 3. CÁC TÍNH NĂNG KIỂM CHỨNG NGAY TRÊN GIAO DIỆN LEPTOS WASM (`http://localhost:3000`)
 
 1. **Trạng thái kết nối Full-Stack:** Góc trên thanh bên trái (Sidebar) hiện màu xanh lá: **`Đã kết nối PostGIS + Redis & Rust Axum`**.
-2. **Chuyển đổi 04 Nhà máy & 04 Gói `.pmtiles` (148.899 tấm pin ở 60 FPS):**
-   - Chọn lần lượt `TN19 (36.739)`, `BIM2 (21.486)`, `TNDL (50.890)`, `TT12 (39.784)` trên dropdown.
+2. **Chuyển đổi 04 Nhà máy & 04 Gói `.pmtiles` (145.979 tấm pin chuẩn V3 ở 60 FPS):**
+   - Chọn lần lượt `TN19 (36.739)`, `BIM2 (21.418)`, `TNDL (50.825)`, `TT12 (36.997)` trên dropdown.
    - Cầu nối `#[wasm_bindgen]` ([`map_bridge.rs`](../modules/module3_digital_twin_app/crates/solar_frontend/src/map_bridge.rs) $\leftrightarrow$ [`maplibre_bridge.js`](../modules/module3_digital_twin_app/crates/solar_frontend/js/maplibre_bridge.js)) tự động tải đúng file `/tiles/{code}_ortho.pmtiles` từ Rust Axum, đưa camera tới đúng tâm WGS84 của nhà máy và phủ khít lớp Vector Tiles `.mvt` từ PostGIS.
 3. **Kiểm chứng Mốc M1 — Khóa nguyên `mvt_id` & Chống "Bóng ma trạng thái" (`Ghost State`):**
    - Bấm **`Nạp JSON Lỗi (setFeatureState)`**: Tải 120 khóa nguyên `mvt_id` từ `/api/plants/{code}/sample_fault_mvt_ids`, tô màu `CoA 2` (Vàng) / `CoA 3` (Đỏ) và in thời gian cập nhật `WASM -> WebGL` (`~0,5–1,5 ms`).

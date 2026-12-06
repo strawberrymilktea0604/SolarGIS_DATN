@@ -9,6 +9,9 @@
 *.JPG
 *.jpg
 *.jpeg
+!docs/report/**/*.jpg
+!docs/report/**/*.JPG
+!docs/report/**/*.jpeg
 *.pmtiles
 *.mbtiles
 *.webp

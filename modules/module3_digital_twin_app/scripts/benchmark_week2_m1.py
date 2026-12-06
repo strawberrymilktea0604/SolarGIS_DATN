@@ -66,6 +66,8 @@ def get_backend_ram_mb() -> float:
 
 async def run_load_tier(target_rps: int, duration_sec: float = 2.0, nocache: bool = False) -> dict:
     """Bắn tải bất đồng bộ ở mức `target_rps` (100, 250, 500 req/s) vào Backend Rust Axum."""
+    import httpx
+
     total_requests = int(target_rps * duration_sec)
     concurrency = min(64, max(16, target_rps // 5))
     sem = asyncio.Semaphore(concurrency)
