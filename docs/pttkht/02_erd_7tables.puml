@@ -52,7 +52,7 @@ entity "3. solar_strings\n(Chuỗi / Bàn pin & Trục Nội tại PCA)" as sola
     * geom : GEOMETRY(Polygon, 32649) <<GIST>>
 }
 
-entity "4. solar_modules\n(Định danh Gốc Digital Twin - 36.544+ tấm)" as solar_modules #F0FDF4 {
+entity "4. solar_modules\n(Định danh Gốc Digital Twin - 36.739+ tấm)" as solar_modules #F0FDF4 {
     * <b>module_id</b> : VARCHAR(64) <<PK>>
       <i>(VD: tn19_block1_string4_00458)</i>
     * <b>mvt_id</b> : BIGSERIAL <<UNIQUE, NOT NULL>>

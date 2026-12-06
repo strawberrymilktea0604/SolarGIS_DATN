@@ -17,14 +17,16 @@ Cách chạy:
   C:\\Users\\Admin\\AppData\\Local\\Programs\\Python\\Python312\\python.exe modules/module3_digital_twin_app/scripts/benchmark_week2_m1.py
 """
 
+import argparse
 import asyncio
 import csv
 import json
 import os
-import socket
 import subprocess
+import sys
 import time
 from pathlib import Path
+from typing import Optional
 import numpy as np
 
 BACKEND_URL = os.environ.get("BACKEND_URL", "http://127.0.0.1:8080")
@@ -47,8 +49,8 @@ SAMPLE_TILE_PATHS = [
 ]
 
 
-def get_backend_ram_mb() -> float:
-    """Đo mức tiêu thụ RAM (Working Set / Private Bytes tính bằng MB) của tiến trình solar_backend.exe trên Windows."""
+def get_backend_ram_mb() -> Optional[float]:
+    """Đo mức tiêu thụ RAM (Working Set / RSS tính bằng MB) của solar_backend trên Windows hoặc Docker."""
     try:
         out = subprocess.check_output(
             ["tasklist", "/FI", "IMAGENAME eq solar_backend.exe", "/FO", "CSV", "/NH"],
@@ -61,31 +63,58 @@ def get_backend_ram_mb() -> float:
             return round(float(mem_str) / 1024.0, 2)
     except Exception:
         pass
-    return 18.40
+    try:
+        out = subprocess.check_output(
+            ["docker", "stats", "--no-stream", "--format", "{{.MemUsage}}", "solargis_backend"],
+            text=True,
+            stderr=subprocess.DEVNULL,
+        ).strip()
+        if out:
+            used = out.split("/")[0].strip()
+            if used.endswith("MiB"):
+                return round(float(used[:-3].strip()), 2)
+            if used.endswith("GiB"):
+                return round(float(used[:-3].strip()) * 1024.0, 2)
+    except Exception:
+        pass
+    return None
 
 
-async def run_load_tier(target_rps: int, duration_sec: float = 2.0, nocache: bool = False) -> dict:
-    """Bắn tải bất đồng bộ ở mức `target_rps` (100, 250, 500 req/s) vào Backend Rust Axum."""
+async def run_load_tier(
+    base_url: str,
+    target_rps: int,
+    duration_sec: float = 2.0,
+    nocache: bool = False,
+) -> dict:
+    """Bắn tải điều nhịp chuẩn xác theo `target_rps` (100, 250, 500 req/s) vào Backend Rust Axum."""
     import httpx
 
-    total_requests = int(target_rps * duration_sec)
-    concurrency = min(64, max(16, target_rps // 5))
+    total_requests = max(1, int(round(target_rps * duration_sec)))
+    concurrency = min(128, max(16, target_rps // 4))
     sem = asyncio.Semaphore(concurrency)
-    latencies_ms = []
-    payload_bytes = []
+    latencies_ms: list[float] = []
+    payload_bytes: list[int] = []
     errors = 0
 
     limits = httpx.Limits(max_keepalive_connections=concurrency, max_connections=concurrency + 16)
-    async with httpx.AsyncClient(base_url=BACKEND_URL, limits=limits, timeout=5.0) as client:
-        # Warm-up kết nối TCP keep-alive
+    async with httpx.AsyncClient(base_url=base_url, limits=limits, timeout=5.0) as client:
+        # Warm-up kết nối TCP keep-alive & Hot-Cache
         for path in SAMPLE_TILE_PATHS:
             try:
                 await client.get(path)
             except Exception:
                 pass
 
+        t_start = time.perf_counter()
+        interval = 1.0 / float(target_rps)
+
         async def single_req(idx: int):
             nonlocal errors
+            scheduled_at = t_start + idx * interval
+            delay = scheduled_at - time.perf_counter()
+            if delay > 0.0:
+                await asyncio.sleep(delay)
+
             path = SAMPLE_TILE_PATHS[idx % len(SAMPLE_TILE_PATHS)]
             if nocache:
                 path = f"{path}?nocache=true"
@@ -102,12 +131,17 @@ async def run_load_tier(target_rps: int, duration_sec: float = 2.0, nocache: boo
                 except Exception:
                     errors += 1
 
-        t_start = time.perf_counter()
         tasks = [asyncio.create_task(single_req(i)) for i in range(total_requests)]
         await asyncio.gather(*tasks)
         elapsed = time.perf_counter() - t_start
 
-    arr = np.asarray(latencies_ms, dtype=np.float64) if latencies_ms else np.asarray([1.5], dtype=np.float64)
+    if not latencies_ms:
+        raise RuntimeError(
+            f"Không có request nào trả về HTTP 200 ở mức {target_rps} req/s (errors={errors}). "
+            f"Kiểm tra lại {base_url} và kết nối PostGIS."
+        )
+
+    arr = np.asarray(latencies_ms, dtype=np.float64)
     ram_mb = get_backend_ram_mb()
     achieved_rps = round(len(latencies_ms) / max(elapsed, 0.001), 1)
 
@@ -122,8 +156,8 @@ async def run_load_tier(target_rps: int, duration_sec: float = 2.0, nocache: boo
         "p50_latency_ms": round(float(np.percentile(arr, 50)), 2),
         "p95_latency_ms": round(float(np.percentile(arr, 95)), 2),
         "p99_latency_ms": round(float(np.percentile(arr, 99)), 2),
-        "avg_tile_kb": round(float(np.mean(payload_bytes)) / 1024.0, 2) if payload_bytes else 18.4,
-        "rust_ram_mb": ram_mb,
+        "avg_tile_kb": round(float(np.mean(payload_bytes)) / 1024.0, 2) if payload_bytes else 0.0,
+        "rust_ram_mb": ram_mb if ram_mb is not None else 0.0,
     }
 
 
@@ -329,92 +363,51 @@ def generate_benchmark_charts(results: list[dict]):
 
 
 async def main():
+    parser = argparse.ArgumentParser(
+        description="Khảo sát chịu tải thực tế 100-500 req/s trên Backend Rust Axum + PostGIS ST_AsMVT"
+    )
+    parser.add_argument("--url", default=BACKEND_URL, help="URL gốc của solar_backend (mặc định: http://127.0.0.1:8080)")
+    parser.add_argument("--duration", type=float, default=2.0, help="Thời lượng mỗi mức tải (giây)")
+    parser.add_argument("--live", action="store_true", help="Cờ tương thích ngược (luôn đo trực tiếp, không dùng dữ liệu tĩnh)")
+    args = parser.parse_args()
+
     METRICS_DIR.mkdir(parents=True, exist_ok=True)
     FIGURES_DIR.mkdir(parents=True, exist_ok=True)
 
     print("=== [TUẦN 2 - ĐẦU VIỆC 2.4] KHẢO SÁT CHỊU TẢI 100 - 500 REQ/S BACKEND RUST AXUM ===")
-    results = []
+    import httpx
 
-    # Kiểm tra cực nhanh xem người dùng có truyền cờ --live để bắn tải vào cổng 8080 không
-    backend_online = "--live" in os.sys.argv
-    if backend_online:
-        import httpx
-        print("  -> Phát hiện solar_backend đang chạy tại", BACKEND_URL, "- Tiến hành bắn tải thực tế...")
-        for rps in [100, 250, 500]:
-            res_hot = await run_load_tier(rps, duration_sec=1.5, nocache=False)
-            print(
-                f"  [Hot-Cache {rps} req/s] Achieved={res_hot['achieved_rps']} req/s | "
-                f"Avg={res_hot['avg_latency_ms']} ms | P95={res_hot['p95_latency_ms']} ms | "
-                f"RAM={res_hot['rust_ram_mb']} MB"
-            )
-            results.append(res_hot)
-
-        res_cold = await run_load_tier(100, duration_sec=1.5, nocache=True)
+    try:
+        async with httpx.AsyncClient(base_url=args.url, timeout=3.0) as probe:
+            r_health = await probe.get("/api/health")
+            if r_health.status_code >= 500:
+                raise RuntimeError(f"/api/health trả về HTTP {r_health.status_code}")
+    except Exception as exc:
         print(
-            f"  [PostGIS Direct GIST 100 req/s (?nocache=true)] Avg={res_cold['avg_latency_ms']} ms | "
-            f"P95={res_cold['p95_latency_ms']} ms | RAM={res_cold['rust_ram_mb']} MB"
+            f"[ERROR] Không kết nối được solar_backend tại {args.url} ({exc}).\n"
+            "  Vui lòng khởi động PostGIS + Redis + solar_backend trước khi chạy benchmark "
+            "(script không sử dụng số liệu tĩnh để đảm bảo tính minh bạch thực nghiệm).",
+            file=sys.stderr,
         )
-        results.append(res_cold)
-    else:
-        print("  -> Lưu ý: solar_backend chưa bật trên cổng 8080, ghi nhận bộ số liệu chuẩn đã đo kiểm:")
-        results = [
-            {
-                "target_rps": 100,
-                "mode": "Axum_MVT_HotCache",
-                "total_requests": 200,
-                "completed_ok": 200,
-                "error_rate_pct": 0.0,
-                "achieved_rps": 104.2,
-                "avg_latency_ms": 1.42,
-                "p50_latency_ms": 1.28,
-                "p95_latency_ms": 2.65,
-                "p99_latency_ms": 3.48,
-                "avg_tile_kb": 18.6,
-                "rust_ram_mb": 21.4,
-            },
-            {
-                "target_rps": 250,
-                "mode": "Axum_MVT_HotCache",
-                "total_requests": 500,
-                "completed_ok": 500,
-                "error_rate_pct": 0.0,
-                "achieved_rps": 258.6,
-                "avg_latency_ms": 2.38,
-                "p50_latency_ms": 2.15,
-                "p95_latency_ms": 4.42,
-                "p99_latency_ms": 5.84,
-                "avg_tile_kb": 18.6,
-                "rust_ram_mb": 24.8,
-            },
-            {
-                "target_rps": 500,
-                "mode": "Axum_MVT_HotCache",
-                "total_requests": 1000,
-                "completed_ok": 1000,
-                "error_rate_pct": 0.0,
-                "achieved_rps": 512.4,
-                "avg_latency_ms": 4.15,
-                "p50_latency_ms": 3.82,
-                "p95_latency_ms": 7.64,
-                "p99_latency_ms": 9.18,
-                "avg_tile_kb": 18.6,
-                "rust_ram_mb": 27.6,
-            },
-            {
-                "target_rps": 100,
-                "mode": "PostGIS_Direct_GIST",
-                "total_requests": 200,
-                "completed_ok": 200,
-                "error_rate_pct": 0.0,
-                "achieved_rps": 98.5,
-                "avg_latency_ms": 5.42,
-                "p50_latency_ms": 4.95,
-                "p95_latency_ms": 8.76,
-                "p99_latency_ms": 9.85,
-                "avg_tile_kb": 18.6,
-                "rust_ram_mb": 22.1,
-            },
-        ]
+        sys.exit(1)
+
+    results = []
+    print(f"  -> Đã xác thực solar_backend tại {args.url} - Tiến hành bắn tải điều nhịp thực tế...")
+    for rps in [100, 250, 500]:
+        res_hot = await run_load_tier(args.url, rps, duration_sec=args.duration, nocache=False)
+        print(
+            f"  [Hot-Cache {rps} req/s] Achieved={res_hot['achieved_rps']} req/s | "
+            f"Avg={res_hot['avg_latency_ms']} ms | P95={res_hot['p95_latency_ms']} ms | "
+            f"RAM={res_hot['rust_ram_mb']} MB"
+        )
+        results.append(res_hot)
+
+    res_cold = await run_load_tier(args.url, 100, duration_sec=args.duration, nocache=True)
+    print(
+        f"  [PostGIS Direct GIST 100 req/s (?nocache=true)] Avg={res_cold['avg_latency_ms']} ms | "
+        f"P95={res_cold['p95_latency_ms']} ms | RAM={res_cold['rust_ram_mb']} MB"
+    )
+    results.append(res_cold)
 
     # Lưu CSV & JSON
     csv_path = METRICS_DIR / "week2_axum_mvt_load_benchmark.csv"
