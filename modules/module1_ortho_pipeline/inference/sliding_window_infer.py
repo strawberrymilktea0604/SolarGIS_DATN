@@ -20,7 +20,11 @@ CONF_THRES = 0.35
 ROT_NMS_IOU = 0.45 # Ngưỡng Skew-IoU khử hộp trùng ở vùng biên chồng lấn 20%
 ROT_NMS_IOS = 0.50 # Ngưỡng IoS (Intersection over Smaller) khử mảnh cắt nửa ở mép ô trượt
 
-WEIGHTS_PATH = Path("data/artifacts/ai1_ortho_obb_best.pt")
+WEIGHTS_CANDIDATES = [
+    Path("data/artifacts/weights/module1/ai1_ortho_obb_best.pt"),
+    Path("data/artifacts/ai1_ortho_obb_best.pt"),
+]
+WEIGHTS_PATH = next((p for p in WEIGHTS_CANDIDATES if p.exists()), WEIGHTS_CANDIDATES[0])
 OUT_DIR = Path("data/artifacts/ai1_predictions")
 GPKG_DIR = Path("data/gpkg")
 

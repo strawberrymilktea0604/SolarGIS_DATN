@@ -15,6 +15,7 @@ def test_tn19_candidates_and_landmarks():
     assert len(cands) >= 1
     assert isinstance(cands[0], ModuleCandidate)
     assert cands[0].module_id.startswith("tn19_")
+    assert cands[0].block_code == cands[0].block_code.lower(), "block_code phải chuẩn hóa chữ thường đồng nhất với PostGIS"
     assert cands[0].corners_utm.shape == (4, 2)
     # Kiểm chứng thứ tự chuẩn [TL, TR, BR, BL] trên hệ trục Đông-Tây (u ≈ +X, v ≈ +Y)
     tl, tr, br, bl = cands[0].corners_utm
@@ -24,6 +25,17 @@ def test_tn19_candidates_and_landmarks():
     lms = idx.get_block_string_boundary_landmarks("TN19", (265360.0, 1263600.0, 265900.0, 1263900.0))
     assert len(lms) > 0
     assert isinstance(lms[0], BoundaryLandmark)
+    assert all(lm.block_code == lm.block_code.lower() for lm in lms)
+    # Kiểm chứng khóa hướng PCA: với mọi cụm có đủ START và END, pin_index_anchor(START) <= pin_index_anchor(END)
+    pairs = {}
+    for lm in lms:
+        if lm.landmark_id.endswith("_START"):
+            pairs.setdefault(lm.landmark_id[:-6], {})["START"] = lm.pin_index_anchor
+        elif lm.landmark_id.endswith("_END"):
+            pairs.setdefault(lm.landmark_id[:-4], {})["END"] = lm.pin_index_anchor
+    complete_pairs = [p for p in pairs.values() if "START" in p and "END" in p]
+    assert len(complete_pairs) > 0
+    assert all(p["START"] <= p["END"] for p in complete_pairs)
 
 
 def test_mass_spring_refine_contract():
@@ -65,3 +77,4 @@ def test_postgis_dsn_detection_and_loader(monkeypatch):
     assert len(cands) == 1
     assert cands[0].module_id == "tn19_b1_s1_00001"
     assert cands[0].mvt_id == 1
+    assert cands[0].block_code == "block1"

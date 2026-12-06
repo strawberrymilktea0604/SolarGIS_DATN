@@ -1,0 +1,652 @@
+<!DOCTYPE html><html lang="vi" class="dark"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>SolarGIS Digital Twin Portal — SCADA &amp; WebGIS</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config" data-stitch-original-src="95185f01a5fa2e57===../../tailwind.config.js">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'canvas': '#090d16',
+        'on-canvas': '#f8fafc',
+        'chrome': '#0b1120',
+        'on-chrome': '#f8fafc',
+        'surface': '#0f172a',
+        'on-surface': '#f8fafc',
+        'surface-inset': '#131c31',
+        'on-surface-inset': '#f8fafc',
+        'surface-hover': '#1e293b',
+        'on-surface-hover': '#f8fafc',
+        'surface-secondary': '#162033',
+        'on-surface-secondary': '#e2e8f0',
+        'surface-chip': '#111827',
+        'on-surface-chip': '#94a3b8',
+        'outline': '#334155',
+        'outline-variant': '#1e293b',
+        'outline-hover': '#475569',
+        'primary': '#0284c7',
+        'on-primary': '#131313',
+        'primary-hover': '#0369a1',
+        'accent': '#38bdf8',
+        'text-primary': '#f8fafc',
+        'text-value': '#f1f5f9',
+        'text-secondary': '#94a3b8',
+        'text-muted': '#8491a3',
+        'text-control': '#e2e8f0',
+        'coa1': '#22c55e',
+        'coa1-text': '#4ade80',
+        'coa2': '#f59e0b',
+        'coa2-text': '#fbbf24',
+        'coa3': '#ef4444',
+        'coa3-text': '#f87171',
+        'qc': '#a855f7',
+        'qc-text': '#c084fc',
+      },
+      borderRadius: {
+        'xs': '4px',
+        'sm': '6px',
+        'DEFAULT': '6px',
+        'md': '8px',
+        'full': '9999px',
+      },
+      spacing: {
+        'gutter-xs': '4px',
+        'gutter-sm': '8px',
+        'gutter-md': '12px',
+        'gutter-lg': '16px',
+        'gutter-xl': '24px',
+        'topbar': '48px',
+        'rail': '48px',
+        'panel': '320px',
+        'drawer': '384px',
+        'ctrl-sm': '28px',
+        'ctrl-md': '32px',
+      },
+      fontFamily: {
+        'kpi': ['"JetBrains Mono"', 'sans-serif'],
+        'id': ['"JetBrains Mono"', 'sans-serif'],
+        'brand': ['"Inter"', 'sans-serif'],
+        'section': ['"Inter"', 'sans-serif'],
+        'body': ['"Inter"', 'sans-serif'],
+        'control': ['"Inter"', 'sans-serif'],
+        'mono': ['"JetBrains Mono"', 'monospace'],
+        'label': ['"Inter"', 'sans-serif'],
+      },
+      fontSize: {
+        'kpi-lg': ['18px', { lineHeight: '24px', letterSpacing: '-0.36px', fontWeight: '700' }],
+        'id-md': ['14px', { lineHeight: '20px', letterSpacing: '-0.28px', fontWeight: '600' }],
+        'brand-sm': ['13px', { lineHeight: '18px', letterSpacing: '1.04px', fontWeight: '700' }],
+        'section-sm': ['11px', { lineHeight: '16px', letterSpacing: '0.66px', fontWeight: '600' }],
+        'body-sm': ['12px', { lineHeight: '18px', letterSpacing: '0px', fontWeight: '400' }],
+        'control-sm': ['12px', { lineHeight: '16px', letterSpacing: '0px', fontWeight: '500' }],
+        'mono-sm': ['12.5px', { lineHeight: '18px', letterSpacing: '-0.25px', fontWeight: '500' }],
+        'label-xs': ['11px', { lineHeight: '15px', letterSpacing: '0px', fontWeight: '400' }],
+        'mono-xs': ['11px', { lineHeight: '15px', letterSpacing: '0px', fontWeight: '400' }],
+      },
+      transitionDuration: {
+        'state-change': '100ms',
+        'panel-toggle': '180ms',
+        'modal-enter': '200ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'panel-toggle': '0ms',
+        'modal-enter': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'panel-toggle': 'cubic-bezier(0.2, 0, 0, 1)',
+        'modal-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
+  <style>
+    * { box-sizing: border-box; scrollbar-width: thin; scrollbar-color: #334155 #0f172a; }
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: #0f172a; }
+    ::-webkit-scrollbar-thumb { background: #334155; border-radius: 3px; }
+    ::-webkit-scrollbar-thumb:hover { background: #475569; }
+    .tabular-mono { font-variant-numeric: tabular-nums; }
+  </style>
+</head>
+<body class="bg-canvas text-on-surface font-body antialiased overflow-x-hidden">
+  <div class="min-h-screen flex flex-col bg-canvas">
+
+    <!-- TIER 1: TopCommandBar (48px) -->
+    <header class="h-topbar shrink-0 bg-chrome border-b border-outline-variant px-gutter-md flex items-center justify-between gap-gutter-md z-20">
+
+      <!-- Left Cluster: Brand + PlantSelector + CampaignTimelineSwitcher -->
+      <div class="flex items-center gap-gutter-sm min-w-0">
+        <span data-design-text-token="brand-sm" class="font-brand text-brand-sm uppercase text-text-primary shrink-0">SOLARGIS</span>
+        <span aria-hidden="true" class="w-px h-5 bg-outline-variant shrink-0"></span>
+
+        <!-- PlantSelector -->
+        <label class="sr-only" for="plant-select">Chọn nhà máy điện mặt trời</label>
+        <select id="plant-select" class="h-ctrl-md bg-surface-secondary border border-outline rounded-xs px-gutter-sm font-control text-control-sm text-text-control focus:outline-none focus:border-accent focus-visible:ring-2 focus-visible:ring-primary">
+          <option value="TN19" selected>TN19 • Thuận Nam 19 (36.739)</option>
+          <option value="BIM2">BIM2 • BIM 2 (21.418)</option>
+          <option value="TNDL">TNDL • Đức Long (50.825)</option>
+          <option value="TT12">TT12 • Thiên Tân 1.2 (36.997)</option>
+        </select>
+
+        <!-- CampaignTimelineSwitcher -->
+        <div class="flex items-center gap-gutter-xs">
+          <label class="sr-only" for="campaign-select">Chọn đợt bay</label>
+          <select id="campaign-select" class="h-ctrl-md bg-surface-secondary border border-outline rounded-xs px-gutter-sm font-control text-control-sm text-text-control focus:outline-none focus:border-accent focus-visible:ring-2 focus-visible:ring-primary">
+            <option value="latest" selected>Đợt bay: 11/04/2026 • 31m</option>
+            <option value="hist1">Đợt bay: 18/03/2026 • 35m</option>
+          </select>
+
+          <!-- COMPONENT: badge-coa1 -->
+          <span data-component-id="badge-coa1" data-component-type="badge" data-component-variant="success" role="status" class="inline-flex items-center gap-gutter-xs h-5 px-gutter-sm rounded-xs bg-coa1/10 border border-coa1/30 text-coa1-text font-control text-label-xs font-medium shrink-0">
+            <span aria-hidden="true" class="w-1.5 h-1.5 rounded-full bg-coa1"></span>
+            <span data-design-text-token="label-xs">MỚI NHẤT</span>
+          </span>
+        </div>
+      </div>
+
+      <!-- Center Cluster: QuickModuleSearch -->
+      <div class="hidden lg:flex items-center w-60 shrink-0">
+        <div class="relative w-full">
+          <svg aria-hidden="true" class="w-3.5 h-3.5 text-text-muted absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+            <circle cx="7" cy="7" r="4.5"></circle>
+            <path d="M10.5 10.5L14 14" stroke-linecap="round"></path>
+          </svg>
+          <input type="search" aria-label="Tra cứu nhanh module_id hoặc mvt_id" placeholder="Tìm module_id (Ctrl+K)" class="w-full h-ctrl-md pl-8 pr-gutter-sm rounded-xs bg-surface border border-outline font-body text-body-sm text-text-primary placeholder:text-text-muted focus:outline-none focus:border-accent focus-visible:ring-2 focus-visible:ring-primary">
+        </div>
+      </div>
+
+      <!-- Right Cluster: Global Actions & SystemHealthPill -->
+      <div class="flex items-center gap-gutter-sm shrink-0">
+        <!-- COMPONENT: button-secondary -->
+        <a href="../iec-report-export/IecReportExport.html" data-component-id="button-secondary" data-component-type="button" data-component-variant="secondary" class="inline-flex items-center justify-center h-ctrl-md px-gutter-md rounded-xs bg-surface-secondary border border-outline text-text-control font-control text-control-sm hover:bg-surface-hover hover:border-outline-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary transition-colors duration-state-change ease-state-change">
+          <span data-design-text-token="control-sm">Xuất PDF IEC</span>
+        </a>
+
+        <!-- COMPONENT: button-with-icon (Single Primary CTA on Top Bar) -->
+        <a href="../create-campaign-modal/CreateCampaignModal.html" data-component-id="button-with-icon" data-component-type="button" data-component-variant="with-icon" class="inline-flex items-center justify-center gap-gutter-xs h-ctrl-md px-gutter-md rounded-xs bg-primary-hover border border-accent/50 text-text-primary font-control text-control-sm font-semibold hover:bg-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary transition-colors duration-state-change ease-state-change">
+          <svg aria-hidden="true" class="w-3.5 h-3.5 shrink-0" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+            <path d="M8 3v10M3 8h10"></path>
+          </svg>
+          <span data-design-text-token="control-sm">Đợt bay mới</span>
+        </a>
+
+        <!-- SystemHealthPill -->
+        <div class="inline-flex items-center gap-gutter-xs h-ctrl-md px-gutter-sm rounded-xs bg-surface-chip border border-outline-variant">
+          <span data-component-id="badge-dot" data-component-type="badge" data-component-variant="dot" role="status" aria-label="Hệ thống trực tuyến" class="inline-block w-1.5 h-1.5 rounded-full bg-coa1 shrink-0"></span>
+          <span data-design-text-token="mono-xs" class="font-mono text-mono-xs tabular-mono text-text-secondary">Online • 0.8ms</span>
+        </div>
+      </div>
+    </header>
+
+    <!-- MAIN WORKSPACE: Rail (48px) + LeftContextPanel (320px) + WebGL Map Canvas (Flex-1) + RightInspectorDrawer (384px) -->
+    <div class="flex-1 flex min-h-0">
+
+      <!-- TIER 1: LeftIconRail (48px) -->
+      <nav aria-label="Điều hướng phân hệ" class="w-rail shrink-0 bg-chrome border-r border-outline-variant flex flex-col items-center justify-between py-gutter-sm z-20">
+        <div class="flex flex-col items-center gap-gutter-xs w-full px-1">
+          <!-- Tab 1: Tổng quan (Active) -->
+          <a href="../solargis-portal/SolarGisPortal.html" aria-label="Tổng quan và Bộ lọc" aria-current="page" class="relative w-9 h-9 rounded-xs bg-surface-hover text-accent flex items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">
+            <span aria-hidden="true" class="absolute left-0 top-1.5 bottom-1.5 w-0.5 bg-accent rounded-full"></span>
+            <svg aria-hidden="true" class="w-4 h-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+              <rect x="2" y="2" width="5" height="5" rx="1"></rect>
+              <rect x="9" y="2" width="5" height="5" rx="1"></rect>
+              <rect x="2" y="9" width="5" height="5" rx="1"></rect>
+              <rect x="9" y="9" width="5" height="5" rx="1"></rect>
+            </svg>
+          </a>
+
+          <!-- Tab 2: Chiến dịch Bay -->
+          <a href="../campaign-ai-pipeline/CampaignAiPipeline.html" aria-label="Chiến dịch bay và Đường ống AI" class="w-9 h-9 rounded-xs text-text-secondary hover:bg-surface-hover hover:text-text-primary flex items-center justify-center transition-colors duration-state-change ease-state-change">
+            <svg aria-hidden="true" class="w-4 h-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M2 8l12-5-4 11-2.5-4.5L2 8z"></path>
+            </svg>
+          </a>
+
+          <!-- Tab 3: Hàng đợi QC (with purple numeric badge) -->
+          <a href="../qc-review-queue/QcReviewQueue.html" aria-label="Hàng đợi hậu kiểm QC (3 ca chờ duyệt)" class="relative w-9 h-9 rounded-xs text-text-secondary hover:bg-surface-hover hover:text-text-primary flex items-center justify-center transition-colors duration-state-change ease-state-change">
+            <svg aria-hidden="true" class="w-4 h-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M3 8.5l3 3 7-7"></path>
+            </svg>
+            <!-- COMPONENT: badge-numeric -->
+            <span data-component-id="badge-numeric" data-component-type="badge" data-component-variant="numeric" aria-hidden="true" class="absolute -top-0.5 -right-0.5 inline-flex items-center justify-center min-w-[16px] h-4 px-1 rounded-full bg-chrome border border-qc/60 text-qc-text font-mono text-mono-xs tabular-mono">
+              <span data-design-text-token="mono-xs">3</span>
+            </span>
+          </a>
+
+          <!-- Tab 4: Kiểm chứng SLA -->
+          <a href="../sla-sandbox/SlaSandbox.html" aria-label="Kiểm chứng kỹ thuật và Đo kiểm SLA" class="w-9 h-9 rounded-xs text-text-secondary hover:bg-surface-hover hover:text-text-primary flex items-center justify-center transition-colors duration-state-change ease-state-change">
+            <svg aria-hidden="true" class="w-4 h-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M2 12h2l2-5 3 7 2-4h3"></path>
+            </svg>
+          </a>
+        </div>
+
+        <!-- Collapse Sidebar Button -->
+        <button type="button" aria-label="Thu gọn bảng ngữ cảnh" class="w-9 h-9 rounded-xs text-text-secondary hover:bg-surface-hover hover:text-text-primary flex items-center justify-center transition-colors duration-state-change ease-state-change">
+          <svg aria-hidden="true" class="w-4 h-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M10 4L6 8l4 4"></path>
+          </svg>
+        </button>
+      </nav>
+
+      <!-- TIER 2: LeftContextPanel (320px) -->
+      <aside aria-label="Bảng điều khiển ngữ cảnh đợt bay" class="w-panel shrink-0 bg-surface border-r border-outline-variant flex flex-col min-h-screen z-10">
+
+        <!-- Section 1: TỔNG QUAN ĐỢT BAY (2x2 KPI Grid) -->
+        <section class="px-gutter-lg py-3.5 border-b border-outline-variant">
+          <h2 data-design-text-token="section-sm" class="font-section text-section-sm uppercase text-text-muted mb-2.5">TỔNG QUAN ĐỢT BAY</h2>
+          <div class="grid grid-cols-2 gap-gutter-sm">
+            <!-- COMPONENT: card-elevated -->
+            <article data-component-id="card-elevated" data-component-type="card" data-component-variant="filled" class="p-gutter-md rounded-xs bg-surface-inset border border-outline-variant">
+              <header class="mb-gutter-xs">
+                <h3 data-design-text-token="label-xs" class="font-label text-label-xs text-text-secondary">Tổng tấm pin</h3>
+              </header>
+              <div>
+                <p data-design-text-token="kpi-lg" class="font-kpi text-kpi-lg tabular-mono text-text-primary">36.739</p>
+              </div>
+            </article>
+
+            <!-- COMPONENT: card-kpi-coa3 -->
+            <article data-component-id="card-kpi-coa3" data-component-type="card" data-component-variant="filled" class="p-gutter-md rounded-xs bg-surface-inset border border-outline-variant">
+              <header class="flex items-center justify-between mb-gutter-xs">
+                <h3 data-design-text-token="label-xs" class="font-label text-label-xs text-text-secondary">Nguy hiểm CoA 3</h3>
+                <span aria-hidden="true" class="w-1.5 h-1.5 rounded-full bg-coa3"></span>
+              </header>
+              <div>
+                <p data-design-text-token="kpi-lg" class="font-kpi text-kpi-lg tabular-mono text-coa3-text">18</p>
+              </div>
+            </article>
+
+            <!-- KPI: CoA 2 -->
+            <article data-component-id="card-kpi-coa2" data-component-type="card" data-component-variant="filled" class="p-gutter-md rounded-xs bg-surface-inset border border-outline-variant">
+              <header class="flex items-center justify-between mb-gutter-xs">
+                <h3 data-design-text-token="label-xs" class="font-label text-label-xs text-text-secondary">Cảnh báo CoA 2</h3>
+                <span aria-hidden="true" class="w-1.5 h-1.5 rounded-full bg-coa2"></span>
+              </header>
+              <div>
+                <p data-design-text-token="kpi-lg" class="font-kpi text-kpi-lg tabular-mono text-coa2-text">42</p>
+              </div>
+            </article>
+
+            <!-- KPI: Vùng méo PCA -->
+            <article data-component-id="card-kpi-pca" data-component-type="card" data-component-variant="filled" class="p-gutter-md rounded-xs bg-surface-inset border border-outline-variant">
+              <header class="mb-gutter-xs">
+                <h3 data-design-text-token="label-xs" class="font-label text-label-xs text-text-secondary">Vùng méo PCA</h3>
+              </header>
+              <div>
+                <p data-design-text-token="kpi-lg" class="font-kpi text-kpi-lg tabular-mono text-accent">+195</p>
+              </div>
+            </article>
+          </div>
+        </section>
+
+        <!-- Section 2: BỘ LỌC TRẠNG THÁI (WASM) -->
+        <section class="px-gutter-lg py-3.5 border-b border-outline-variant">
+          <h2 data-design-text-token="section-sm" class="font-section text-section-sm uppercase text-text-muted mb-2.5">BỘ LỌC TRẠNG THÁI (WASM)</h2>
+          <div class="flex flex-wrap gap-1.5">
+            <!-- COMPONENT: button-chip-active -->
+            <button data-component-id="button-chip-active" data-component-type="button" data-component-variant="tertiary" type="button" aria-pressed="true" class="inline-flex items-center justify-center gap-gutter-xs h-ctrl-sm px-gutter-sm rounded-xs bg-surface-hover border border-accent text-text-primary font-control text-control-sm">
+              <span data-design-text-token="control-sm">Tất cả</span>
+            </button>
+
+            <!-- COMPONENT: button-chip -->
+            <button data-component-id="button-chip" data-component-type="button" data-component-variant="tertiary" type="button" class="inline-flex items-center justify-center gap-gutter-xs h-ctrl-sm px-gutter-sm rounded-xs bg-surface-chip border border-outline-variant text-text-secondary font-control text-control-sm hover:bg-surface-hover hover:text-text-primary transition-colors duration-state-change ease-state-change">
+              <span aria-hidden="true" class="w-1.5 h-1.5 rounded-full bg-coa3 shrink-0"></span>
+              <span data-design-text-token="control-sm">CoA 3</span>
+            </button>
+
+            <button data-component-id="button-chip" data-component-type="button" data-component-variant="tertiary" type="button" class="inline-flex items-center justify-center gap-gutter-xs h-ctrl-sm px-gutter-sm rounded-xs bg-surface-chip border border-outline-variant text-text-secondary font-control text-control-sm hover:bg-surface-hover hover:text-text-primary transition-colors duration-state-change ease-state-change">
+              <span aria-hidden="true" class="w-1.5 h-1.5 rounded-full bg-coa2 shrink-0"></span>
+              <span data-design-text-token="control-sm">CoA 2</span>
+            </button>
+
+            <button data-component-id="button-chip" data-component-type="button" data-component-variant="tertiary" type="button" class="inline-flex items-center justify-center gap-gutter-xs h-ctrl-sm px-gutter-sm rounded-xs bg-surface-chip border border-outline-variant text-text-secondary font-control text-control-sm hover:bg-surface-hover hover:text-text-primary transition-colors duration-state-change ease-state-change">
+              <span aria-hidden="true" class="w-1.5 h-1.5 rounded-full bg-qc shrink-0"></span>
+              <span data-design-text-token="control-sm">Chờ QC</span>
+            </button>
+
+            <button data-component-id="button-chip" data-component-type="button" data-component-variant="tertiary" type="button" class="inline-flex items-center justify-center h-ctrl-sm px-gutter-sm rounded-xs bg-surface-chip border border-outline-variant text-text-secondary font-control text-control-sm hover:bg-surface-hover hover:text-text-primary transition-colors duration-state-change ease-state-change">
+              <span data-design-text-token="control-sm">Bypass</span>
+            </button>
+
+            <button data-component-id="button-chip" data-component-type="button" data-component-variant="tertiary" type="button" class="inline-flex items-center justify-center h-ctrl-sm px-gutter-sm rounded-xs bg-surface-chip border border-outline-variant text-text-secondary font-control text-control-sm hover:bg-surface-hover hover:text-text-primary transition-colors duration-state-change ease-state-change">
+              <span data-design-text-token="control-sm">OpenCircuit</span>
+            </button>
+
+            <button data-component-id="button-chip" data-component-type="button" data-component-variant="tertiary" type="button" class="inline-flex items-center justify-center h-ctrl-sm px-gutter-sm rounded-xs bg-surface-chip border border-outline-variant text-text-secondary font-control text-control-sm hover:bg-surface-hover hover:text-text-primary transition-colors duration-state-change ease-state-change">
+              <span data-design-text-token="control-sm">HotSpot</span>
+            </button>
+
+            <button data-component-id="button-chip" data-component-type="button" data-component-variant="tertiary" type="button" class="inline-flex items-center justify-center gap-gutter-xs h-ctrl-sm px-gutter-sm rounded-xs bg-surface-chip border border-outline-variant text-text-secondary font-control text-control-sm hover:bg-surface-hover hover:text-text-primary transition-colors duration-state-change ease-state-change">
+              <span aria-hidden="true" class="w-1.5 h-1.5 rounded-full border border-accent shrink-0"></span>
+              <span data-design-text-token="control-sm">Méo PCA</span>
+            </button>
+          </div>
+          <p data-design-text-token="mono-xs" class="font-mono text-mono-xs tabular-mono text-text-muted mt-2.5">
+            60 tấm khớp • Lọc WASM 0.02 ms
+          </p>
+        </section>
+
+        <!-- Section 3: PHÂN KHU (BLOCK / STRING) -->
+        <section class="px-gutter-lg py-3.5 border-b border-outline-variant">
+          <h2 data-design-text-token="section-sm" class="font-section text-section-sm uppercase text-text-muted mb-2.5">PHÂN KHU (BLOCK / STRING)</h2>
+          <ul class="flex flex-col gap-1">
+            <li>
+              <button type="button" class="w-full flex items-center justify-between min-h-6 px-1.5 rounded-xs hover:bg-surface-hover text-left transition-colors duration-state-change ease-state-change">
+                <span class="flex items-center gap-1.5 font-body text-body-sm text-text-secondary">
+                  <svg aria-hidden="true" class="w-3 h-3 text-text-muted" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M6 4l4 4-4 4"></path></svg>
+                  <span>Block 01</span>
+                </span>
+                <span class="font-mono text-mono-xs tabular-mono text-text-muted">6.120</span>
+              </button>
+            </li>
+            <li>
+              <button type="button" class="w-full flex items-center justify-between min-h-6 px-1.5 rounded-xs bg-surface-hover text-left">
+                <span class="flex items-center gap-1.5 font-body text-body-sm text-text-primary font-medium">
+                  <svg aria-hidden="true" class="w-3 h-3 text-accent" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M4 6l4 4 4-4"></path></svg>
+                  <span>Block 02</span>
+                </span>
+                <span class="font-mono text-mono-xs tabular-mono text-text-secondary">6.080</span>
+              </button>
+              <ul class="pl-5 mt-1 flex flex-col gap-1">
+                <li>
+                  <button type="button" class="w-full flex items-center justify-between min-h-6 px-1.5 rounded-xs hover:bg-surface-hover text-left">
+                    <span class="font-body text-body-sm text-text-primary">String 04</span>
+                    <span class="inline-flex items-center gap-1 font-mono text-mono-xs tabular-mono text-coa3-text">
+                      <span aria-hidden="true" class="w-1.5 h-1.5 rounded-full bg-coa3"></span>
+                      <span>3 lỗi</span>
+                    </span>
+                  </button>
+                </li>
+                <li>
+                  <button type="button" class="w-full flex items-center justify-between min-h-6 px-1.5 rounded-xs hover:bg-surface-hover text-left">
+                    <span class="font-body text-body-sm text-text-secondary">String 05</span>
+                    <span class="font-mono text-mono-xs tabular-mono text-text-muted">1.520</span>
+                  </button>
+                </li>
+              </ul>
+            </li>
+          </ul>
+        </section>
+
+        <!-- Section 4: LỚP HIỂN THỊ BẢN ĐỒ -->
+        <section class="px-gutter-lg py-3.5">
+          <h2 data-design-text-token="section-sm" class="font-section text-section-sm uppercase text-text-muted mb-2.5">LỚP HIỂN THỊ BẢN ĐỒ</h2>
+          <div class="flex flex-col gap-3">
+            <div class="flex flex-col gap-1.5">
+              <div class="flex items-center justify-between gap-gutter-sm">
+                <span class="font-body text-body-sm text-text-secondary">Độ mờ ảnh Ortho</span>
+                <span class="font-mono text-mono-xs tabular-mono text-text-value">85%</span>
+              </div>
+              <div class="relative h-1.5 w-full rounded-full bg-surface-inset border border-outline-variant" role="slider" aria-label="Độ mờ ảnh Ortho" aria-valuemin="0" aria-valuemax="100" aria-valuenow="85" tabindex="0">
+                <div class="h-full w-[85%] rounded-full bg-primary"></div>
+                <div class="absolute top-1/2 left-[85%] -translate-x-1/2 -translate-y-1/2 w-2.5 h-2.5 rounded-full bg-text-primary border border-primary"></div>
+              </div>
+            </div>
+            <div class="flex items-center justify-between pt-0.5">
+              <span class="font-body text-body-sm text-text-secondary">Lớp tô đa giác CoA</span>
+              <button type="button" role="switch" aria-checked="true" aria-label="Bật lớp tô đa giác CoA" class="w-7 h-4 rounded-full bg-primary/30 border border-accent/60 p-0.5 flex items-center justify-end transition-colors duration-state-change">
+                <span class="w-2.5 h-2.5 rounded-full bg-accent"></span>
+              </button>
+            </div>
+            <div class="flex items-center justify-between">
+              <span class="font-body text-body-sm text-text-secondary">Viền khôi phục vùng méo PCA</span>
+              <button type="button" role="switch" aria-checked="true" aria-label="Bật viền khôi phục vùng méo PCA" class="w-7 h-4 rounded-full bg-primary/30 border border-accent/60 p-0.5 flex items-center justify-end transition-colors duration-state-change">
+                <span class="w-2.5 h-2.5 rounded-full bg-accent"></span>
+              </button>
+            </div>
+          </div>
+        </section>
+      </aside>
+
+      <!-- TIER 0: WebGL Map Canvas (Flex: 1) -->
+      <main class="flex-1 relative bg-canvas overflow-hidden flex items-center justify-center">
+
+        <!-- Simulated MapLibre GL + PMTiles Orthophoto & MVT Vector Layer -->
+        <img src="https://lh3.googleusercontent.com/aida/ALJJyrCrpo9GoyWA3VJ2nZks5j9vpRaF2Eohwid9NFQ1QRYtiJ6WT6CG9cQvAG5avlcMhJWE2Iatgop13Hflhg9j3ZnD-luXy1Ry1EW6dRYLyDe7kk_qWw6QHwzHtTzccCYF86eGhW5RRDb7mopuZcz1YAH4fnlB1DWPb9_q2nZtYtkuuXEIGg47LRmO8UhAqF3Azii_583lnHgTWp5l5KdBMgg0JC_Ib0X4-xcwYDVBXtXxjF2x104krFjx" alt="Ảnh trực giao UAV nhà máy điện mặt trời TN19" class="absolute inset-0 w-full h-full object-cover opacity-85" data-stitch-original-src="76bd3e38d10694ce===../../images/tn19_ortho_map.jpg">
+        <div aria-hidden="true" class="absolute inset-0 bg-canvas/35"></div>
+
+        <div class="absolute inset-0 flex items-center justify-center pointer-events-none">
+          <svg viewBox="0 0 800 620" class="w-full h-full" preserveAspectRatio="xMidYMid slice" aria-label="Lớp vector MVT nhà máy TN19">
+            <!-- CoA 1 Translucent Green Vector Polygons (fill-opacity 0.35) -->
+            <g fill="#22c55e" fill-opacity="0.22" stroke="#4ade80" stroke-opacity="0.45" stroke-width="0.9">
+              <rect x="92" y="138" width="52" height="24" rx="1"></rect>
+              <rect x="148" y="138" width="52" height="24" rx="1"></rect>
+              <rect x="204" y="138" width="52" height="24" rx="1"></rect>
+              <rect x="260" y="138" width="52" height="24" rx="1"></rect>
+              <rect x="316" y="138" width="52" height="24" rx="1"></rect>
+              <rect x="92" y="182" width="52" height="24" rx="1"></rect>
+              <rect x="148" y="182" width="52" height="24" rx="1"></rect>
+              <rect x="204" y="182" width="52" height="24" rx="1"></rect>
+              <rect x="260" y="182" width="52" height="24" rx="1"></rect>
+              <rect x="316" y="182" width="52" height="24" rx="1"></rect>
+
+              <rect x="92" y="276" width="52" height="24" rx="1"></rect>
+              <rect x="148" y="276" width="52" height="24" rx="1"></rect>
+              <rect x="260" y="276" width="52" height="24" rx="1"></rect>
+              <rect x="316" y="276" width="52" height="24" rx="1"></rect>
+
+              <rect x="442" y="138" width="52" height="24" rx="1"></rect>
+              <rect x="498" y="138" width="52" height="24" rx="1"></rect>
+              <rect x="554" y="138" width="52" height="24" rx="1"></rect>
+              <rect x="610" y="138" width="52" height="24" rx="1"></rect>
+              <rect x="442" y="182" width="52" height="24" rx="1"></rect>
+              <rect x="554" y="182" width="52" height="24" rx="1"></rect>
+              <rect x="610" y="182" width="52" height="24" rx="1"></rect>
+              <rect x="442" y="276" width="52" height="24" rx="1"></rect>
+              <rect x="498" y="276" width="52" height="24" rx="1"></rect>
+              <rect x="610" y="276" width="52" height="24" rx="1"></rect>
+            </g>
+
+            <!-- CoA 2 Warning Modules (Amber) -->
+            <g fill="#f59e0b" fill-opacity="0.45" stroke="#fbbf24" stroke-width="1.2">
+              <rect x="316" y="230" width="52" height="24" rx="1"></rect>
+              <rect x="498" y="182" width="52" height="24" rx="1"></rect>
+            </g>
+
+            <!-- CoA 3 Critical Fault + Selected Highlight (tn19_block1_string4_00458) -->
+            <rect x="204" y="276" width="52" height="24" rx="1" fill="#ef4444" fill-opacity="0.58" stroke="#38bdf8" stroke-width="2"></rect>
+            <rect x="554" y="276" width="52" height="24" rx="1" fill="#ef4444" fill-opacity="0.52" stroke="#f87171" stroke-width="1.2"></rect>
+
+            <!-- PCA Recovered Distorted Zone Outline -->
+            <rect x="436" y="132" width="232" height="174" rx="2" fill="none" stroke="#38bdf8" stroke-width="1.4" stroke-dasharray="5 3"></rect>
+
+            <!-- Selected Module Callout Tag -->
+            <g transform="translate(204, 246)">
+              <line x1="26" y1="22" x2="26" y2="30" stroke="#38bdf8" stroke-width="1.2"></line>
+              <rect x="0" y="0" width="164" height="22" rx="3" fill="#0b1120" fill-opacity="0.94" stroke="#38bdf8" stroke-width="1"></rect>
+              <text x="8" y="14.5" fill="#f8fafc" font-family="JetBrains Mono, monospace" font-size="10.5">B1/S04 #14829 • +29.1°C</text>
+            </g>
+          </svg>
+        </div>
+
+        <!-- TIER 3 HUD 1: Top-Right Map Zoom Controls -->
+        <div class="absolute top-gutter-md right-gutter-md flex flex-col rounded-xs bg-chrome/90 border border-outline overflow-hidden z-10">
+          <button type="button" aria-label="Phóng to bản đồ" class="w-ctrl-sm h-ctrl-sm flex items-center justify-center text-text-secondary hover:bg-surface-hover hover:text-text-primary border-b border-outline-variant">+</button>
+          <button type="button" aria-label="Thu nhỏ bản đồ" class="w-ctrl-sm h-ctrl-sm flex items-center justify-center text-text-secondary hover:bg-surface-hover hover:text-text-primary border-b border-outline-variant">−</button>
+          <button type="button" aria-label="Đặt lại hướng Bắc" class="w-ctrl-sm h-ctrl-sm flex items-center justify-center text-text-secondary hover:bg-surface-hover hover:text-text-primary font-mono text-mono-xs">N</button>
+        </div>
+
+        <!-- TIER 3 HUD 2: Bottom-Left Compact Legend & UTM Coordinates -->
+        <div class="absolute bottom-gutter-md left-gutter-md h-ctrl-sm px-gutter-sm rounded-xs bg-chrome/90 border border-outline flex items-center gap-gutter-md z-10">
+          <div class="flex items-center gap-gutter-sm font-label text-label-xs text-text-secondary">
+            <span class="inline-flex items-center gap-1"><span aria-hidden="true" class="w-2 h-2 rounded-xs bg-coa1"></span>CoA 1</span>
+            <span class="inline-flex items-center gap-1"><span aria-hidden="true" class="w-2 h-2 rounded-xs bg-coa2"></span>CoA 2</span>
+            <span class="inline-flex items-center gap-1"><span aria-hidden="true" class="w-2 h-2 rounded-xs bg-coa3"></span>CoA 3</span>
+            <span class="inline-flex items-center gap-1"><span aria-hidden="true" class="w-2 h-2 rounded-xs border border-accent"></span>Méo PCA</span>
+          </div>
+          <span aria-hidden="true" class="w-px h-3.5 bg-outline"></span>
+          <span data-design-text-token="mono-xs" class="font-mono text-mono-xs tabular-mono text-text-muted">UTM 49N: 268412.4, 1265890.1 m</span>
+        </div>
+
+        <!-- TIER 3 HUD 3: Bottom-Right SLA Telemetry Pill -->
+        <div class="absolute bottom-gutter-md right-gutter-md h-ctrl-sm px-gutter-sm rounded-xs bg-chrome/90 border border-outline flex items-center z-10">
+          <span data-design-text-token="mono-xs" class="font-mono text-mono-xs tabular-mono text-text-secondary">60 FPS • MVT Cache 96.4% • WASM 0.48 ms</span>
+        </div>
+      </main>
+
+      <!-- TIER 2: RightInspectorDrawer (384px) -->
+      <aside aria-label="Hồ sơ chẩn đoán chi tiết tấm pin" class="w-drawer shrink-0 bg-surface border-l border-outline-variant flex flex-col min-h-screen z-10">
+
+        <!-- Section 1: Định danh & Tô-pô -->
+        <section class="px-gutter-lg py-3.5 border-b border-outline-variant">
+          <div class="flex items-center justify-between gap-gutter-sm mb-2">
+            <h2 data-design-text-token="section-sm" class="font-section text-section-sm uppercase text-text-muted">HỒ SƠ TẤM PIN</h2>
+            <!-- COMPONENT: button-icon -->
+            <button data-component-id="button-icon" data-component-type="button" data-component-variant="icon" type="button" aria-label="Đóng ngăn kiểm tra" class="inline-flex items-center justify-center w-ctrl-sm h-ctrl-sm rounded-xs bg-transparent text-text-secondary hover:bg-surface-hover hover:text-text-primary focus-visible:outline-none focus-visible:border focus-visible:border-accent transition-colors duration-state-change ease-state-change">
+              <svg aria-hidden="true" class="w-4 h-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+                <path d="M4 4l8 8M12 4l-8 8"></path>
+              </svg>
+            </button>
+          </div>
+
+          <div class="flex items-center justify-between gap-gutter-sm mb-1">
+            <p data-design-text-token="id-md" class="font-id text-id-md tabular-mono text-text-primary truncate">tn19_block1_string4_00458</p>
+            <button type="button" aria-label="Sao chép mã module_id" class="inline-flex items-center justify-center w-6 h-6 rounded-xs text-text-secondary hover:bg-surface-hover hover:text-text-primary shrink-0">
+              <svg aria-hidden="true" class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+                <rect x="5" y="5" width="8" height="8" rx="1"></rect>
+                <path d="M3 11V3h8" stroke-linecap="round"></path>
+              </svg>
+            </button>
+          </div>
+
+          <p data-design-text-token="mono-xs" class="font-mono text-mono-xs tabular-mono text-text-muted mb-2.5">#14829 • B1 / S04 / H1 #6</p>
+
+          <div class="flex flex-wrap items-center gap-1.5">
+            <!-- COMPONENT: badge-coa3 -->
+            <span data-component-id="badge-coa3" data-component-type="badge" data-component-variant="error" role="status" class="inline-flex items-center gap-gutter-xs h-5 px-gutter-sm rounded-xs bg-coa3/15 border border-coa3/40 text-coa3-text font-control text-label-xs font-medium">
+              <span aria-hidden="true" class="w-1.5 h-1.5 rounded-full bg-coa3"></span>
+              <span data-design-text-token="label-xs">CoA 3 • Mất an toàn</span>
+            </span>
+
+            <span class="inline-flex items-center h-5 px-gutter-sm rounded-xs bg-surface-inset border border-outline-variant text-text-secondary font-control text-label-xs">
+              SingleHotSpot • Ưu tiên CAO
+            </span>
+          </div>
+        </section>
+
+        <!-- Section 2: Đo lường Bức xạ 16-bit -->
+        <section class="px-gutter-lg py-3.5 border-b border-outline-variant">
+          <h2 data-design-text-token="section-sm" class="font-section text-section-sm uppercase text-text-muted mb-2">ĐO LƯỜNG BỨC XẠ (ε = 0.85)</h2>
+          <!-- COMPONENT: table-standard -->
+          <div data-component-id="table-standard" data-component-type="table" data-component-variant="compact" class="w-full">
+            <table class="w-full border-collapse text-left">
+              <tbody class="divide-y divide-outline-variant">
+                <tr class="min-h-6">
+                  <td class="pr-gutter-sm font-body text-body-sm text-text-secondary">
+                    <span data-design-text-token="body-sm">T_max (điểm nóng)</span>
+                  </td>
+                  <td class="pl-gutter-sm text-right font-mono text-mono-sm tabular-mono text-text-value">
+                    <span data-design-text-token="mono-sm">78.4</span><span class="font-label text-label-xs text-text-muted ml-1">°C</span>
+                  </td>
+                </tr>
+                <tr class="min-h-6">
+                  <td class="pr-gutter-sm font-body text-body-sm text-text-secondary">
+                    <span data-design-text-token="body-sm">T_median (nền tham chiếu)</span>
+                  </td>
+                  <td class="pl-gutter-sm text-right font-mono text-mono-sm tabular-mono text-text-value">
+                    <span data-design-text-token="mono-sm">53.8</span><span class="font-label text-label-xs text-text-muted ml-1">°C</span>
+                  </td>
+                </tr>
+                <tr class="min-h-6">
+                  <td class="pr-gutter-sm font-body text-body-sm text-text-secondary">
+                    <span data-design-text-token="body-sm">ΔT đo thực</span>
+                  </td>
+                  <td class="pl-gutter-sm text-right font-mono text-mono-sm tabular-mono text-text-value">
+                    <span data-design-text-token="mono-sm">+24.6</span><span class="font-label text-label-xs text-text-muted ml-1">°C</span>
+                  </td>
+                </tr>
+                <tr class="min-h-6">
+                  <td class="pr-gutter-sm font-body text-body-sm text-text-secondary">
+                    <span data-design-text-token="body-sm">ΔT chuẩn @1000 W/m²</span>
+                  </td>
+                  <td class="pl-gutter-sm text-right font-mono text-mono-sm tabular-mono text-coa3-text font-semibold">
+                    <span data-design-text-token="mono-sm">+29.1</span><span class="font-label text-label-xs text-text-muted ml-1">°C</span>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- Section 3: Đối chiếu Cặp Ảnh Nadir (DualCropViewer) -->
+        <section class="px-gutter-lg py-3.5 border-b border-outline-variant">
+          <div class="flex items-center justify-between mb-2.5">
+            <h2 data-design-text-token="section-sm" class="font-section text-section-sm uppercase text-text-muted">ĐỐI CHIẾU CẶP ẢNH NADIR</h2>
+            <span data-design-text-token="mono-xs" class="font-mono text-mono-xs tabular-mono text-text-muted">4 góc nhìn • IoU 0.84</span>
+          </div>
+
+          <div class="grid grid-cols-2 gap-gutter-sm">
+            <!-- Crop 1: RGB _W.JPG -->
+            <article class="rounded-xs bg-surface-inset border border-outline-variant overflow-hidden">
+              <header class="px-gutter-sm py-1 border-b border-outline-variant flex items-center justify-between">
+                <span data-design-text-token="label-xs" class="font-label text-label-xs text-text-secondary">Quang học (_W)</span>
+              </header>
+              <div class="aspect-[4/3] bg-canvas relative overflow-hidden">
+                <img src="https://lh3.googleusercontent.com/aida/ALJJyrCoreIoD4uaejVyboQ2USnQptjunLOFw8UoWacNtrDvPqiCsBB5jsZ2-NKTxA3irtWOuO4fId2kCbgvd34-WXoyXgjUq2E-rf86C9_e3Wi8WzAqUxB_s4L993bN-km5iHmz9T0OT0Z1LIdsRgoBL4MaNO4Ig34fB3Vh09G2MwqLM2-d-GO7P92Z8rQ2-UKesVRBCM1CNJkiklr2pFahdE1IcKBfI0qPnXsvKF90IoEVE4x9HmuAmcSNGQc" alt="Ảnh cắt quang học Nadir _W.JPG" class="w-full h-full object-cover" data-stitch-original-src="a23cf1b1a7c229dc===../../images/module_rgb_crop.jpg">
+              </div>
+            </article>
+
+            <!-- Crop 2: Thermal _T.JPG + BBox -->
+            <article class="rounded-xs bg-surface-inset border border-outline-variant overflow-hidden">
+              <header class="px-gutter-sm py-1 border-b border-outline-variant flex items-center justify-between">
+                <span data-design-text-token="label-xs" class="font-label text-label-xs text-text-secondary">Nhiệt 16-bit (_T)</span>
+              </header>
+              <div class="aspect-[4/3] bg-canvas relative overflow-hidden">
+                <img src="https://lh3.googleusercontent.com/aida/ALJJyrArwr0ZNy3n5IF96Ik_aOFn7AWxZuAaNqLHh0m1dzjqqFrNL0REehBSS4xIpqLp9Hrvrs37b1Q8ALby3Vk1MKIqGVA-jJkNIrO2ISoR9rcZq5afyOaj7cjgCuMF1y5nEYl6dgjrBlrXhDTgMeTxtNjoTCZTrCi-oFtPFrqeg9N7j1_sHCODsQUZ5lReVwLLFXcct_3ZpZJ1HqDi2QLaKTi5kClByWkYU8NYhZQ9aFqfeV8kqp99oc1BSB5qSASC" alt="Ảnh cắt nhiệt bức xạ 16-bit _T.JPG" class="w-full h-full object-cover" data-stitch-original-src="85d574d56887e2fb===../../images/module_thermal_crop.jpg">
+                <div aria-hidden="true" class="absolute inset-[28%] border border-dashed border-coa3-text pointer-events-none"></div>
+              </div>
+            </article>
+          </div>
+        </section>
+
+        <!-- Section 4: Độ tin cậy Hình học -->
+        <section class="px-gutter-lg py-3.5 border-b border-outline-variant">
+          <h2 data-design-text-token="section-sm" class="font-section text-section-sm uppercase text-text-muted mb-2">ĐỘ TIN CẬY HÌNH HỌC</h2>
+          <div class="divide-y divide-outline-variant">
+            <div class="flex items-center justify-between min-h-6">
+              <span data-design-text-token="body-sm" class="font-body text-body-sm text-text-secondary">Spatial IoU</span>
+              <span data-design-text-token="mono-sm" class="font-mono text-mono-sm tabular-mono text-text-value">0.84</span>
+            </div>
+            <div class="flex items-center justify-between min-h-6">
+              <span data-design-text-token="body-sm" class="font-body text-body-sm text-text-secondary">Sai số tâm</span>
+              <span data-design-text-token="mono-sm" class="font-mono text-mono-sm tabular-mono text-text-value">4.2<span class="font-label text-label-xs text-text-muted ml-1">cm</span></span>
+            </div>
+            <div class="flex items-center justify-between min-h-6">
+              <span data-design-text-token="body-sm" class="font-body text-body-sm text-text-secondary">Biên quyết định Hungarian</span>
+              <span data-design-text-token="mono-sm" class="font-mono text-mono-sm tabular-mono text-text-value">0.31</span>
+            </div>
+          </div>
+        </section>
+
+        <!-- Section 5: Hậu kiểm QC (UC05) -->
+        <section class="px-gutter-lg py-3.5 mt-auto">
+          <h2 data-design-text-token="section-sm" class="font-section text-section-sm uppercase text-text-muted mb-2.5">HẬU KIỂM QC (UC05)</h2>
+          <input type="text" aria-label="Ghi chú hậu kiểm" placeholder="Ghi chú kỹ thuật viên..." class="w-full h-ctrl-md px-gutter-sm mb-2 rounded-xs bg-surface-inset border border-outline font-body text-body-sm text-text-primary placeholder:text-text-muted focus:outline-none focus:border-accent focus-visible:ring-2 focus-visible:ring-primary">
+          <div class="grid grid-cols-3 gap-1.5">
+            <button type="button" class="h-ctrl-sm rounded-xs bg-surface-inset border border-outline text-text-control font-control text-label-xs hover:bg-coa1/15 hover:border-coa1/40 hover:text-coa1-text transition-colors duration-state-change ease-state-change">
+              Xác nhận
+            </button>
+            <button type="button" class="h-ctrl-sm rounded-xs bg-surface-inset border border-outline text-text-control font-control text-label-xs hover:bg-surface-hover hover:border-outline-hover transition-colors duration-state-change ease-state-change">
+              Gán kế cận
+            </button>
+            <button type="button" class="h-ctrl-sm rounded-xs bg-surface-inset border border-outline text-text-control font-control text-label-xs hover:bg-coa3/15 hover:border-coa3/40 hover:text-coa3-text transition-colors duration-state-change ease-state-change">
+              Bác bỏ
+            </button>
+          </div>
+        </section>
+
+      </aside>
+    </div>
+  </div>
+
+
+</body></html>
