@@ -128,7 +128,7 @@
 
 ## 6. KẾT QUẢ KHẢO SÁT HIỆU NĂNG TRUY VẤN `EXPLAIN ANALYZE` (ĐẦU VIỆC 1.6 — CHƯƠNG 2 & CHƯƠNG 4)
 
-| Phương pháp Truy vấn & Truyền tải Bản đồ (36.544 tấm pin Thuận Nam 19) | Dung lượng Gói tin qua Mạng | Thời gian Thực thi SQL (`EXPLAIN ANALYZE`) | Thời gian Parse & Render trên Trình duyệt | Tốc độ Khung hình (FPS) |
+| Phương pháp Truy vấn & Truyền tải Bản đồ (36.739 tấm pin Thuận Nam 19 — chuẩn V3) | Dung lượng Gói tin qua Mạng | Thời gian Thực thi SQL (`EXPLAIN ANALYZE`) | Thời gian Parse & Render trên Trình duyệt | Tốc độ Khung hình (FPS) |
 | :--- | :---: | :---: | :---: | :---: |
 | **1. Xuất GeoJSON thô toàn trang trại (`ST_AsGeoJSON` + `jsonb_agg`)** | `~18,4 MB` | `842,6 ms` *(Seq Scan + JSON Serialization)* | `> 1.400 ms` *(Chặn Main Thread JS)* | `8 – 14 FPS` *(Giật cục khi Pan/Zoom)* |
 | **2. Xuất Vector Tiles động `get_solar_modules_mvt(z,x,y,plant_id)` (`ST_AsMVT` khóa nguyên `mvt_id` + `GIST Index`)** | **`14,2 – 28,5 KB / tile`** *(Giảm > 600 lần)* | **`2,8 – 6,4 ms / tile`** *(Index Scan trên `idx_solar_modules_geom`)* | **`< 4 ms`** *(Giải mã Protobuf trên WebWorker)* | **`60 FPS ổn định`** |

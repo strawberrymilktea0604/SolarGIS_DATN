@@ -15,11 +15,12 @@
 from __future__ import annotations
 
 import argparse
+from collections import defaultdict
 import json
 import random
 import shutil
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Tuple
 
 import cv2
 import numpy as np
@@ -106,6 +107,148 @@ def _write_obb_eval_yaml(obb_split_dir: Path, yaml_path: Path, names: Dict[int, 
     ] + [f"  {k}: {v}" for k, v in names.items()]
     yaml_path.write_text("\n".join(yaml_lines) + "\n", encoding="utf-8")
     return yaml_path
+
+
+def _polygon_skew_iou(poly1: np.ndarray, poly2: np.ndarray) -> float:
+    """Tính Skew-IoU chính xác giữa 2 tứ giác lồi (4, 2) bằng cv2.intersectConvexConvex."""
+    p1 = cv2.convexHull(poly1.astype(np.float32))
+    p2 = cv2.convexHull(poly2.astype(np.float32))
+    a1 = float(cv2.contourArea(p1))
+    a2 = float(cv2.contourArea(p2))
+    if a1 <= 1e-6 or a2 <= 1e-6:
+        return 0.0
+    inter, _ = cv2.intersectConvexConvex(p1, p2)
+    union = a1 + a2 - float(inter)
+    return float(inter) / union if union > 1e-6 else 0.0
+
+
+def evaluate_hbb_predictions_against_gt_obb(
+    pred_boxes_by_stem: Dict[str, List[Tuple[int, float, Tuple[float, float, float, float]]]],
+    gt_obb_split_dir: Path,
+    iou_thresh: float = 0.50,
+) -> float:
+    """
+    Đo Macro-Recall (%) tại ngưỡng F1 tối ưu toàn cục (đồng nhất quy ước m.box.mr của Ultralytics)
+    khi đem hộp ngang HBB (x1, y1, x2, y2) so khớp Skew-IoU >= 0.50 với đa giác xoay 4 đỉnh OBB thật.
+    """
+    img_dir = gt_obb_split_dir / "images"
+    lbl_dir = gt_obb_split_dir / "labels"
+    gts_by_cls: Dict[int, Dict[str, List[np.ndarray]]] = defaultdict(lambda: defaultdict(list))
+    preds_by_cls: Dict[int, List[Tuple[str, float, np.ndarray]]] = defaultdict(list)
+
+    for img_p in sorted(img_dir.glob("*.*")):
+        lbl_p = lbl_dir / f"{img_p.stem}.txt"
+        im = cv2.imdecode(np.fromfile(str(img_p), dtype=np.uint8), cv2.IMREAD_COLOR)
+        if im is None:
+            continue
+        h, w = im.shape[:2]
+
+        if lbl_p.exists():
+            for ln in lbl_p.read_text(encoding="utf-8").splitlines():
+                parts = ln.strip().split()
+                if len(parts) != 9:
+                    continue
+                cid = int(parts[0])
+                pts = np.array([float(v) for v in parts[1:]], dtype=np.float32).reshape(4, 2)
+                pts[:, 0] *= float(w)
+                pts[:, 1] *= float(h)
+                gts_by_cls[cid][img_p.stem].append(pts)
+
+        for p_cid, conf, (x1, y1, x2, y2) in pred_boxes_by_stem.get(img_p.stem, []):
+            p_poly = np.array([[x1, y1], [x2, y1], [x2, y2], [x1, y2]], dtype=np.float32)
+            preds_by_cls[int(p_cid)].append((img_p.stem, float(conf), p_poly))
+
+    active_classes = sorted(cid for cid, m in gts_by_cls.items() if sum(len(v) for v in m.values()) > 0)
+    if not active_classes:
+        return 0.0
+
+    conf_grid = np.linspace(0.0, 1.0, 1000)
+    rec_grid = np.zeros((len(active_classes), len(conf_grid)), dtype=np.float64)
+    f1_grid = np.zeros((len(active_classes), len(conf_grid)), dtype=np.float64)
+
+    for c_idx, cid in enumerate(active_classes):
+        gt_map = gts_by_cls[cid]
+        n_gt = sum(len(v) for v in gt_map.values())
+        preds = sorted(preds_by_cls.get(cid, []), key=lambda x: x[1], reverse=True)
+        if not preds:
+            continue
+
+        used = {stem: [False] * len(polys) for stem, polys in gt_map.items()}
+        tp = np.zeros(len(preds), dtype=np.float64)
+        fp = np.zeros(len(preds), dtype=np.float64)
+        scores = np.array([p[1] for p in preds], dtype=np.float64)
+
+        for i, (stem, _sc, p_poly) in enumerate(preds):
+            g_polys = gt_map.get(stem, [])
+            if not g_polys:
+                fp[i] = 1.0
+                continue
+            px0, py0 = float(p_poly[:, 0].min()), float(p_poly[:, 1].min())
+            px1, py1 = float(p_poly[:, 0].max()), float(p_poly[:, 1].max())
+            best_iou = 0.0
+            best_gi = -1
+            for gi, g_poly in enumerate(g_polys):
+                if used[stem][gi]:
+                    continue
+                gx0, gy0 = float(g_poly[:, 0].min()), float(g_poly[:, 1].min())
+                gx1, gy1 = float(g_poly[:, 0].max()), float(g_poly[:, 1].max())
+                if px1 < gx0 or px0 > gx1 or py1 < gy0 or py0 > gy1:
+                    continue
+                iou = _polygon_skew_iou(p_poly, g_poly)
+                if iou > best_iou:
+                    best_iou = iou
+                    best_gi = gi
+            if best_iou >= iou_thresh and best_gi >= 0:
+                tp[i] = 1.0
+                used[stem][best_gi] = True
+            else:
+                fp[i] = 1.0
+
+        tp_cum = np.cumsum(tp)
+        fp_cum = np.cumsum(fp)
+        rec_c = tp_cum / float(n_gt)
+        prec_c = tp_cum / np.maximum(tp_cum + fp_cum, 1e-9)
+        f1_c = 2.0 * prec_c * rec_c / np.maximum(prec_c + rec_c, 1e-9)
+
+        ks = np.searchsorted(-scores, -conf_grid, side="right")
+        valid_mask = ks > 0
+        rec_grid[c_idx, valid_mask] = rec_c[ks[valid_mask] - 1]
+        f1_grid[c_idx, valid_mask] = f1_c[ks[valid_mask] - 1]
+
+    best_j = int(np.argmax(f1_grid.mean(axis=0)))
+    return round(100.0 * float(rec_grid[:, best_j].mean()), 2)
+
+
+def collect_ultralytics_hbb_skew_recall(
+    weights_path: Path,
+    gt_obb_split_dir: Path,
+    imgsz: int,
+    max_det: int,
+    device: str,
+) -> float:
+    """Chạy predict HBB/RT-DETR trên tập Valid OBB và đo Oriented Skew-IoU@50 Recall."""
+    model = YOLO(str(weights_path))
+    img_paths = sorted((gt_obb_split_dir / "images").glob("*.*"))
+    pred_map: Dict[str, List[Tuple[int, float, Tuple[float, float, float, float]]]] = {}
+    results = model.predict(
+        source=[str(p) for p in img_paths],
+        imgsz=imgsz,
+        conf=0.05,
+        max_det=max_det,
+        device=device,
+        stream=True,
+        verbose=False,
+    )
+    for img_p, res in zip(img_paths, results):
+        items: List[Tuple[int, float, Tuple[float, float, float, float]]] = []
+        if res.boxes is not None and len(res.boxes) > 0:
+            xyxy = res.boxes.xyxy.cpu().numpy()
+            confs = res.boxes.conf.cpu().numpy()
+            clss = res.boxes.cls.cpu().numpy().astype(int)
+            for b, cf, cid in zip(xyxy, confs, clss):
+                items.append((int(cid), float(cf), (float(b[0]), float(b[1]), float(b[2]), float(b[3]))))
+        pred_map[img_p.stem] = items
+    return evaluate_hbb_predictions_against_gt_obb(pred_map, gt_obb_split_dir)
 
 
 def _compute_voc_ap50_and_pr(
@@ -218,6 +361,7 @@ def eval_torchvision_pth_on_split(
 
     preds_by_cls: Dict[int, List[tuple]] = {c: [] for c in range(num_classes)}
     gts_by_cls: Dict[int, Dict[str, np.ndarray]] = {c: {} for c in range(num_classes)}
+    pred_orig_by_stem: Dict[str, List[Tuple[int, float, Tuple[float, float, float, float]]]] = {}
     img_paths = sorted((hbb_split_dir / "images").glob("*.*"))
     lbl_dir = hbb_split_dir / "labels"
 
@@ -254,12 +398,28 @@ def eval_torchvision_pth_on_split(
             boxes = out["boxes"].cpu().numpy()
             scores = out["scores"].cpu().numpy()
             labels = out["labels"].cpu().numpy()
+            inv_sx = float(orig_w) / max(float(nw), 1.0)
+            inv_sy = float(orig_h) / max(float(nh), 1.0)
+            orig_items: List[Tuple[int, float, Tuple[float, float, float, float]]] = []
             for box, sc, lb in zip(boxes, scores, labels):
                 if float(sc) < 0.05:
                     continue
                 cid = int(lb) - 1
                 if 0 <= cid < num_classes:
                     preds_by_cls[cid].append((img_p.stem, float(sc), box))
+                    orig_items.append(
+                        (
+                            cid,
+                            float(sc),
+                            (
+                                float(box[0]) * inv_sx,
+                                float(box[1]) * inv_sy,
+                                float(box[2]) * inv_sx,
+                                float(box[3]) * inv_sy,
+                            ),
+                        )
+                    )
+            pred_orig_by_stem[img_p.stem] = orig_items
 
     p, r, f1, map50, per_cls = _compute_voc_ap50_and_pr(preds_by_cls, gts_by_cls, num_classes)
     return {
@@ -268,6 +428,7 @@ def eval_torchvision_pth_on_split(
         "f1_pct": f1,
         "mAP50_pct": map50,
         "per_class_ap50_pct": per_cls,
+        "pred_orig_by_stem": pred_orig_by_stem,
     }
 
 
@@ -322,8 +483,12 @@ def extract_valid_ablation_table(
             m_val = eval_torchvision_pth_on_split(
                 ckpt_p, arch_kind, hbb_val_dir, len(names), imgsz, max_det, device
             )
+            skew_rec = evaluate_hbb_predictions_against_gt_obb(
+                m_val["pred_orig_by_stem"], valid_obb_dir
+            )
             row: Dict[str, Any] = {
                 "run_name": rname,
+                "box_format": "HBB_4DoF",
                 "evaluated_ckpt": ckpt_p.name,
                 "source": "torchvision_direct_valid_eval",
                 "best_val_epoch": 20,
@@ -332,6 +497,7 @@ def extract_valid_ablation_table(
                 "val_f1_pct": m_val["f1_pct"],
                 "val_mAP50_pct": m_val["mAP50_pct"],
                 "val_mAP50_95_pct": None,
+                "val_oriented_skew_iou50_recall_pct": skew_rec,
             }
             if hbb_syn_dir is not None:
                 m_syn = eval_torchvision_pth_on_split(
@@ -364,9 +530,15 @@ def extract_valid_ablation_table(
             m_val = eval_yolo_obb(eval_pt, val_yaml, imgsz=imgsz, max_det=max_det, batch=8, device=device, names=names)
             m_syn = eval_yolo_obb(eval_pt, syn_yaml, imgsz=imgsz, max_det=max_det, batch=8, device=device, names=names)
             syn_oc = float(m_syn.get("per_class_ap50_pct", {}).get("3_ModuleOpenCircuit", m_syn["mAP50_pct"]))
+            skew_rec = (
+                collect_ultralytics_hbb_skew_recall(eval_pt, valid_obb_dir, imgsz, max_det, device)
+                if is_hbb_ultralytics
+                else m_val["recall_pct"]
+            )
             rows.append(
                 {
                     "run_name": rname,
+                    "box_format": "HBB_4DoF" if is_hbb_ultralytics else "OBB_5DoF",
                     "evaluated_ckpt": eval_pt.name,
                     "source": "ultralytics_direct_valid_and_synval_eval",
                     "best_val_epoch": int(r["epoch"]),
@@ -375,6 +547,7 @@ def extract_valid_ablation_table(
                     "val_f1_pct": m_val["f1_pct"],
                     "val_mAP50_pct": m_val["mAP50_pct"],
                     "val_mAP50_95_pct": m_val["mAP50_95_pct"],
+                    "val_oriented_skew_iou50_recall_pct": skew_rec,
                     "syn_val_oc_ap50_pct": round(syn_oc, 2),
                     "val_4cls_composite_mAP50_pct": round((3.0 * m_val["mAP50_pct"] + syn_oc) / 4.0, 2),
                 }
@@ -383,9 +556,15 @@ def extract_valid_ablation_table(
             p = float(r["metrics/precision(B)"]) * 100.0
             rec = float(r["metrics/recall(B)"]) * 100.0
             f1 = (2.0 * p * rec / (p + rec)) if (p + rec) > 1e-9 else 0.0
+            skew_rec = (
+                collect_ultralytics_hbb_skew_recall(best_pt, valid_obb_dir, imgsz, max_det, device)
+                if (is_hbb_ultralytics and best_pt.exists())
+                else round(rec, 2)
+            )
             rows.append(
                 {
                     "run_name": rname,
+                    "box_format": "HBB_4DoF" if is_hbb_ultralytics else "OBB_5DoF",
                     "evaluated_ckpt": best_pt.name,
                     "source": "ultralytics_valid_results_csv",
                     "best_val_epoch": int(r["epoch"]),
@@ -394,6 +573,7 @@ def extract_valid_ablation_table(
                     "val_f1_pct": round(f1, 2),
                     "val_mAP50_pct": round(float(r["metrics/mAP50(B)"]) * 100.0, 2),
                     "val_mAP50_95_pct": round(float(r["metrics/mAP50-95(B)"]) * 100.0, 2),
+                    "val_oriented_skew_iou50_recall_pct": skew_rec,
                 }
             )
 
@@ -646,6 +826,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Đầu việc 4.2B: Vá Lỗ hổng #1 & #2 cho AI 2A & AI 2B")
     parser.add_argument("--device", type=str, default="0" if torch.cuda.is_available() else "cpu")
     parser.add_argument("--skip-strict-test", action="store_true")
+    parser.add_argument("--skip-ai2a-valid", action="store_true")
     parser.add_argument("--skip-ai2b-strict", action="store_true")
     parser.add_argument("--skip-synthetic-val", action="store_true")
     args = parser.parse_args()
@@ -659,18 +840,19 @@ def main() -> None:
     if not (syn_val_dir / "test" / "images").exists():
         build_synthetic_val_obb_ai2b(syn_val_dir, n_samples=36, seed=42)
 
-    # 2. Xuất bảng chọn kiến trúc 100% trên tập Valid (bao gồm TorchVision .pth và SWA 4 lớp cho AI 2B)
-    extract_valid_ablation_table(
-        AI2A_RUNS,
-        AI2A_METRICS_DIR / "task2_2_ai2a_valid_selection_audit.csv",
-        "AI 2A",
-        valid_obb_dir=AI2A_SUB / "valid",
-        names=names_2a,
-        imgsz=1024,
-        max_det=1000,
-        device=args.device,
-        syn_val_obb_dir=None,
-    )
+    # 2. Xuất bảng chọn kiến trúc 100% trên tập Valid (bao gồm TorchVision .pth, Oriented Skew-IoU@50 & SWA 4 lớp)
+    if not args.skip_ai2a_valid:
+        extract_valid_ablation_table(
+            AI2A_RUNS,
+            AI2A_METRICS_DIR / "task2_2_ai2a_valid_selection_audit.csv",
+            "AI 2A",
+            valid_obb_dir=AI2A_SUB / "valid",
+            names=names_2a,
+            imgsz=1024,
+            max_det=1000,
+            device=args.device,
+            syn_val_obb_dir=None,
+        )
     extract_valid_ablation_table(
         AI2B_RUNS,
         AI2B_METRICS_DIR / "task2_3_ai2b_valid_selection_audit.csv",

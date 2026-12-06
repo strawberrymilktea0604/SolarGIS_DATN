@@ -22,7 +22,7 @@ Web -> Axum : GET /api/tiles/1/{z}/{x}/{y}.mvt
 Axum -> DB : SELECT get_solar_modules_mvt(z, x, y, 1)\n[ST_AsMVT(..., 'mvt_id') + margin 64/4096]
 DB --> Axum : Binary MVT (< 30 KB, Feature ID = mvt_id nguyên dương)
 Axum --> Web : 200 OK (application/vnd.mapbox-vector-tile)
-Web -> Web : Render 36.544 tấm pin ở 60 FPS chồng khít nền PMTiles WebP
+Web -> Web : Render 36.739 tấm pin ở 60 FPS chồng khít nền PMTiles WebP
 
 == Giai đoạn 2: Tạo Chiến dịch Bay, Đẩy Hàng đợi Redis & Chẩn đoán AI Đa luồng ==
 User -> Web : Khai báo đợt bay mới & 4 tham số môi trường IEC 62446-3 (G_POA, độ ẩm, phản xạ, e=0.85)

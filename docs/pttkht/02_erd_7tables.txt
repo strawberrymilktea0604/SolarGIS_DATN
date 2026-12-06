@@ -133,7 +133,7 @@ Table solar_modules [headercolor: #16A34A] {
     geom [type: gist, name: 'idx_solar_modules_geom']
   }
 
-  Note: '4. Định danh Gốc Digital Twin (36.544+ tấm)'
+  Note: '4. Định danh Gốc Digital Twin (36.739+ tấm)'
 }
 
 // ==========================

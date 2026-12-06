@@ -190,6 +190,46 @@ class SpatialGridIndex:
         self._source = postgis_dsn_or_gpkg_dir
         self._cache: Dict[str, _PlantIndexData] = {}
 
+    def _is_postgis_dsn(self) -> bool:
+        return self._source.startswith(("postgres://", "postgresql://"))
+
+    def _load_plant_from_postgis(self, plant_code: str) -> gpd.GeoDataFrame:
+        sql = """
+            SELECT
+                m.module_id,
+                m.mvt_id,
+                b.block_code AS layer,
+                s.string_code AS "String_ID",
+                m.row_id AS "Row_ID",
+                m.pin_index AS "ID_Pin",
+                ST_X(m.centroid_geom) AS "Tam_X",
+                ST_Y(m.centroid_geom) AS "Tam_Y",
+                m.geom AS geometry
+            FROM solar_modules m
+            JOIN solar_plants p ON p.id = m.plant_id
+            JOIN solar_blocks b ON b.id = m.block_id
+            JOIN solar_strings s ON s.id = m.string_id
+            WHERE p.plant_code = %s
+        """
+        conn = None
+        try:
+            try:
+                import psycopg2
+
+                conn = psycopg2.connect(self._source)
+                return gpd.read_postgis(sql, conn, geom_col="geometry", params=(plant_code,))
+            except ImportError:
+                from sqlalchemy import create_engine
+
+                engine = create_engine(self._source)
+                try:
+                    return gpd.read_postgis(sql, engine, geom_col="geometry", params=(plant_code,))
+                finally:
+                    engine.dispose()
+        finally:
+            if conn is not None:
+                conn.close()
+
     def _get_plant(self, plant_code: str) -> _PlantIndexData:
         code = plant_code.upper()
         if code in self._cache:
@@ -198,11 +238,16 @@ class SpatialGridIndex:
         if code not in PLANT_GPKG_FILES:
             raise ValueError(f"plant_code không hợp lệ: {code}. Chỉ nhận TN19, BIM2, TNDL, TT12.")
 
-        gpkg_path = Path(self._source) / PLANT_GPKG_FILES[code]
-        if not gpkg_path.exists():
-            raise FileNotFoundError(f"Không tìm thấy {gpkg_path}")
+        if self._is_postgis_dsn():
+            gdf = self._load_plant_from_postgis(code)
+            if gdf.empty:
+                raise LookupError(f"Không có dữ liệu solar_modules trong PostGIS cho plant_code={code}")
+        else:
+            gpkg_path = Path(self._source) / PLANT_GPKG_FILES[code]
+            if not gpkg_path.exists():
+                raise FileNotFoundError(f"Không tìm thấy {gpkg_path}")
+            gdf = gpd.read_file(gpkg_path, layer="modules")
 
-        gdf = gpd.read_file(gpkg_path, layer="modules")
         self._cache[code] = _PlantIndexData(gdf, code)
         return self._cache[code]
 

@@ -33,3 +33,35 @@ def test_mass_spring_refine_contract():
     refined = idx.mass_spring_refine("TN19", pts, edges)
     assert refined.shape == pts.shape
     assert np.isfinite(refined).all()
+
+
+def test_postgis_dsn_detection_and_loader(monkeypatch):
+    import geopandas as gpd
+    from shapely.geometry import box as shapely_box
+
+    idx = SpatialGridIndex("postgresql://solargis:pass@localhost:5432/solargis_db")
+    assert idx._is_postgis_dsn() is True
+    assert SpatialGridIndex(str(GPKG_DIR))._is_postgis_dsn() is False
+
+    mock_gdf = gpd.GeoDataFrame(
+        {
+            "module_id": ["tn19_b1_s1_00001", "tn19_b1_s1_00002"],
+            "mvt_id": [1, 2],
+            "layer": ["Block1", "Block1"],
+            "String_ID": ["string1", "string1"],
+            "Row_ID": [1, 1],
+            "ID_Pin": [1, 2],
+            "Tam_X": [265429.0, 265431.0],
+            "Tam_Y": [1263838.0, 1263838.0],
+        },
+        geometry=[
+            shapely_box(265428.5, 1263837.5, 265429.5, 1263838.5),
+            shapely_box(265430.5, 1263837.5, 265431.5, 1263838.5),
+        ],
+        crs="EPSG:32649",
+    )
+    monkeypatch.setattr(idx, "_load_plant_from_postgis", lambda code: mock_gdf)
+    cands = idx.get_candidates_in_radius("TN19", 265429.0, 1263838.0, radius_m=1.0)
+    assert len(cands) == 1
+    assert cands[0].module_id == "tn19_b1_s1_00001"
+    assert cands[0].mvt_id == 1
