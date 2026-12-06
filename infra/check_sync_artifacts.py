@@ -34,6 +34,12 @@ REQUIRED_PMTILES = [
     "tt12_ortho.pmtiles",
 ]
 
+REQUIRED_WEIGHTS = [
+    ("AI 1 (Ortho-OBB)", "data/artifacts/weights/module1/ai1_ortho_obb_best.pt"),
+    ("AI 2A (RGB Panel OBB)", "data/artifacts/weights/module2/ai2a_rgb_panel_yolo11s_obb_best.pt"),
+    ("AI 2B (Thermal 4-Class OBB)", "data/artifacts/weights/module2/ai2b_thermal_4class_yolo11s_obb_best.pt"),
+]
+
 TSDK_LINUX = ["libdirp.so", "libv_dirp.so", "libv_girp.so", "libv_iirp.so", "libv_list.ini"]
 TSDK_WIN = ["libdirp.dll", "libv_dirp.dll", "libv_girp.dll", "libv_iirp.dll", "libv_list.ini"]
 
@@ -129,6 +135,33 @@ def check_and_sync(from_dir: Path | None = None, init_env: bool = False) -> int:
 
     if pm_ok_all:
         print("[OK] 4. Bản đồ nền trực giao (.pmtiles): Đủ 4/4 nhà máy")
+
+    # 5. Kiểm tra & tự động đồng bộ 3 bộ trọng số Production (.pt) của AI 1, AI 2A, AI 2B
+    weights_ok_all = True
+    for label, rel_path in REQUIRED_WEIGHTS:
+        dst = ROOT / rel_path
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        fname = dst.name
+        if not dst.exists():
+            legacy_candidate = ROOT / "data" / "artifacts" / fname
+            from_candidate = (from_dir / fname) if from_dir else None
+            src_found = next(
+                (p for p in [legacy_candidate, from_candidate] if p is not None and p.exists()),
+                None,
+            )
+            if src_found is not None:
+                shutil.copy2(src_found, dst)
+                print(f"  [SYNCED] {fname} -> {rel_path}")
+        if dst.exists():
+            mb = dst.stat().st_size / (1024 * 1024)
+            print(f"  [OK] Weights {label}: {rel_path} ({mb:.2f} MB)")
+        else:
+            weights_ok_all = False
+            print(f"  [MISSING] Weights {label}: Chưa có {rel_path} (tải từ Google Drive nhóm)")
+            missing_items.append(rel_path)
+
+    if weights_ok_all:
+        print("[OK] 5. Trọng số Production AI (.pt): Đủ 3/3 mô hình (AI 1, AI 2A, AI 2B)")
 
     print("=" * 76)
     if not missing_items:

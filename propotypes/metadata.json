@@ -1,0 +1,6 @@
+{
+  "name": "SolarGIS Digital Twin Portal",
+  "description": "Cổng bản sao số SCADA & WebGIS kiểm tra nhiệt điện mặt trời UAV theo chuẩn IEC TS 62446-3.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

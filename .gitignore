@@ -96,7 +96,7 @@ env/
 **/*.rs.bk
 Cargo.lock
 
-# Node.js / Next.js
+# Node.js / Next.js & UI Prototypes (Google AI Studio scratch/duplicate assets)
 **/node_modules/
 **/.next/
 **/out/
@@ -108,6 +108,10 @@ yarn-debug.log*
 yarn-error.log*
 pnpm-debug.log*
 .pnp.*
+propotypes/.aistudio/
+propotypes/public/assets/aistudio/
+propotypes/coverage/
+propotypes/*.log
 
 # Environment, IDE, and operating system
 .env

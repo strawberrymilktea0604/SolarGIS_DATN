@@ -1,0 +1,232 @@
+<!DOCTYPE html><html lang="vi" class="dark"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>UC07 — Xuất Báo cáo PDF IEC TS 62446-3 | SolarGIS</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config" data-stitch-original-src="95185f01a5fa2e57===../../tailwind.config.js">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'canvas': '#090d16',
+        'on-canvas': '#f8fafc',
+        'chrome': '#0b1120',
+        'on-chrome': '#f8fafc',
+        'surface': '#0f172a',
+        'on-surface': '#f8fafc',
+        'surface-inset': '#131c31',
+        'on-surface-inset': '#f8fafc',
+        'surface-hover': '#1e293b',
+        'on-surface-hover': '#f8fafc',
+        'surface-secondary': '#162033',
+        'on-surface-secondary': '#e2e8f0',
+        'surface-chip': '#111827',
+        'on-surface-chip': '#94a3b8',
+        'outline': '#334155',
+        'outline-variant': '#1e293b',
+        'outline-hover': '#475569',
+        'primary': '#0284c7',
+        'on-primary': '#131313',
+        'primary-hover': '#0369a1',
+        'accent': '#38bdf8',
+        'text-primary': '#f8fafc',
+        'text-value': '#f1f5f9',
+        'text-secondary': '#94a3b8',
+        'text-muted': '#8491a3',
+        'text-control': '#e2e8f0',
+        'coa1': '#22c55e',
+        'coa1-text': '#4ade80',
+        'coa2': '#f59e0b',
+        'coa2-text': '#fbbf24',
+        'coa3': '#ef4444',
+        'coa3-text': '#f87171',
+        'qc': '#a855f7',
+        'qc-text': '#c084fc',
+      },
+      borderRadius: {
+        'xs': '4px',
+        'sm': '6px',
+        'DEFAULT': '6px',
+        'md': '8px',
+        'full': '9999px',
+      },
+      spacing: {
+        'gutter-xs': '4px',
+        'gutter-sm': '8px',
+        'gutter-md': '12px',
+        'gutter-lg': '16px',
+        'gutter-xl': '24px',
+        'topbar': '48px',
+        'rail': '48px',
+        'panel': '320px',
+        'drawer': '384px',
+        'ctrl-sm': '28px',
+        'ctrl-md': '32px',
+      },
+      fontFamily: {
+        'kpi': ['"JetBrains Mono"', 'sans-serif'],
+        'id': ['"JetBrains Mono"', 'sans-serif'],
+        'brand': ['"Inter"', 'sans-serif'],
+        'section': ['"Inter"', 'sans-serif'],
+        'body': ['"Inter"', 'sans-serif'],
+        'control': ['"Inter"', 'sans-serif'],
+        'mono': ['"JetBrains Mono"', 'monospace'],
+        'label': ['"Inter"', 'sans-serif'],
+      },
+      fontSize: {
+        'kpi-lg': ['18px', { lineHeight: '24px', letterSpacing: '-0.36px', fontWeight: '700' }],
+        'id-md': ['14px', { lineHeight: '20px', letterSpacing: '-0.28px', fontWeight: '600' }],
+        'brand-sm': ['13px', { lineHeight: '18px', letterSpacing: '1.04px', fontWeight: '700' }],
+        'section-sm': ['11px', { lineHeight: '16px', letterSpacing: '0.66px', fontWeight: '600' }],
+        'body-sm': ['12px', { lineHeight: '18px', letterSpacing: '0px', fontWeight: '400' }],
+        'control-sm': ['12px', { lineHeight: '16px', letterSpacing: '0px', fontWeight: '500' }],
+        'mono-sm': ['12.5px', { lineHeight: '18px', letterSpacing: '-0.25px', fontWeight: '500' }],
+        'label-xs': ['11px', { lineHeight: '15px', letterSpacing: '0px', fontWeight: '400' }],
+        'mono-xs': ['11px', { lineHeight: '15px', letterSpacing: '0px', fontWeight: '400' }],
+      },
+      transitionDuration: {
+        'state-change': '100ms',
+        'panel-toggle': '180ms',
+        'modal-enter': '200ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'panel-toggle': '0ms',
+        'modal-enter': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'panel-toggle': 'cubic-bezier(0.2, 0, 0, 1)',
+        'modal-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
+  <style>
+    * { box-sizing: border-box; scrollbar-width: thin; scrollbar-color: #334155 #0f172a; }
+    .tabular-mono { font-variant-numeric: tabular-nums; }
+  </style>
+</head>
+<body class="bg-canvas text-on-surface font-body antialiased overflow-x-hidden">
+  <div class="min-h-screen relative flex flex-col bg-canvas">
+
+    <!-- Background Workspace Context -->
+    <header aria-hidden="true" class="h-topbar shrink-0 bg-chrome border-b border-outline-variant px-gutter-md flex items-center justify-between">
+      <div class="flex items-center gap-gutter-sm">
+        <span class="font-brand text-brand-sm uppercase text-text-primary">SOLARGIS</span>
+        <span class="w-px h-5 bg-outline-variant"></span>
+        <span class="font-control text-control-sm text-text-secondary">TN19 • Thuận Nam 19 (36.739)</span>
+      </div>
+      <span class="font-mono text-mono-xs tabular-mono text-text-muted">Online • 0.8ms</span>
+    </header>
+
+    <div aria-hidden="true" class="flex-1 relative overflow-hidden">
+      <img src="https://lh3.googleusercontent.com/aida/ALJJyrCrpo9GoyWA3VJ2nZks5j9vpRaF2Eohwid9NFQ1QRYtiJ6WT6CG9cQvAG5avlcMhJWE2Iatgop13Hflhg9j3ZnD-luXy1Ry1EW6dRYLyDe7kk_qWw6QHwzHtTzccCYF86eGhW5RRDb7mopuZcz1YAH4fnlB1DWPb9_q2nZtYtkuuXEIGg47LRmO8UhAqF3Azii_583lnHgTWp5l5KdBMgg0JC_Ib0X4-xcwYDVBXtXxjF2x104krFjx" alt class="absolute inset-0 w-full h-full object-cover opacity-30" data-stitch-original-src="76bd3e38d10694ce===../../images/tn19_ortho_map.jpg">
+      <div class="absolute inset-0 bg-canvas/80"></div>
+    </div>
+
+    <!-- TIER 3 MODAL OVERLAY: UC07 Typst IEC TS 62446-3 Report Preview -->
+    <div class="fixed inset-0 z-50 flex items-center justify-center p-gutter-lg bg-canvas/70">
+      <section role="dialog" aria-modal="true" aria-labelledby="report-modal-title" class="w-full max-w-[680px] bg-surface border border-outline rounded-sm overflow-hidden">
+        <header class="px-gutter-lg py-gutter-md bg-chrome border-b border-outline-variant flex items-center justify-between gap-gutter-sm">
+          <div class="flex items-center gap-gutter-sm min-w-0">
+            <span aria-hidden="true" class="w-1.5 h-1.5 rounded-full bg-accent shrink-0"></span>
+            <h1 id="report-modal-title" data-design-text-token="brand-sm" class="font-brand text-brand-sm uppercase text-text-primary truncate">
+              XUẤT BÁO CÁO KỸ THUẬT IEC TS 62446-3 (UC07)
+            </h1>
+          </div>
+          <a href="../solargis-portal/SolarGisPortal.html" data-component-id="button-icon" data-component-type="button" data-component-variant="icon" aria-label="Đóng hộp thoại xuất báo cáo" class="inline-flex items-center justify-center w-ctrl-sm h-ctrl-sm rounded-xs bg-transparent text-text-secondary hover:bg-surface-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary transition-colors duration-state-change">
+            <svg aria-hidden="true" class="w-4 h-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+              <path d="M4 4l8 8M12 4l-8 8"></path>
+            </svg>
+          </a>
+        </header>
+
+        <div class="p-gutter-lg flex flex-col gap-gutter-md border-b border-outline-variant">
+          <!-- Report Metadata Strip -->
+          <div class="grid grid-cols-3 gap-gutter-sm">
+            <div class="p-gutter-sm rounded-xs bg-surface-inset border border-outline-variant">
+              <p data-design-text-token="label-xs" class="font-label text-label-xs text-text-secondary mb-0.5">Nhà máy &amp; Đợt bay</p>
+              <p data-design-text-token="mono-xs" class="font-mono text-mono-xs tabular-mono text-text-primary">TN19 • 11/04/2026</p>
+            </div>
+            <div class="p-gutter-sm rounded-xs bg-surface-inset border border-outline-variant">
+              <p data-design-text-token="label-xs" class="font-label text-label-xs text-text-secondary mb-0.5">Điều kiện bức xạ</p>
+              <p data-design-text-token="mono-xs" class="font-mono text-mono-xs tabular-mono text-coa1-text">G_POA 942 W/m² • ε=0.85</p>
+            </div>
+            <div class="p-gutter-sm rounded-xs bg-surface-inset border border-outline-variant">
+              <p data-design-text-token="label-xs" class="font-label text-label-xs text-text-secondary mb-0.5">Mẫu biên dịch Typst</p>
+              <p data-design-text-token="mono-xs" class="font-mono text-mono-xs text-text-primary">iec_62446_3_report.typ</p>
+            </div>
+          </div>
+
+          <!-- CoA Summary Table -->
+          <div class="rounded-xs bg-surface-inset border border-outline-variant p-gutter-md">
+            <h2 data-design-text-token="section-sm" class="font-section text-section-sm uppercase text-text-muted mb-2">TỔNG HỢP PHÂN LOẠI BẤT THƯỜNG NHIỆT</h2>
+            <table class="w-full border-collapse text-left">
+              <thead>
+                <tr class="border-b border-outline-variant">
+                  <th class="py-1 font-section text-section-sm uppercase text-text-muted">Phân cấp CoA</th>
+                  <th class="py-1 text-right font-section text-section-sm uppercase text-text-muted">Số lượng</th>
+                  <th class="py-1 text-right font-section text-section-sm uppercase text-text-muted">Tỷ lệ</th>
+                  <th class="py-1 text-right font-section text-section-sm uppercase text-text-muted">Khuyến nghị O&amp;M</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-outline-variant">
+                <tr class="min-h-6">
+                  <td class="py-1.5 font-body text-body-sm text-coa3-text">CoA 3 (Mất an toàn, ΔT &gt; 20°C)</td>
+                  <td class="py-1.5 text-right font-mono text-mono-sm tabular-mono text-text-value">18</td>
+                  <td class="py-1.5 text-right font-mono text-mono-xs tabular-mono text-text-muted">0.05%</td>
+                  <td class="py-1.5 text-right font-body text-body-sm text-text-secondary">Xử lý khẩn cấp</td>
+                </tr>
+                <tr class="min-h-6">
+                  <td class="py-1.5 font-body text-body-sm text-coa2-text">CoA 2 (Cảnh báo, ΔT ≤ 20°C)</td>
+                  <td class="py-1.5 text-right font-mono text-mono-sm tabular-mono text-text-value">42</td>
+                  <td class="py-1.5 text-right font-mono text-mono-xs tabular-mono text-text-muted">0.11%</td>
+                  <td class="py-1.5 text-right font-body text-body-sm text-text-secondary">Theo dõi định kỳ</td>
+                </tr>
+                <tr class="min-h-6">
+                  <td class="py-1.5 font-body text-body-sm text-coa1-text">CoA 1 (Hoạt động bình thường)</td>
+                  <td class="py-1.5 text-right font-mono text-mono-sm tabular-mono text-text-value">36.679</td>
+                  <td class="py-1.5 text-right font-mono text-mono-xs tabular-mono text-text-muted">99.84%</td>
+                  <td class="py-1.5 text-right font-body text-body-sm text-text-secondary">Đạt chuẩn</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <!-- Sample Fault Attachment Preview -->
+          <div class="p-gutter-sm rounded-xs bg-surface-inset border border-outline-variant flex items-center justify-between gap-gutter-md">
+            <div class="flex items-center gap-gutter-sm min-w-0">
+              <img src="https://lh3.googleusercontent.com/aida/ALJJyrArwr0ZNy3n5IF96Ik_aOFn7AWxZuAaNqLHh0m1dzjqqFrNL0REehBSS4xIpqLp9Hrvrs37b1Q8ALby3Vk1MKIqGVA-jJkNIrO2ISoR9rcZq5afyOaj7cjgCuMF1y5nEYl6dgjrBlrXhDTgMeTxtNjoTCZTrCi-oFtPFrqeg9N7j1_sHCODsQUZ5lReVwLLFXcct_3ZpZJ1HqDi2QLaKTi5kClByWkYU8NYhZQ9aFqfeV8kqp99oc1BSB5qSASC" alt="Ảnh nhiệt mẫu đính kèm" class="w-16 h-12 rounded-xs object-cover border border-outline shrink-0" data-stitch-original-src="85d574d56887e2fb===../../images/module_thermal_crop.jpg">
+              <div class="min-w-0">
+                <p data-design-text-token="mono-sm" class="font-mono text-mono-sm tabular-mono text-text-primary truncate">Phụ lục ảnh cặp Nadir (_W + _T): 60 hồ sơ</p>
+                <p data-design-text-token="label-xs" class="font-label text-label-xs text-text-muted">Bao gồm tọa độ UTM 49N, ΔT chuẩn @1000 W/m² và trạng thái hậu kiểm QC</p>
+              </div>
+            </div>
+            <span data-design-text-token="mono-xs" class="font-mono text-mono-xs text-coa1-text shrink-0">Sẵn sàng</span>
+          </div>
+        </div>
+
+        <footer class="px-gutter-lg py-gutter-md bg-chrome flex items-center justify-between gap-gutter-sm">
+          <span data-design-text-token="mono-xs" class="font-mono text-mono-xs text-text-muted">POST /api/campaigns/:id/report.pdf</span>
+          <div class="flex items-center gap-gutter-sm">
+            <a href="../solargis-portal/SolarGisPortal.html" class="inline-flex items-center justify-center h-ctrl-md px-gutter-md rounded-xs bg-surface-secondary border border-outline text-text-control font-control text-control-sm hover:bg-surface-hover transition-colors duration-state-change">
+              <span data-design-text-token="control-sm">Đóng</span>
+            </a>
+            <a href="../solargis-portal/SolarGisPortal.html" class="inline-flex items-center justify-center h-ctrl-md px-gutter-md rounded-xs bg-primary-hover border border-accent/50 text-text-primary font-control text-control-sm hover:bg-primary transition-colors duration-state-change">
+              <span data-design-text-token="control-sm">Biên dịch &amp; Tải PDF IEC</span>
+            </a>
+          </div>
+        </footer>
+      </section>
+    </div>
+
+  </div>
+
+
+</body></html>

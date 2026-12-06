@@ -122,7 +122,7 @@ class _PlantIndexData:
             mvt_id = int(row["mvt_id"]) if "mvt_id" in row else (idx + 1)
             raw_blk = str(row["layer"])
             raw_sid = str(row["String_ID"])
-            blk = raw_blk.replace("thientan_master — ", "")
+            blk = raw_blk.replace("thientan_master — ", "").strip().lower()
             axis_u = string_axis_u.get((raw_blk, raw_sid))
             cand = ModuleCandidate(
                 module_id=str(row["module_id"]),
@@ -148,7 +148,7 @@ class _PlantIndexData:
                 continue
             pts_all = np.column_stack([grp["Tam_X"].values, grp["Tam_Y"].values])
             labels = DBSCAN(eps=3.0, min_samples=2).fit_predict(pts_all)
-            blk_clean = str(blk).replace("thientan_master — ", "")
+            blk_clean = str(blk).replace("thientan_master — ", "").strip().lower()
             valid_cids = sorted(c for c in set(labels) if c >= 0)
             has_multi_clusters = len(valid_cids) > 1
 
@@ -156,10 +156,25 @@ class _PlantIndexData:
                 sub = grp.iloc[np.where(labels == cid)[0]]
                 if len(sub) < 4:
                     continue
-                pts = np.column_stack([sub["Tam_X"].values, sub["Tam_Y"].values])
+                pts = np.column_stack([sub["Tam_X"].values, sub["Tam_Y"].values]).astype(np.float64)
                 centered = pts - pts.mean(axis=0)
                 _, _, vt = np.linalg.svd(centered, full_matrices=False)
-                u = vt[0]
+                u = vt[0].copy()
+                # Khóa dấu vector chỉ phương PCA theo hiệp phương sai từng hàng Row_ID để _START/_END khớp chiều ID_Pin
+                cov_sub = 0.0
+                for _, rgrp in sub.groupby("Row_ID"):
+                    if len(rgrp) < 2:
+                        continue
+                    rpts = np.column_stack([rgrp["Tam_X"].values, rgrp["Tam_Y"].values]).astype(np.float64)
+                    ru = (rpts - pts.mean(axis=0)) @ u
+                    rpin = rgrp["ID_Pin"].to_numpy(dtype=np.float64)
+                    cov_sub += float(np.sum((ru - ru.mean()) * (rpin - rpin.mean())))
+                if cov_sub < 0.0:
+                    u = -u
+                elif cov_sub == 0.0:
+                    locked_u = string_axis_u.get((str(blk), str(sid)))
+                    if locked_u is not None and float(np.dot(u, locked_u)) < 0.0:
+                        u = -u
                 u_proj = centered @ u
 
                 lm_type: Literal["TABLE_CORNER", "AISLE_GAP_EDGE", "BLOCK_BOUNDARY"] = (

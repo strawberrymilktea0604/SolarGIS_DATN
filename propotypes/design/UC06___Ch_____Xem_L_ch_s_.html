@@ -1,0 +1,330 @@
+<!DOCTYPE html><html lang="vi" class="dark"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>UC06 — Chế độ Xem Lịch sử (!is_latest) | SolarGIS</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config" data-stitch-original-src="95185f01a5fa2e57===../../tailwind.config.js">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'canvas': '#090d16',
+        'on-canvas': '#f8fafc',
+        'chrome': '#0b1120',
+        'on-chrome': '#f8fafc',
+        'surface': '#0f172a',
+        'on-surface': '#f8fafc',
+        'surface-inset': '#131c31',
+        'on-surface-inset': '#f8fafc',
+        'surface-hover': '#1e293b',
+        'on-surface-hover': '#f8fafc',
+        'surface-secondary': '#162033',
+        'on-surface-secondary': '#e2e8f0',
+        'surface-chip': '#111827',
+        'on-surface-chip': '#94a3b8',
+        'outline': '#334155',
+        'outline-variant': '#1e293b',
+        'outline-hover': '#475569',
+        'primary': '#0284c7',
+        'on-primary': '#131313',
+        'primary-hover': '#0369a1',
+        'accent': '#38bdf8',
+        'text-primary': '#f8fafc',
+        'text-value': '#f1f5f9',
+        'text-secondary': '#94a3b8',
+        'text-muted': '#8491a3',
+        'text-control': '#e2e8f0',
+        'coa1': '#22c55e',
+        'coa1-text': '#4ade80',
+        'coa2': '#f59e0b',
+        'coa2-text': '#fbbf24',
+        'coa3': '#ef4444',
+        'coa3-text': '#f87171',
+        'qc': '#a855f7',
+        'qc-text': '#c084fc',
+      },
+      borderRadius: {
+        'xs': '4px',
+        'sm': '6px',
+        'DEFAULT': '6px',
+        'md': '8px',
+        'full': '9999px',
+      },
+      spacing: {
+        'gutter-xs': '4px',
+        'gutter-sm': '8px',
+        'gutter-md': '12px',
+        'gutter-lg': '16px',
+        'gutter-xl': '24px',
+        'topbar': '48px',
+        'rail': '48px',
+        'panel': '320px',
+        'drawer': '384px',
+        'ctrl-sm': '28px',
+        'ctrl-md': '32px',
+      },
+      fontFamily: {
+        'kpi': ['"JetBrains Mono"', 'sans-serif'],
+        'id': ['"JetBrains Mono"', 'sans-serif'],
+        'brand': ['"Inter"', 'sans-serif'],
+        'section': ['"Inter"', 'sans-serif'],
+        'body': ['"Inter"', 'sans-serif'],
+        'control': ['"Inter"', 'sans-serif'],
+        'mono': ['"JetBrains Mono"', 'monospace'],
+        'label': ['"Inter"', 'sans-serif'],
+      },
+      fontSize: {
+        'kpi-lg': ['18px', { lineHeight: '24px', letterSpacing: '-0.36px', fontWeight: '700' }],
+        'id-md': ['14px', { lineHeight: '20px', letterSpacing: '-0.28px', fontWeight: '600' }],
+        'brand-sm': ['13px', { lineHeight: '18px', letterSpacing: '1.04px', fontWeight: '700' }],
+        'section-sm': ['11px', { lineHeight: '16px', letterSpacing: '0.66px', fontWeight: '600' }],
+        'body-sm': ['12px', { lineHeight: '18px', letterSpacing: '0px', fontWeight: '400' }],
+        'control-sm': ['12px', { lineHeight: '16px', letterSpacing: '0px', fontWeight: '500' }],
+        'mono-sm': ['12.5px', { lineHeight: '18px', letterSpacing: '-0.25px', fontWeight: '500' }],
+        'label-xs': ['11px', { lineHeight: '15px', letterSpacing: '0px', fontWeight: '400' }],
+        'mono-xs': ['11px', { lineHeight: '15px', letterSpacing: '0px', fontWeight: '400' }],
+      },
+      transitionDuration: {
+        'state-change': '100ms',
+        'panel-toggle': '180ms',
+        'modal-enter': '200ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'panel-toggle': '0ms',
+        'modal-enter': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'panel-toggle': 'cubic-bezier(0.2, 0, 0, 1)',
+        'modal-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
+  <style>
+    * { box-sizing: border-box; scrollbar-width: thin; scrollbar-color: #334155 #0f172a; }
+    .tabular-mono { font-variant-numeric: tabular-nums; }
+  </style>
+</head>
+<body class="bg-canvas text-on-surface font-body antialiased overflow-x-hidden">
+  <div class="min-h-screen flex flex-col bg-canvas">
+
+    <!-- TIER 1: TopCommandBar (48px — Historical State [!is_latest]) -->
+    <header class="h-topbar shrink-0 bg-chrome border-b border-outline-variant px-gutter-md flex items-center justify-between gap-gutter-md z-20">
+      <div class="flex items-center gap-gutter-sm min-w-0">
+        <span data-design-text-token="brand-sm" class="font-brand text-brand-sm uppercase text-text-primary shrink-0">SOLARGIS</span>
+        <span aria-hidden="true" class="w-px h-5 bg-outline-variant shrink-0"></span>
+
+        <label class="sr-only" for="plant-select">Chọn nhà máy điện mặt trời</label>
+        <select id="plant-select" class="h-ctrl-md bg-surface-secondary border border-outline rounded-xs px-gutter-sm font-control text-control-sm text-text-control focus:outline-none focus:border-accent focus-visible:ring-2 focus-visible:ring-primary">
+          <option value="TN19" selected>TN19 • Thuận Nam 19 (36.739)</option>
+          <option value="BIM2">BIM2 • BIM 2 (21.418)</option>
+          <option value="TNDL">TNDL • Đức Long (50.825)</option>
+          <option value="TT12">TT12 • Thiên Tân 1.2 (36.997)</option>
+        </select>
+
+        <div class="flex items-center gap-gutter-xs">
+          <select id="campaign-select" aria-label="Chọn đợt bay" class="h-ctrl-md bg-surface-secondary border border-coa2/60 rounded-xs px-gutter-sm font-control text-control-sm text-text-control focus:outline-none focus:border-accent focus-visible:ring-2 focus-visible:ring-primary">
+            <option value="hist1" selected>Đợt bay: 18/03/2026 • 35m</option>
+            <option value="latest">Đợt bay: 11/04/2026 • 31m</option>
+          </select>
+
+          <!-- Amber LỊCH SỬ Badge -->
+          <span data-component-id="badge-coa2" data-component-type="badge" data-component-variant="warning" role="status" class="inline-flex items-center gap-gutter-xs h-5 px-gutter-sm rounded-xs bg-coa2/15 border border-coa2/35 text-coa2-text font-control text-label-xs shrink-0">
+            <span aria-hidden="true" class="w-1.5 h-1.5 rounded-full bg-coa2"></span>
+            <span data-design-text-token="label-xs">LỊCH SỬ</span>
+          </span>
+        </div>
+      </div>
+
+      <div class="hidden lg:flex items-center w-60 shrink-0">
+        <div class="relative w-full">
+          <svg aria-hidden="true" class="w-3.5 h-3.5 text-text-muted absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+            <circle cx="7" cy="7" r="4.5"></circle>
+            <path d="M10.5 10.5L14 14" stroke-linecap="round"></path>
+          </svg>
+          <input type="search" aria-label="Tra cứu nhanh module_id hoặc mvt_id" placeholder="Tìm module_id (Ctrl+K)" class="w-full h-ctrl-md pl-8 pr-gutter-sm rounded-xs bg-surface border border-outline font-body text-body-sm text-text-primary placeholder:text-text-muted focus:outline-none focus:border-accent focus-visible:ring-2 focus-visible:ring-primary">
+        </div>
+      </div>
+
+      <div class="flex items-center gap-gutter-sm shrink-0">
+        <a href="../iec-report-export/IecReportExport.html" data-component-id="button-secondary" data-component-type="button" data-component-variant="secondary" class="inline-flex items-center justify-center h-ctrl-md px-gutter-md rounded-xs bg-surface-secondary border border-outline text-text-control font-control text-control-sm hover:bg-surface-hover hover:border-outline-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary transition-colors duration-state-change ease-state-change">
+          <span data-design-text-token="control-sm">Xuất PDF IEC</span>
+        </a>
+
+        <a href="../create-campaign-modal/CreateCampaignModal.html" data-component-id="button-with-icon" data-component-type="button" data-component-variant="with-icon" class="inline-flex items-center justify-center gap-gutter-xs h-ctrl-md px-gutter-md rounded-xs bg-primary-hover border border-accent/50 text-text-primary font-control text-control-sm hover:bg-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary transition-colors duration-state-change ease-state-change">
+          <svg aria-hidden="true" class="w-3.5 h-3.5 shrink-0" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+            <path d="M8 3v10M3 8h10"></path>
+          </svg>
+          <span data-design-text-token="control-sm">Đợt bay mới</span>
+        </a>
+
+        <div class="inline-flex items-center gap-gutter-xs h-ctrl-md px-gutter-sm rounded-xs bg-surface-chip border border-outline-variant">
+          <span aria-hidden="true" class="inline-block w-1.5 h-1.5 rounded-full bg-coa1 shrink-0"></span>
+          <span data-design-text-token="mono-xs" class="font-mono text-mono-xs tabular-mono text-text-secondary">Online • 0.8ms</span>
+        </div>
+      </div>
+    </header>
+
+    <!-- MAIN WORKSPACE -->
+    <div class="flex-1 flex min-h-0">
+
+      <!-- TIER 1: LeftIconRail -->
+      <nav aria-label="Điều hướng phân hệ" class="w-rail shrink-0 bg-chrome border-r border-outline-variant flex flex-col items-center justify-between py-gutter-sm z-20">
+        <div class="flex flex-col items-center gap-gutter-xs w-full px-1">
+          <a href="../solargis-portal/SolarGisPortal.html" aria-label="Tổng quan và Bộ lọc" aria-current="page" class="relative w-9 h-9 rounded-xs bg-surface-hover text-accent flex items-center justify-center">
+            <span aria-hidden="true" class="absolute left-0 top-1.5 bottom-1.5 w-0.5 bg-accent rounded-full"></span>
+            <svg aria-hidden="true" class="w-4 h-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+              <rect x="2" y="2" width="5" height="5" rx="1"></rect>
+              <rect x="9" y="2" width="5" height="5" rx="1"></rect>
+              <rect x="2" y="9" width="5" height="5" rx="1"></rect>
+              <rect x="9" y="9" width="5" height="5" rx="1"></rect>
+            </svg>
+          </a>
+          <a href="../campaign-ai-pipeline/CampaignAiPipeline.html" aria-label="Chiến dịch bay và Đường ống AI" class="w-9 h-9 rounded-xs text-text-secondary hover:bg-surface-hover hover:text-text-primary flex items-center justify-center transition-colors duration-state-change">
+            <svg aria-hidden="true" class="w-4 h-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M2 8l12-5-4 11-2.5-4.5L2 8z"></path>
+            </svg>
+          </a>
+          <a href="../qc-review-queue/QcReviewQueue.html" aria-label="Hàng đợi hậu kiểm QC (3 ca chờ duyệt)" class="relative w-9 h-9 rounded-xs text-text-secondary hover:bg-surface-hover hover:text-text-primary flex items-center justify-center transition-colors duration-state-change">
+            <svg aria-hidden="true" class="w-4 h-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M3 8.5l3 3 7-7"></path>
+            </svg>
+            <span aria-hidden="true" class="absolute -top-0.5 -right-0.5 inline-flex items-center justify-center min-w-[16px] h-4 px-1 rounded-full bg-chrome border border-qc/60 text-qc-text font-mono text-mono-xs tabular-mono">3</span>
+          </a>
+          <a href="../sla-sandbox/SlaSandbox.html" aria-label="Kiểm chứng kỹ thuật và Đo kiểm SLA" class="w-9 h-9 rounded-xs text-text-secondary hover:bg-surface-hover hover:text-text-primary flex items-center justify-center transition-colors duration-state-change">
+            <svg aria-hidden="true" class="w-4 h-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M2 12h2l2-5 3 7 2-4h3"></path>
+            </svg>
+          </a>
+        </div>
+        <button type="button" aria-label="Thu gọn bảng ngữ cảnh" class="w-9 h-9 rounded-xs text-text-secondary hover:bg-surface-hover hover:text-text-primary flex items-center justify-center">
+          <svg aria-hidden="true" class="w-4 h-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M10 4L6 8l4 4"></path>
+          </svg>
+        </button>
+      </nav>
+
+      <!-- TIER 2: LeftContextPanel (Historical Campaign 18/03/2026) -->
+      <aside aria-label="Tổng quan đợt bay lịch sử" class="w-panel shrink-0 bg-surface border-r border-outline-variant flex flex-col min-h-screen z-10">
+        <section class="px-gutter-lg py-3.5 border-b border-outline-variant">
+          <h1 data-design-text-token="section-sm" class="font-section text-section-sm uppercase text-text-muted mb-2.5">TỔNG QUAN ĐỢT BAY (18/03/2026)</h1>
+          <div class="grid grid-cols-2 gap-gutter-sm">
+            <article class="p-gutter-md rounded-xs bg-surface-inset border border-outline-variant">
+              <header class="mb-gutter-xs"><h3 data-design-text-token="label-xs" class="font-label text-label-xs text-text-secondary">Tổng tấm pin</h3></header>
+              <p data-design-text-token="kpi-lg" class="font-kpi text-kpi-lg tabular-mono text-text-primary">36.739</p>
+            </article>
+            <article class="p-gutter-md rounded-xs bg-surface-inset border border-outline-variant">
+              <header class="flex items-center justify-between mb-gutter-xs">
+                <h3 data-design-text-token="label-xs" class="font-label text-label-xs text-text-secondary">Nguy hiểm CoA 3</h3>
+                <span aria-hidden="true" class="w-1.5 h-1.5 rounded-full bg-coa3"></span>
+              </header>
+              <p data-design-text-token="kpi-lg" class="font-kpi text-kpi-lg tabular-mono text-coa3-text">14</p>
+            </article>
+            <article class="p-gutter-md rounded-xs bg-surface-inset border border-outline-variant">
+              <header class="flex items-center justify-between mb-gutter-xs">
+                <h3 data-design-text-token="label-xs" class="font-label text-label-xs text-text-secondary">Cảnh báo CoA 2</h3>
+                <span aria-hidden="true" class="w-1.5 h-1.5 rounded-full bg-coa2"></span>
+              </header>
+              <p data-design-text-token="kpi-lg" class="font-kpi text-kpi-lg tabular-mono text-coa2-text">40</p>
+            </article>
+            <article class="p-gutter-md rounded-xs bg-surface-inset border border-outline-variant">
+              <header class="mb-gutter-xs"><h3 data-design-text-token="label-xs" class="font-label text-label-xs text-text-secondary">G_POA Trung bình</h3></header>
+              <p data-design-text-token="kpi-lg" class="font-kpi text-kpi-lg tabular-mono text-text-primary">885</p>
+            </article>
+          </div>
+        </section>
+
+        <section class="px-gutter-lg py-3.5 border-b border-outline-variant">
+          <h2 data-design-text-token="section-sm" class="font-section text-section-sm uppercase text-text-muted mb-2">CÔ LẬP TRẠNG THÁI LỊCH SỬ</h2>
+          <div class="divide-y divide-outline-variant">
+            <div class="flex items-center justify-between min-h-6">
+              <span data-design-text-token="body-sm" class="font-body text-body-sm text-text-secondary">removeFeatureState</span>
+              <span data-design-text-token="mono-xs" class="font-mono text-mono-xs text-coa1-text">Đã xóa sạch</span>
+            </div>
+            <div class="flex items-center justify-between min-h-6">
+              <span data-design-text-token="body-sm" class="font-body text-body-sm text-text-secondary">Fallback CoA (!is_latest)</span>
+              <span data-design-text-token="mono-xs" class="font-mono text-mono-xs text-coa2-text">Mặc định = 1</span>
+            </div>
+            <div class="flex items-center justify-between min-h-6">
+              <span data-design-text-token="body-sm" class="font-body text-body-sm text-text-secondary">Độ cao bay / Cảm biến</span>
+              <span data-design-text-token="mono-xs" class="font-mono text-mono-xs tabular-mono text-text-value">35m • ZH20T</span>
+            </div>
+          </div>
+        </section>
+
+        <section class="px-gutter-lg py-3.5 mt-auto">
+          <a href="../solargis-portal/SolarGisPortal.html" class="w-full inline-flex items-center justify-center h-ctrl-md px-gutter-md rounded-xs bg-surface-secondary border border-outline text-text-control font-control text-control-sm hover:bg-surface-hover hover:border-outline-hover transition-colors duration-state-change">
+            <span data-design-text-token="control-sm">Quay về đợt bay mới nhất</span>
+          </a>
+        </section>
+      </aside>
+
+      <!-- TIER 0: WebGL Map Canvas -->
+      <main class="flex-1 relative bg-canvas overflow-hidden flex items-center justify-center">
+        <img src="https://lh3.googleusercontent.com/aida/ALJJyrCrpo9GoyWA3VJ2nZks5j9vpRaF2Eohwid9NFQ1QRYtiJ6WT6CG9cQvAG5avlcMhJWE2Iatgop13Hflhg9j3ZnD-luXy1Ry1EW6dRYLyDe7kk_qWw6QHwzHtTzccCYF86eGhW5RRDb7mopuZcz1YAH4fnlB1DWPb9_q2nZtYtkuuXEIGg47LRmO8UhAqF3Azii_583lnHgTWp5l5KdBMgg0JC_Ib0X4-xcwYDVBXtXxjF2x104krFjx" alt="Ảnh trực giao UAV đợt bay lịch sử 18/03/2026" class="absolute inset-0 w-full h-full object-cover opacity-80" data-stitch-original-src="76bd3e38d10694ce===../../images/tn19_ortho_map.jpg">
+        <div aria-hidden="true" class="absolute inset-0 bg-canvas/35"></div>
+
+        <!-- TIER 3 HUD 1: Top-Center Historical Context Banner (Amber) -->
+        <div class="absolute top-gutter-md left-1/2 -translate-x-1/2 max-w-[92%] px-gutter-md h-ctrl-md rounded-xs bg-chrome/95 border border-coa2/60 flex items-center gap-gutter-sm z-10">
+          <span aria-hidden="true" class="w-1.5 h-1.5 rounded-full bg-coa2 shrink-0"></span>
+          <span data-design-text-token="label-xs" class="font-label text-label-xs text-coa2-text truncate">
+            Chế độ Lịch sử ngày 18/03/2026 — Đã cô lập trạng thái qua removeFeatureState
+          </span>
+          <a href="../solargis-portal/SolarGisPortal.html" class="font-control text-label-xs text-accent hover:underline shrink-0">Về đợt mới nhất</a>
+        </div>
+
+        <!-- Historical Snapshot Vector Overlay -->
+        <div class="absolute inset-0 flex items-center justify-center pointer-events-none">
+          <svg viewBox="0 0 800 620" class="w-full h-full" preserveAspectRatio="xMidYMid slice" aria-label="Lớp vector lịch sử 18/03/2026">
+            <g fill="#22c55e" fill-opacity="0.22" stroke="#4ade80" stroke-opacity="0.4" stroke-width="0.9">
+              <rect x="92" y="138" width="52" height="24" rx="1"></rect>
+              <rect x="148" y="138" width="52" height="24" rx="1"></rect>
+              <rect x="204" y="138" width="52" height="24" rx="1"></rect>
+              <rect x="260" y="138" width="52" height="24" rx="1"></rect>
+              <rect x="442" y="138" width="52" height="24" rx="1"></rect>
+              <rect x="498" y="138" width="52" height="24" rx="1"></rect>
+            </g>
+            <g fill="#f59e0b" fill-opacity="0.45" stroke="#fbbf24" stroke-width="1.2">
+              <rect x="260" y="230" width="52" height="24" rx="1"></rect>
+            </g>
+            <g fill="#ef4444" fill-opacity="0.54" stroke="#f87171" stroke-width="1.2">
+              <rect x="498" y="230" width="52" height="24" rx="1"></rect>
+            </g>
+          </svg>
+        </div>
+
+        <!-- Zoom Controls -->
+        <div class="absolute top-gutter-md right-gutter-md flex flex-col rounded-xs bg-chrome/90 border border-outline overflow-hidden z-10">
+          <button type="button" aria-label="Phóng to bản đồ" class="w-ctrl-sm h-ctrl-sm flex items-center justify-center text-text-secondary hover:bg-surface-hover hover:text-text-primary border-b border-outline-variant">+</button>
+          <button type="button" aria-label="Thu nhỏ bản đồ" class="w-ctrl-sm h-ctrl-sm flex items-center justify-center text-text-secondary hover:bg-surface-hover hover:text-text-primary border-b border-outline-variant">−</button>
+          <button type="button" aria-label="Đặt lại hướng Bắc" class="w-ctrl-sm h-ctrl-sm flex items-center justify-center text-text-secondary hover:bg-surface-hover hover:text-text-primary font-mono text-mono-xs">N</button>
+        </div>
+
+        <!-- Bottom-Left Legend -->
+        <div class="absolute bottom-gutter-md left-gutter-md h-ctrl-sm px-gutter-sm rounded-xs bg-chrome/90 border border-outline flex items-center gap-gutter-md z-10">
+          <div class="flex items-center gap-gutter-sm font-label text-label-xs text-text-secondary">
+            <span class="inline-flex items-center gap-1"><span aria-hidden="true" class="w-2 h-2 rounded-xs bg-coa1"></span>CoA 1</span>
+            <span class="inline-flex items-center gap-1"><span aria-hidden="true" class="w-2 h-2 rounded-xs bg-coa2"></span>CoA 2</span>
+            <span class="inline-flex items-center gap-1"><span aria-hidden="true" class="w-2 h-2 rounded-xs bg-coa3"></span>CoA 3</span>
+          </div>
+          <span aria-hidden="true" class="w-px h-3.5 bg-outline"></span>
+          <span data-design-text-token="mono-xs" class="font-mono text-mono-xs tabular-mono text-coa2-text">Snapshot 18/03/2026</span>
+        </div>
+
+        <!-- Bottom-Right SLA Pill -->
+        <div class="absolute bottom-gutter-md right-gutter-md h-ctrl-sm px-gutter-sm rounded-xs bg-chrome/90 border border-outline flex items-center z-10">
+          <span data-design-text-token="mono-xs" class="font-mono text-mono-xs tabular-mono text-text-secondary">60 FPS • WASM 0.42 ms</span>
+        </div>
+      </main>
+    </div>
+  </div>
+
+
+</body></html>

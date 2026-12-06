@@ -242,6 +242,7 @@
   * Để giảm tải toán học cho TV2, TV1 đảm nhận viết cả 2 thuật toán chuẩn hóa cấu trúc lưới trong thư viện `spatial_grid_index`:
     1. **Nắn chỉnh lưới tô-pô (`Topological KD-Tree Grid Snapping`):** Nắn các hộp tấm pin vùng méo trên bản đồ Ortho về đúng hàng/cột theo hệ trục nội tại PCA $(\vec{u}, \vec{v})$ đã khóa hướng theo tương quan từng hàng của từng String và điền khuyết vào bộ file `.gpkg` của cả 4 nhà máy.
     2. **Mạng lưới lò xo đàn hồi (`Elastic Mass-Spring Regularization`):** Hàm `mass_spring_refine()` làm mịn và khử biến dạng cục bộ cho một đám mây tâm các tấm pin sau khi chiếu xuống mặt phẳng UTM.
+    3. **Chuẩn hóa nhỏ liên module cho `spatial_grid_index` (`index.py`):** Đồng nhất chữ thường `.lower()` cho `block_code` giữa 2 nguồn nạp `.gpkg` (`'Block1'`) và `PostGIS` (`'block1'`), đồng thời khóa dấu vector PCA theo hiệp phương sai `ID_Pin` khi đặt hậu tố `_START` / `_END` của `BoundaryLandmark` trước khi TV2 tích hợp vào `strip_homography.py`.
 * **2. Dùng những bộ dữ liệu gì:**
   * Kết quả dự đoán của AI 1 từ Đầu việc 3.1 và bộ file `.gpkg` của 4 trang trại (`Thuận Nam 19`, `BIM 2`, `Thuận Nam Đức Long`, `Thiên Tân 1.2`).
 * **3. Cách thức làm:**
@@ -270,6 +271,7 @@
     2. **Vá Lỗ hổng 2 (`Valid AI 2B` có `0` hộp `ModuleOpenCircuit` — Chỉ chạy eval `~2 phút`, 0 train lại Full):** Giải trình giới hạn vật lý thực địa (cụm lỗi duy nhất dài `43,6m` không thể cắt 2 đệm `15m`) và chạy đánh giá trên **`Synthetic Val OBB`** (dán cụm `ModuleOpenCircuit` lên nền lành `Valid` bằng hàm `Ironbow ΔY Copy-Paste` đã có; hoặc tùy chọn `2-Fold Spatial CV` trên Subset 30%) để kiểm chứng chiến lược trị lớp hiếm trước khi nhìn `Test`.
     3. **Vá Lỗ hổng 5 (`Mean ± Std`) & Đối chứng `YOLO26s-OBB` (Chỉ train bổ sung nhẹ trên Subset 30%):** Không train lại Full Dataset; chỉ chạy thêm trên **Subset 30%** `1` lượt **`YOLO26s-OBB`** (`Ultralytics 8.4.224`) và `2 seeds` phụ (`123, 2026`) cho `YOLO11s-OBB` ghép với `seed=42` đã có (`~40 phút` tổng trên Colab L4).
     4. **Vá Lỗ hổng 4 (Khảo sát 2 tầng):** Tổng hợp sẵn bảng số liệu công bố ngoài mạng (`COCO / DOTA`, `IEC TS 62446-3`, `IEA PVPS Task 13`) kèm chú thích biên giới học thuật cho Chương 2, tách bạch với bảng tự đo ở Chương 5.
+  * **Chuẩn bị gói phụ thuộc `WORKER_MODE=REAL_AI` & Đồng bộ trọng số:** Bổ sung nhóm dependency tùy chọn `[ai]` (`ultralytics`, `onnxruntime`, `pyproj`) vào `modules/module2_uav_thermal_ai/pyproject.toml` (phục vụ `Dockerfile.worker`) và bổ sung kiểm tra 3 tệp trọng số `.pt` (`AI 1`, `AI 2A`, `AI 2B`) vào `infra/check_sync_artifacts.py`.
 
 #### Đầu việc 4.3 (Thành viên 3 – Module 3): Xây dựng API Quản lý Chiến dịch Bay (Đủ 4 Tham số Môi trường IEC 62446-3) & Luồng Upload Đa luồng trong Rust `Axum`
 * **1. Phải làm những gì:**
@@ -279,7 +281,7 @@
 * **3. Cách thức làm:**
   * Trong Backend Rust `Axum`, kiểm tra điều kiện môi trường: nếu $G_{\text{POA}} < 600\text{ W/m}^2$ thì tự động hiển thị cảnh báo *"Bức xạ dưới ngưỡng chuẩn IEC TS 62446-3 ($600\text{ W/m}^2$)"* trên giao diện; tự động đọc `DewarpFlag`, mã dải bay `strip_id` và thứ tự ảnh `strip_sequence_idx` lưu vào bảng `raw_image_pairs` và phát tiến độ xử lý qua `SSE/WebSocket`.
 * **4. Khảo sát như thế nào:**
-  * Đo tốc độ upload và trích xuất metadata bất đồng bộ bằng `Tokio` trong Rust cho lô `500` cặp ảnh.
+  * Đo tốc độ upload và trích xuất metadata bất đồng bộ bằng `Tokio` trong Rust cho lô `500` cặp ảnh; đồng thời chạy `trunk build --release` (đã bật `data-wasm-opt="z"`) để đo và ghi bổ sung **kích thước gói `.wasm` sau tối ưu `wasm-opt -Oz`** (`KB` raw / `gzip`) vào báo cáo hiệu năng Module 3 (hoàn tất nốt chỉ tiêu của Đầu việc 2.4).
   * **Bổ sung chuẩn hóa Bước 3 PTTKHT, Đối chứng CSDL/Backend & Vá Lỗ hổng 4 (Khảo sát 2 tầng):** Bổ sung **Bảng Phân tích Mối quan hệ Thực thể (`1-N`, `1-1`)** và **Từ điển Dữ liệu 7 Bảng** vào `docs/pttkht/PTTKHT_Buoc1_2_3_UseCase_ERD.md`; gom sẵn số liệu công bố ngoài mạng (`TechEmpower Benchmarks`, `OGC / Mapbox MVT v2.1`, `Typst TU Berlin`) cho Chương 2; đồng thời chạy thêm 2 phép đo thực nghiệm đối chứng ngắn: **`PostGIS ST_AsMVT` vs `MongoDB 2dsphere`** trên `36.739` tấm `TN19` và **`Rust Axum` vs `Python FastAPI`** ở mức `500 req/s` để chứng minh lựa chọn công nghệ hoàn toàn bằng con số.
 
 ---

@@ -1,0 +1,301 @@
+<!DOCTYPE html><html lang="vi" class="dark"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>UC03 — Tạo đợt bay mới &amp; Tải lên cặp ảnh | SolarGIS</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config" data-stitch-original-src="95185f01a5fa2e57===../../tailwind.config.js">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'canvas': '#090d16',
+        'on-canvas': '#f8fafc',
+        'chrome': '#0b1120',
+        'on-chrome': '#f8fafc',
+        'surface': '#0f172a',
+        'on-surface': '#f8fafc',
+        'surface-inset': '#131c31',
+        'on-surface-inset': '#f8fafc',
+        'surface-hover': '#1e293b',
+        'on-surface-hover': '#f8fafc',
+        'surface-secondary': '#162033',
+        'on-surface-secondary': '#e2e8f0',
+        'surface-chip': '#111827',
+        'on-surface-chip': '#94a3b8',
+        'outline': '#334155',
+        'outline-variant': '#1e293b',
+        'outline-hover': '#475569',
+        'primary': '#0284c7',
+        'on-primary': '#131313',
+        'primary-hover': '#0369a1',
+        'accent': '#38bdf8',
+        'text-primary': '#f8fafc',
+        'text-value': '#f1f5f9',
+        'text-secondary': '#94a3b8',
+        'text-muted': '#8491a3',
+        'text-control': '#e2e8f0',
+        'coa1': '#22c55e',
+        'coa1-text': '#4ade80',
+        'coa2': '#f59e0b',
+        'coa2-text': '#fbbf24',
+        'coa3': '#ef4444',
+        'coa3-text': '#f87171',
+        'qc': '#a855f7',
+        'qc-text': '#c084fc',
+      },
+      borderRadius: {
+        'xs': '4px',
+        'sm': '6px',
+        'DEFAULT': '6px',
+        'md': '8px',
+        'full': '9999px',
+      },
+      spacing: {
+        'gutter-xs': '4px',
+        'gutter-sm': '8px',
+        'gutter-md': '12px',
+        'gutter-lg': '16px',
+        'gutter-xl': '24px',
+        'topbar': '48px',
+        'rail': '48px',
+        'panel': '320px',
+        'drawer': '384px',
+        'ctrl-sm': '28px',
+        'ctrl-md': '32px',
+      },
+      fontFamily: {
+        'kpi': ['"JetBrains Mono"', 'sans-serif'],
+        'id': ['"JetBrains Mono"', 'sans-serif'],
+        'brand': ['"Inter"', 'sans-serif'],
+        'section': ['"Inter"', 'sans-serif'],
+        'body': ['"Inter"', 'sans-serif'],
+        'control': ['"Inter"', 'sans-serif'],
+        'mono': ['"JetBrains Mono"', 'monospace'],
+        'label': ['"Inter"', 'sans-serif'],
+      },
+      fontSize: {
+        'kpi-lg': ['18px', { lineHeight: '24px', letterSpacing: '-0.36px', fontWeight: '700' }],
+        'id-md': ['14px', { lineHeight: '20px', letterSpacing: '-0.28px', fontWeight: '600' }],
+        'brand-sm': ['13px', { lineHeight: '18px', letterSpacing: '1.04px', fontWeight: '700' }],
+        'section-sm': ['11px', { lineHeight: '16px', letterSpacing: '0.66px', fontWeight: '600' }],
+        'body-sm': ['12px', { lineHeight: '18px', letterSpacing: '0px', fontWeight: '400' }],
+        'control-sm': ['12px', { lineHeight: '16px', letterSpacing: '0px', fontWeight: '500' }],
+        'mono-sm': ['12.5px', { lineHeight: '18px', letterSpacing: '-0.25px', fontWeight: '500' }],
+        'label-xs': ['11px', { lineHeight: '15px', letterSpacing: '0px', fontWeight: '400' }],
+        'mono-xs': ['11px', { lineHeight: '15px', letterSpacing: '0px', fontWeight: '400' }],
+      },
+      transitionDuration: {
+        'state-change': '100ms',
+        'panel-toggle': '180ms',
+        'modal-enter': '200ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'panel-toggle': '0ms',
+        'modal-enter': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'panel-toggle': 'cubic-bezier(0.2, 0, 0, 1)',
+        'modal-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
+  <style>
+    * { box-sizing: border-box; scrollbar-width: thin; scrollbar-color: #334155 #0f172a; }
+    .tabular-mono { font-variant-numeric: tabular-nums; }
+  </style>
+</head>
+<body class="bg-canvas text-on-surface font-body antialiased overflow-x-hidden">
+  <div class="min-h-screen relative flex flex-col bg-canvas">
+
+    <!-- Dimmed Background Workspace Context (TopBar + Orthophoto Canvas) -->
+    <header aria-hidden="true" class="h-topbar shrink-0 bg-chrome border-b border-outline-variant px-gutter-md flex items-center justify-between">
+      <div class="flex items-center gap-gutter-sm">
+        <span class="font-brand text-brand-sm uppercase text-text-primary">SOLARGIS</span>
+        <span class="w-px h-5 bg-outline-variant"></span>
+        <span class="font-control text-control-sm text-text-secondary">TN19 • Thuận Nam 19 (36.739)</span>
+      </div>
+      <div class="flex items-center gap-gutter-sm">
+        <span class="font-mono text-mono-xs tabular-mono text-text-muted">Online • 0.8ms</span>
+      </div>
+    </header>
+
+    <div aria-hidden="true" class="flex-1 relative overflow-hidden">
+      <img src="https://lh3.googleusercontent.com/aida/ALJJyrCrpo9GoyWA3VJ2nZks5j9vpRaF2Eohwid9NFQ1QRYtiJ6WT6CG9cQvAG5avlcMhJWE2Iatgop13Hflhg9j3ZnD-luXy1Ry1EW6dRYLyDe7kk_qWw6QHwzHtTzccCYF86eGhW5RRDb7mopuZcz1YAH4fnlB1DWPb9_q2nZtYtkuuXEIGg47LRmO8UhAqF3Azii_583lnHgTWp5l5KdBMgg0JC_Ib0X4-xcwYDVBXtXxjF2x104krFjx" alt class="absolute inset-0 w-full h-full object-cover opacity-35" data-stitch-original-src="76bd3e38d10694ce===../../images/tn19_ortho_map.jpg">
+      <div class="absolute inset-0 bg-canvas/75"></div>
+    </div>
+
+    <!-- TIER 3 MODAL OVERLAY (width: 640px) -->
+    <div class="fixed inset-0 z-50 flex items-center justify-center p-gutter-lg bg-canvas/70">
+      <section role="dialog" aria-modal="true" aria-labelledby="modal-title" class="w-full max-w-[640px] bg-surface border border-outline rounded-sm overflow-hidden">
+        <!-- Modal Header -->
+        <header class="px-gutter-lg py-gutter-md bg-chrome border-b border-outline-variant flex items-center justify-between gap-gutter-sm">
+          <div class="flex items-center gap-gutter-sm min-w-0">
+            <span aria-hidden="true" class="w-1.5 h-1.5 rounded-full bg-accent shrink-0"></span>
+            <h1 id="modal-title" data-design-text-token="brand-sm" class="font-brand text-brand-sm uppercase text-text-primary truncate">
+              TẠO ĐỢT BAY MỚI (UC03)
+            </h1>
+          </div>
+          <!-- COMPONENT: button-icon -->
+          <a href="../solargis-portal/SolarGisPortal.html" data-component-id="button-icon" data-component-type="button" data-component-variant="icon" aria-label="Đóng hộp thoại" class="inline-flex items-center justify-center w-ctrl-sm h-ctrl-sm rounded-xs bg-transparent text-text-secondary hover:bg-surface-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary transition-colors duration-state-change ease-state-change">
+            <svg aria-hidden="true" class="w-4 h-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+              <path d="M4 4l8 8M12 4l-8 8"></path>
+            </svg>
+          </a>
+        </header>
+
+        <!-- Modal Body: 2-Column Technical Form -->
+        <form class="flex flex-col">
+          <div class="grid grid-cols-1 md:grid-cols-2 border-b border-outline-variant">
+
+            <!-- Left Column: Thông số bay & Cảm biến -->
+            <div class="p-gutter-lg border-b md:border-b-0 md:border-r border-outline-variant flex flex-col gap-gutter-md">
+              <h2 data-design-text-token="section-sm" class="font-section text-section-sm uppercase text-text-muted">THÔNG SỐ BAY &amp; CẢM BIẾN</h2>
+
+              <div class="flex flex-col gap-1">
+                <label for="campaign-name" data-design-text-token="label-xs" class="font-label text-label-xs text-text-secondary">Tên đợt bay</label>
+                <input id="campaign-name" type="text" value="TN19_20260411_31m_Afternoon" class="w-full h-ctrl-md px-gutter-sm rounded-xs bg-surface-inset border border-outline font-mono text-mono-xs tabular-mono text-text-primary focus:outline-none focus:border-accent focus-visible:ring-2 focus-visible:ring-primary">
+              </div>
+
+              <div class="flex flex-col gap-1">
+                <label for="flight-datetime" data-design-text-token="label-xs" class="font-label text-label-xs text-text-secondary">Ngày giờ bay (UTC+7)</label>
+                <input id="flight-datetime" type="text" value="11/04/2026 13:45" class="w-full h-ctrl-md px-gutter-sm rounded-xs bg-surface-inset border border-outline font-mono text-mono-xs tabular-mono text-text-primary focus:outline-none focus:border-accent focus-visible:ring-2 focus-visible:ring-primary">
+              </div>
+
+              <div class="grid grid-cols-2 gap-gutter-sm">
+                <div class="flex flex-col gap-1">
+                  <label for="camera-model" data-design-text-token="label-xs" class="font-label text-label-xs text-text-secondary">Cảm biến UAV</label>
+                  <select id="camera-model" class="w-full h-ctrl-md px-gutter-sm rounded-xs bg-surface-inset border border-outline font-mono text-mono-xs text-text-primary focus:outline-none focus:border-accent focus-visible:ring-2 focus-visible:ring-primary">
+                    <option value="DJI_ZH20T" selected>DJI_ZH20T</option>
+                    <option value="DJI_M2EA">DJI_M2EA</option>
+                    <option value="DJI_P1">DJI_P1</option>
+                  </select>
+                </div>
+
+                <div class="flex flex-col gap-1">
+                  <label for="flight-altitude" data-design-text-token="label-xs" class="font-label text-label-xs text-text-secondary">Độ cao bay (m)</label>
+                  <input id="flight-altitude" type="text" value="31.0" class="w-full h-ctrl-md px-gutter-sm rounded-xs bg-surface-inset border border-outline font-mono text-mono-xs tabular-mono text-text-primary focus:outline-none focus:border-accent focus-visible:ring-2 focus-visible:ring-primary">
+                </div>
+              </div>
+
+              <!-- Auto-calculated GSD & IEC TS 62446-3 Annex A.1 Check -->
+              <div class="p-gutter-sm rounded-xs bg-surface-inset border border-outline-variant flex flex-col gap-1">
+                <div class="flex items-center justify-between">
+                  <span data-design-text-token="label-xs" class="font-label text-label-xs text-text-secondary">GSD nhiệt tính toán</span>
+                  <span data-design-text-token="mono-xs" class="font-mono text-mono-xs tabular-mono text-text-primary">2.86 cm/px</span>
+                </div>
+                <div class="flex items-center justify-between">
+                  <span data-design-text-token="label-xs" class="font-label text-label-xs text-text-muted">IEC 62446-3 A.1</span>
+                  <span class="inline-flex items-center gap-1 font-label text-label-xs text-coa1-text">
+                    <span aria-hidden="true" class="w-1.5 h-1.5 rounded-full bg-coa1"></span>
+                    <span>Đạt (≥ 5×5 px/cell)</span>
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <!-- Right Column: 4 Tham số Vật lý DJI SDK & Môi trường -->
+            <div class="p-gutter-lg flex flex-col gap-gutter-md">
+              <h2 data-design-text-token="section-sm" class="font-section text-section-sm uppercase text-text-muted">THAM SỐ BỨC XẠ DJI SDK</h2>
+
+              <div class="flex flex-col gap-1">
+                <div class="flex items-center justify-between">
+                  <label for="g-poa" data-design-text-token="label-xs" class="font-label text-label-xs text-text-secondary">Bức xạ G_POA (W/m²)</label>
+                  <span data-design-text-token="label-xs" class="font-label text-label-xs text-coa1-text">Ngưỡng ≥ 600</span>
+                </div>
+                <input id="g-poa" type="text" value="942" class="w-full h-ctrl-md px-gutter-sm rounded-xs bg-surface-inset border border-outline font-mono text-mono-xs tabular-mono text-text-primary focus:outline-none focus:border-accent focus-visible:ring-2 focus-visible:ring-primary">
+              </div>
+
+              <div class="grid grid-cols-2 gap-gutter-sm">
+                <div class="flex flex-col gap-1">
+                  <label for="emissivity" data-design-text-token="label-xs" class="font-label text-label-xs text-text-secondary">Độ phát xạ (ε)</label>
+                  <input id="emissivity" type="text" value="0.85" class="w-full h-ctrl-md px-gutter-sm rounded-xs bg-surface-inset border border-outline font-mono text-mono-xs tabular-mono text-text-primary focus:outline-none focus:border-accent focus-visible:ring-2 focus-visible:ring-primary">
+                </div>
+                <div class="flex flex-col gap-1">
+                  <label for="humidity" data-design-text-token="label-xs" class="font-label text-label-xs text-text-secondary">Độ ẩm (%)</label>
+                  <input id="humidity" type="text" value="70" class="w-full h-ctrl-md px-gutter-sm rounded-xs bg-surface-inset border border-outline font-mono text-mono-xs tabular-mono text-text-primary focus:outline-none focus:border-accent focus-visible:ring-2 focus-visible:ring-primary">
+                </div>
+              </div>
+
+              <div class="grid grid-cols-2 gap-gutter-sm">
+                <div class="flex flex-col gap-1">
+                  <label for="reflected-temp" data-design-text-token="label-xs" class="font-label text-label-xs text-text-secondary">Nhiệt độ phản xạ (°C)</label>
+                  <input id="reflected-temp" type="text" value="5.0" class="w-full h-ctrl-md px-gutter-sm rounded-xs bg-surface-inset border border-outline font-mono text-mono-xs tabular-mono text-text-primary focus:outline-none focus:border-accent focus-visible:ring-2 focus-visible:ring-primary">
+                </div>
+                <div class="flex flex-col gap-1">
+                  <label for="ambient-temp" data-design-text-token="label-xs" class="font-label text-label-xs text-text-secondary">Môi trường / Gió</label>
+                  <input id="ambient-temp" type="text" value="34.5 °C • 3.2 m/s" class="w-full h-ctrl-md px-gutter-sm rounded-xs bg-surface-inset border border-outline font-mono text-mono-xs tabular-mono text-text-primary focus:outline-none focus:border-accent focus-visible:ring-2 focus-visible:ring-primary">
+                </div>
+              </div>
+
+              <p data-design-text-token="label-xs" class="font-label text-label-xs text-text-muted">
+                Các tham số vật lý được khóa vào pipeline giải mã R-JPEG 16-bit khi khởi chạy AI.
+              </p>
+            </div>
+          </div>
+
+          <!-- Dropzone: Cặp ảnh _W.JPG / _T.JPG -->
+          <div class="p-gutter-lg border-b border-outline-variant flex flex-col gap-gutter-sm">
+            <div class="flex items-center justify-between">
+              <h2 data-design-text-token="section-sm" class="font-section text-section-sm uppercase text-text-muted">TẢI LÊN CẶP ẢNH NADIR (_W.JPG / _T.JPG)</h2>
+              <span data-design-text-token="mono-xs" class="font-mono text-mono-xs tabular-mono text-coa1-text">24 / 24 cặp khớp tiền tố • 0 ảnh lẻ</span>
+            </div>
+
+            <div class="p-gutter-md rounded-xs bg-surface-inset border border-dashed border-outline flex flex-col items-center justify-center gap-1 text-center">
+              <svg aria-hidden="true" class="w-5 h-5 text-accent" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M8 10V3M5 6l3-3 3 3M3 12.5h10"></path>
+              </svg>
+              <p data-design-text-token="body-sm" class="font-body text-body-sm text-text-primary">Kéo thả thư mục ảnh UAV hoặc chọn tệp từ máy trạm</p>
+              <p data-design-text-token="label-xs" class="font-label text-label-xs text-text-muted">Tự động đối khớp cặp _W.JPG (quang học) và _T.JPG (nhiệt 16-bit)</p>
+            </div>
+
+            <!-- Matched File Pair Preview & Progress -->
+            <div class="rounded-xs bg-surface-inset border border-outline-variant divide-y divide-outline-variant">
+              <div class="px-gutter-sm py-1.5 flex items-center justify-between gap-gutter-sm">
+                <span data-design-text-token="mono-xs" class="font-mono text-mono-xs tabular-mono text-text-secondary truncate">DJI_202604111345_0001_W.JPG ↔ _T.JPG</span>
+                <span data-design-text-token="label-xs" class="font-label text-label-xs text-coa1-text shrink-0">Khớp cặp</span>
+              </div>
+              <div class="px-gutter-sm py-1.5 flex items-center justify-between gap-gutter-sm">
+                <span data-design-text-token="mono-xs" class="font-mono text-mono-xs tabular-mono text-text-secondary truncate">DJI_202604111345_0002_W.JPG ↔ _T.JPG</span>
+                <span data-design-text-token="label-xs" class="font-label text-label-xs text-coa1-text shrink-0">Khớp cặp</span>
+              </div>
+            </div>
+
+            <div class="flex flex-col gap-1">
+              <div class="flex items-center justify-between">
+                <span data-design-text-token="label-xs" class="font-label text-label-xs text-text-secondary">Kiểm chuẩn EXIF &amp; đồng bộ tệp</span>
+                <span data-design-text-token="mono-xs" class="font-mono text-mono-xs tabular-mono text-accent">100%</span>
+              </div>
+              <div class="w-full h-1 rounded-full bg-surface-inset overflow-hidden">
+                <div class="h-full w-full bg-accent"></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Modal Footer -->
+          <footer class="px-gutter-lg py-gutter-md bg-chrome flex items-center justify-end gap-gutter-sm">
+            <!-- COMPONENT: button-secondary -->
+            <a href="../solargis-portal/SolarGisPortal.html" data-component-id="button-secondary" data-component-type="button" data-component-variant="secondary" class="inline-flex items-center justify-center h-ctrl-md px-gutter-md rounded-xs bg-surface-secondary border border-outline text-text-control font-control text-control-sm hover:bg-surface-hover hover:border-outline-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary transition-colors duration-state-change ease-state-change">
+              <span data-design-text-token="control-sm">Hủy bỏ</span>
+            </a>
+
+            <!-- COMPONENT: button-primary (Single Primary CTA) -->
+            <a href="../campaign-ai-pipeline/CampaignAiPipeline.html" data-component-id="button-primary" data-component-type="button" data-component-variant="primary" class="inline-flex items-center justify-center h-ctrl-md px-gutter-md rounded-xs bg-primary-hover border border-accent/50 text-text-primary font-control text-control-sm hover:bg-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary transition-colors duration-state-change ease-state-change">
+              <span data-design-text-token="control-sm">Tải lên &amp; Chạy AI</span>
+            </a>
+          </footer>
+        </form>
+      </section>
+    </div>
+
+  </div>
+
+
+</body></html>
