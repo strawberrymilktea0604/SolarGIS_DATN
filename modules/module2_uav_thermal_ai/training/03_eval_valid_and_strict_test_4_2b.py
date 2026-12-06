@@ -25,6 +25,9 @@ import cv2
 import numpy as np
 import pandas as pd
 import torch
+import torchvision
+from torchvision.models.detection.faster_rcnn import FastRCNNPredictor
+from torchvision.models.detection.retinanet import RetinaNetClassificationHead
 from ultralytics import YOLO
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -47,28 +50,300 @@ AI2B_METRICS_DIR = ROOT / "docs/report/task2_3_ai2b_thermal_fault/metrics"
 WORK_DIR = ROOT / "data/artifacts/eval_4_2b_methodology_patch"
 
 
-def extract_valid_ablation_table(runs_dir: Path, out_csv: Path, task_label: str) -> pd.DataFrame:
-    """Trích xuất chỉ số `Valid` tại epoch đạt fitness cao nhất từ `results.csv` của từng mô hình Ultralytics."""
+def _obb_split_to_hbb_mirror(obb_split_dir: Path, dst_split_dir: Path, names: Dict[int, str]) -> Path:
+    """Tạo bản sao nhãn HBB (5 cột) từ nhãn OBB (9 cột) để chấm công bằng cho Họ 1/2/3 trên tập Valid."""
+    img_out = dst_split_dir / "images"
+    lbl_out = dst_split_dir / "labels"
+    if dst_split_dir.exists():
+        shutil.rmtree(dst_split_dir)
+    img_out.mkdir(parents=True, exist_ok=True)
+    lbl_out.mkdir(parents=True, exist_ok=True)
+
+    for img_p in sorted((obb_split_dir / "images").glob("*.*")):
+        shutil.copy2(img_p, img_out / img_p.name)
+        lbl_p = obb_split_dir / "labels" / f"{img_p.stem}.txt"
+        out_lines = []
+        if lbl_p.exists():
+            for ln in lbl_p.read_text(encoding="utf-8").splitlines():
+                parts = ln.strip().split()
+                if len(parts) == 9:
+                    cid = int(parts[0])
+                    coords = [float(v) for v in parts[1:]]
+                    xs = coords[0::2]
+                    ys = coords[1::2]
+                    x1, x2 = max(0.0, min(xs)), min(1.0, max(xs))
+                    y1, y2 = max(0.0, min(ys)), min(1.0, max(ys))
+                    bw, bh = x2 - x1, y2 - y1
+                    if bw > 1e-4 and bh > 1e-4:
+                        xc, yc = (x1 + x2) * 0.5, (y1 + y2) * 0.5
+                        out_lines.append(f"{cid} {xc:.6f} {yc:.6f} {bw:.6f} {bh:.6f}")
+                elif len(parts) == 5:
+                    out_lines.append(ln.strip())
+        (lbl_out / f"{img_p.stem}.txt").write_text(
+            "\n".join(out_lines) + ("\n" if out_lines else ""), encoding="utf-8"
+        )
+
+    yaml_lines = [
+        f"path: {dst_split_dir.as_posix()}",
+        "train: images",
+        "val: images",
+        "test: images",
+        "names:",
+    ] + [f"  {k}: {v}" for k, v in names.items()]
+    yaml_path = dst_split_dir / "data_hbb.yaml"
+    yaml_path.write_text("\n".join(yaml_lines) + "\n", encoding="utf-8")
+    return yaml_path
+
+
+def _write_obb_eval_yaml(obb_split_dir: Path, yaml_path: Path, names: Dict[int, str]) -> Path:
+    yaml_path.parent.mkdir(parents=True, exist_ok=True)
+    yaml_lines = [
+        f"path: {obb_split_dir.as_posix()}",
+        "train: images",
+        "val: images",
+        "test: images",
+        "names:",
+    ] + [f"  {k}: {v}" for k, v in names.items()]
+    yaml_path.write_text("\n".join(yaml_lines) + "\n", encoding="utf-8")
+    return yaml_path
+
+
+def _compute_voc_ap50_and_pr(
+    preds_by_cls: Dict[int, List[tuple]],
+    gts_by_cls: Dict[int, Dict[str, np.ndarray]],
+    num_classes: int,
+) -> tuple:
+    """Tính Precision, Recall, F1 và mAP@50 chuẩn 101-point COCO cho TorchVision .pth."""
+    aps: Dict[int, float] = {}
+    precs: List[float] = []
+    recs: List[float] = []
+    for cid in range(num_classes):
+        gt_map = gts_by_cls.get(cid, {})
+        n_gt = sum(len(arr) for arr in gt_map.values())
+        if n_gt == 0:
+            continue
+        preds = sorted(preds_by_cls.get(cid, []), key=lambda x: x[1], reverse=True)
+        if not preds:
+            aps[cid] = 0.0
+            precs.append(0.0)
+            recs.append(0.0)
+            continue
+        used = {stem: np.zeros(len(arr), dtype=bool) for stem, arr in gt_map.items()}
+        tp = np.zeros(len(preds), dtype=np.float32)
+        fp = np.zeros(len(preds), dtype=np.float32)
+        for i, (stem, _score, box) in enumerate(preds):
+            g_arr = gt_map.get(stem)
+            if g_arr is None or len(g_arr) == 0:
+                fp[i] = 1.0
+                continue
+            ix1 = np.maximum(box[0], g_arr[:, 0])
+            iy1 = np.maximum(box[1], g_arr[:, 1])
+            ix2 = np.minimum(box[2], g_arr[:, 2])
+            iy2 = np.minimum(box[3], g_arr[:, 3])
+            inter = np.maximum(0.0, ix2 - ix1) * np.maximum(0.0, iy2 - iy1)
+            area_p = max(0.0, (box[2] - box[0]) * (box[3] - box[1]))
+            area_g = np.maximum(0.0, (g_arr[:, 2] - g_arr[:, 0]) * (g_arr[:, 3] - g_arr[:, 1]))
+            ious = inter / np.maximum(area_p + area_g - inter, 1e-6)
+            best_j = int(np.argmax(ious))
+            if ious[best_j] >= 0.50 and not used[stem][best_j]:
+                tp[i] = 1.0
+                used[stem][best_j] = True
+            else:
+                fp[i] = 1.0
+        tp_cum = np.cumsum(tp)
+        fp_cum = np.cumsum(fp)
+        rec_curve = tp_cum / float(n_gt)
+        prec_curve = tp_cum / np.maximum(tp_cum + fp_cum, 1e-6)
+        ap = sum(
+            float(prec_curve[rec_curve >= r_thr].max()) if (rec_curve >= r_thr).any() else 0.0
+            for r_thr in np.linspace(0.0, 1.0, 101)
+        ) / 101.0
+        aps[cid] = round(ap * 100.0, 2)
+        f1_curve = 2.0 * prec_curve * rec_curve / np.maximum(prec_curve + rec_curve, 1e-6)
+        best_k = int(np.argmax(f1_curve))
+        precs.append(float(prec_curve[best_k]) * 100.0)
+        recs.append(float(rec_curve[best_k]) * 100.0)
+
+    mean_p = round(float(np.mean(precs)), 2) if precs else 0.0
+    mean_r = round(float(np.mean(recs)), 2) if recs else 0.0
+    mean_f1 = round((2.0 * mean_p * mean_r / (mean_p + mean_r)) if (mean_p + mean_r) > 1e-9 else 0.0, 2)
+    mean_ap50 = round(float(np.mean(list(aps.values()))), 2) if aps else 0.0
+    return mean_p, mean_r, mean_f1, mean_ap50, aps
+
+
+def eval_torchvision_pth_on_split(
+    ckpt_path: Path,
+    arch_kind: str,
+    hbb_split_dir: Path,
+    num_classes: int,
+    imgsz: int,
+    max_det: int,
+    device_str: str,
+) -> Dict[str, Any]:
+    """Chấm trực tiếp checkpoint TorchVision (.pth) trên tập Valid HBB (không cần tải weights ngoài)."""
+    device = torch.device("cuda:0" if (device_str != "cpu" and torch.cuda.is_available()) else "cpu")
+    num_classes_with_bg = num_classes + 1
+    if arch_kind == "faster_rcnn":
+        rcnn_extra = (
+            {"rpn_pre_nms_top_n_test": 2000, "rpn_post_nms_top_n_test": 1500}
+            if max_det > 500
+            else {}
+        )
+        model = torchvision.models.detection.fasterrcnn_resnet50_fpn_v2(
+            weights=None,
+            weights_backbone=None,
+            min_size=int(imgsz * 0.75),
+            max_size=imgsz,
+            box_detections_per_img=max_det,
+            **rcnn_extra,
+        )
+        in_features = model.roi_heads.box_predictor.cls_score.in_features
+        model.roi_heads.box_predictor = FastRCNNPredictor(in_features, num_classes_with_bg)
+    else:
+        model = torchvision.models.detection.retinanet_resnet50_fpn_v2(
+            weights=None,
+            weights_backbone=None,
+            min_size=int(imgsz * 0.75),
+            max_size=imgsz,
+            detections_per_img=max_det,
+        )
+        in_ch = model.head.classification_head.conv[0][0].in_channels
+        num_anchors = model.head.classification_head.num_anchors
+        model.head.classification_head = RetinaNetClassificationHead(in_ch, num_anchors, num_classes_with_bg)
+
+    state = torch.load(ckpt_path, map_location=device, weights_only=False)
+    model.load_state_dict(state)
+    model.to(device)
+    model.eval()
+
+    preds_by_cls: Dict[int, List[tuple]] = {c: [] for c in range(num_classes)}
+    gts_by_cls: Dict[int, Dict[str, np.ndarray]] = {c: {} for c in range(num_classes)}
+    img_paths = sorted((hbb_split_dir / "images").glob("*.*"))
+    lbl_dir = hbb_split_dir / "labels"
+
+    with torch.no_grad():
+        for img_p in img_paths:
+            bgr = cv2.imdecode(np.fromfile(str(img_p), dtype=np.uint8), cv2.IMREAD_COLOR)
+            if bgr is None:
+                continue
+            orig_h, orig_w = bgr.shape[:2]
+            rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+            scale = float(imgsz) / float(max(orig_h, orig_w))
+            nh, nw = int(round(orig_h * scale)), int(round(orig_w * scale))
+            if (nh, nw) != (orig_h, orig_w):
+                rgb = cv2.resize(rgb, (nw, nh), interpolation=cv2.INTER_LINEAR)
+            tensor = (torch.from_numpy(rgb).permute(2, 0, 1).float() / 255.0).to(device)
+
+            lbl_p = lbl_dir / f"{img_p.stem}.txt"
+            gt_per_c: Dict[int, List[List[float]]] = {}
+            if lbl_p.exists():
+                for ln in lbl_p.read_text(encoding="utf-8").splitlines():
+                    parts = ln.strip().split()
+                    if len(parts) != 5:
+                        continue
+                    cid = int(parts[0])
+                    xc, yc, bw, bh = [float(v) for v in parts[1:]]
+                    x1, y1 = max(0.0, (xc - 0.5 * bw) * nw), max(0.0, (yc - 0.5 * bh) * nh)
+                    x2, y2 = min(float(nw), (xc + 0.5 * bw) * nw), min(float(nh), (yc + 0.5 * bh) * nh)
+                    if (x2 - x1) > 1.0 and (y2 - y1) > 1.0:
+                        gt_per_c.setdefault(cid, []).append([x1, y1, x2, y2])
+            for cid, blist in gt_per_c.items():
+                gts_by_cls[cid][img_p.stem] = np.asarray(blist, dtype=np.float32)
+
+            out = model([tensor])[0]
+            boxes = out["boxes"].cpu().numpy()
+            scores = out["scores"].cpu().numpy()
+            labels = out["labels"].cpu().numpy()
+            for box, sc, lb in zip(boxes, scores, labels):
+                if float(sc) < 0.05:
+                    continue
+                cid = int(lb) - 1
+                if 0 <= cid < num_classes:
+                    preds_by_cls[cid].append((img_p.stem, float(sc), box))
+
+    p, r, f1, map50, per_cls = _compute_voc_ap50_and_pr(preds_by_cls, gts_by_cls, num_classes)
+    return {
+        "precision_pct": p,
+        "recall_pct": r,
+        "f1_pct": f1,
+        "mAP50_pct": map50,
+        "per_class_ap50_pct": per_cls,
+    }
+
+
+def extract_valid_ablation_table(
+    runs_dir: Path,
+    out_csv: Path,
+    task_label: str,
+    valid_obb_dir: Path,
+    names: Dict[int, str],
+    imgsz: int,
+    max_det: int,
+    device: str,
+    syn_val_obb_dir: Path | None = None,
+) -> pd.DataFrame:
+    """
+    Xuất bảng đối sánh chọn kiến trúc 100% trên tập `Valid` (gồm cả TorchVision `.pth`).
+    Với AI 2B (có `syn_val_obb_dir`), chấm trực tiếp checkpoint triển khai (`swa_best.pt` nếu có,
+    ngược lại `best.pt` / `retinanet_best.pth`) trên cả `Valid 3 lớp` và `Synthetic Val OBB lớp 4`
+    để tính `val_4cls_composite_mAP50_pct` nhất quán không chạm `Test`.
+    """
+    hbb_val_dir = WORK_DIR / f"{task_label.lower().replace(' ', '_')}_valid_hbb"
+    hbb_val_yaml = _obb_split_to_hbb_mirror(valid_obb_dir, hbb_val_dir, names)
+    obb_val_yaml = _write_obb_eval_yaml(
+        valid_obb_dir, WORK_DIR / f"{task_label.lower().replace(' ', '_')}_valid_obb.yaml", names
+    )
+
+    hbb_syn_dir = None
+    hbb_syn_yaml = None
+    obb_syn_yaml = None
+    if syn_val_obb_dir is not None and (syn_val_obb_dir / "images").exists():
+        hbb_syn_dir = WORK_DIR / f"{task_label.lower().replace(' ', '_')}_synval_hbb"
+        hbb_syn_yaml = _obb_split_to_hbb_mirror(syn_val_obb_dir, hbb_syn_dir, names)
+        obb_syn_yaml = _write_obb_eval_yaml(
+            syn_val_obb_dir, WORK_DIR / f"{task_label.lower().replace(' ', '_')}_synval_obb.yaml", names
+        )
+
     rows: List[Dict[str, Any]] = []
     for run_path in sorted(runs_dir.iterdir()):
         if not run_path.is_dir():
             continue
+        rname = run_path.name
+        is_hbb_ultralytics = ("_hbb" in rname) or ("rtdetr" in rname)
         res_csv = run_path / "results.csv"
+
+        # Nhánh 1: TorchVision (.pth) -> chấm trực tiếp trên Valid HBB (+ Synthetic Val HBB nếu là AI 2B)
         if not res_csv.exists():
-            rows.append(
-                {
-                    "run_name": run_path.name,
-                    "source": "torchvision_pth_no_ultralytics_csv",
-                    "best_val_epoch": None,
-                    "val_precision_pct": None,
-                    "val_recall_pct": None,
-                    "val_f1_pct": None,
-                    "val_mAP50_pct": None,
-                    "val_mAP50_95_pct": None,
-                }
+            arch_kind = "faster_rcnn" if "faster_rcnn" in rname else "retinanet"
+            ckpt_p = run_path / f"{arch_kind}_best.pth"
+            if not ckpt_p.exists():
+                continue
+            print(f"  [Valid Eval] {task_label} | {rname} ({ckpt_p.name})...", flush=True)
+            m_val = eval_torchvision_pth_on_split(
+                ckpt_p, arch_kind, hbb_val_dir, len(names), imgsz, max_det, device
             )
+            row: Dict[str, Any] = {
+                "run_name": rname,
+                "evaluated_ckpt": ckpt_p.name,
+                "source": "torchvision_direct_valid_eval",
+                "best_val_epoch": 20,
+                "val_precision_pct": m_val["precision_pct"],
+                "val_recall_pct": m_val["recall_pct"],
+                "val_f1_pct": m_val["f1_pct"],
+                "val_mAP50_pct": m_val["mAP50_pct"],
+                "val_mAP50_95_pct": None,
+            }
+            if hbb_syn_dir is not None:
+                m_syn = eval_torchvision_pth_on_split(
+                    ckpt_p, arch_kind, hbb_syn_dir, len(names), imgsz, max_det, device
+                )
+                syn_oc = float(m_syn["per_class_ap50_pct"].get(3, m_syn["mAP50_pct"]))
+                row["syn_val_oc_ap50_pct"] = round(syn_oc, 2)
+                row["val_4cls_composite_mAP50_pct"] = round((3.0 * m_val["mAP50_pct"] + syn_oc) / 4.0, 2)
+            rows.append(row)
             continue
 
+        # Nhánh 2: Ultralytics (.pt)
         df = pd.read_csv(res_csv)
         df.columns = [c.strip() for c in df.columns]
         if "metrics/mAP50(B)" not in df.columns:
@@ -76,21 +351,51 @@ def extract_valid_ablation_table(runs_dir: Path, out_csv: Path, task_label: str)
         fitness = 0.1 * df["metrics/mAP50(B)"] + 0.9 * df["metrics/mAP50-95(B)"]
         best_idx = int(fitness.idxmax())
         r = df.loc[best_idx]
-        p = float(r["metrics/precision(B)"]) * 100.0
-        rec = float(r["metrics/recall(B)"]) * 100.0
-        f1 = (2.0 * p * rec / (p + rec)) if (p + rec) > 1e-9 else 0.0
-        rows.append(
-            {
-                "run_name": run_path.name,
-                "source": "ultralytics_valid_results_csv",
-                "best_val_epoch": int(r["epoch"]),
-                "val_precision_pct": round(p, 2),
-                "val_recall_pct": round(rec, 2),
-                "val_f1_pct": round(f1, 2),
-                "val_mAP50_pct": round(float(r["metrics/mAP50(B)"]) * 100.0, 2),
-                "val_mAP50_95_pct": round(float(r["metrics/mAP50-95(B)"]) * 100.0, 2),
-            }
-        )
+
+        swa_pt = run_path / "weights" / "swa_best.pt"
+        best_pt = run_path / "weights" / "best.pt"
+        eval_pt = swa_pt if (syn_val_obb_dir is not None and swa_pt.exists()) else best_pt
+
+        if syn_val_obb_dir is not None and eval_pt.exists():
+            # Với AI 2B: chấm trực tiếp checkpoint triển khai (swa_best.pt / best.pt) trên cả Valid 3 lớp & Synthetic Val lớp 4
+            print(f"  [Valid+SynVal Eval] {task_label} | {rname} ({eval_pt.name})...", flush=True)
+            val_yaml = hbb_val_yaml if is_hbb_ultralytics else obb_val_yaml
+            syn_yaml = hbb_syn_yaml if is_hbb_ultralytics else obb_syn_yaml
+            m_val = eval_yolo_obb(eval_pt, val_yaml, imgsz=imgsz, max_det=max_det, batch=8, device=device, names=names)
+            m_syn = eval_yolo_obb(eval_pt, syn_yaml, imgsz=imgsz, max_det=max_det, batch=8, device=device, names=names)
+            syn_oc = float(m_syn.get("per_class_ap50_pct", {}).get("3_ModuleOpenCircuit", m_syn["mAP50_pct"]))
+            rows.append(
+                {
+                    "run_name": rname,
+                    "evaluated_ckpt": eval_pt.name,
+                    "source": "ultralytics_direct_valid_and_synval_eval",
+                    "best_val_epoch": int(r["epoch"]),
+                    "val_precision_pct": m_val["precision_pct"],
+                    "val_recall_pct": m_val["recall_pct"],
+                    "val_f1_pct": m_val["f1_pct"],
+                    "val_mAP50_pct": m_val["mAP50_pct"],
+                    "val_mAP50_95_pct": m_val["mAP50_95_pct"],
+                    "syn_val_oc_ap50_pct": round(syn_oc, 2),
+                    "val_4cls_composite_mAP50_pct": round((3.0 * m_val["mAP50_pct"] + syn_oc) / 4.0, 2),
+                }
+            )
+        else:
+            p = float(r["metrics/precision(B)"]) * 100.0
+            rec = float(r["metrics/recall(B)"]) * 100.0
+            f1 = (2.0 * p * rec / (p + rec)) if (p + rec) > 1e-9 else 0.0
+            rows.append(
+                {
+                    "run_name": rname,
+                    "evaluated_ckpt": best_pt.name,
+                    "source": "ultralytics_valid_results_csv",
+                    "best_val_epoch": int(r["epoch"]),
+                    "val_precision_pct": round(p, 2),
+                    "val_recall_pct": round(rec, 2),
+                    "val_f1_pct": round(f1, 2),
+                    "val_mAP50_pct": round(float(r["metrics/mAP50(B)"]) * 100.0, 2),
+                    "val_mAP50_95_pct": round(float(r["metrics/mAP50-95(B)"]) * 100.0, 2),
+                }
+            )
 
     out_df = pd.DataFrame(rows)
     out_csv.parent.mkdir(parents=True, exist_ok=True)
@@ -347,9 +652,36 @@ def main() -> None:
 
     print(f"=== Chạy Đầu việc 4.2B trên device='{args.device}' ===")
 
-    # 1. Trích xuất bảng chọn kiến trúc trên Valid từ results.csv đã lưu
-    extract_valid_ablation_table(AI2A_RUNS, AI2A_METRICS_DIR / "task2_2_ai2a_valid_selection_audit.csv", "AI 2A")
-    extract_valid_ablation_table(AI2B_RUNS, AI2B_METRICS_DIR / "task2_3_ai2b_valid_selection_audit.csv", "AI 2B")
+    # 1. Đảm bảo có tập Synthetic Val OBB (không chạm Test) trước khi chấm bảng Valid 4 lớp AI 2B
+    names_2a = {0: "solar_panel"}
+    names_2b = {0: "SingleHotSpot", 1: "MultiHotSpot", 2: "Bypass", 3: "ModuleOpenCircuit"}
+    syn_val_dir = WORK_DIR / "ai2b_synthetic_val_obb"
+    if not (syn_val_dir / "test" / "images").exists():
+        build_synthetic_val_obb_ai2b(syn_val_dir, n_samples=36, seed=42)
+
+    # 2. Xuất bảng chọn kiến trúc 100% trên tập Valid (bao gồm TorchVision .pth và SWA 4 lớp cho AI 2B)
+    extract_valid_ablation_table(
+        AI2A_RUNS,
+        AI2A_METRICS_DIR / "task2_2_ai2a_valid_selection_audit.csv",
+        "AI 2A",
+        valid_obb_dir=AI2A_SUB / "valid",
+        names=names_2a,
+        imgsz=1024,
+        max_det=1000,
+        device=args.device,
+        syn_val_obb_dir=None,
+    )
+    extract_valid_ablation_table(
+        AI2B_RUNS,
+        AI2B_METRICS_DIR / "task2_3_ai2b_valid_selection_audit.csv",
+        "AI 2B",
+        valid_obb_dir=AI2B_SUB / "valid",
+        names=names_2b,
+        imgsz=640,
+        max_det=300,
+        device=args.device,
+        syn_val_obb_dir=syn_val_dir / "test",
+    )
 
     # 2. Chấm Strict Untouched Test (Full Test \ Subset30 Test)
     if not args.skip_strict_test:

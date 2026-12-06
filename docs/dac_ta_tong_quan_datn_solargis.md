@@ -297,7 +297,7 @@ $$ LANGUAGE plpgsql STABLE PARALLEL SAFE;
   4. **Thế hệ OBB cũ (`YOLOv8s-OBB` dùng `C2f` thay vì `C3k2 + C2PSA`):** Nặng hơn **`+31,5% GFLOPs`** (`75,86` vs `57,69`) và thấp hơn **`-10,46% mAP@50`** trên bài toán 4 lớp lỗi nhiệt `AI 2B` (`71,67%` vs `82,13%`).
 - **Trả lời câu hỏi 3 (*"Tại sao dùng `PostGIS + JSONB + Redis + Parquet` thay vì `MongoDB` hay `Vector DB (Qdrant)`?"*):**
   - `PostGIS` cung cấp trực tiếp hàm nhân C `ST_AsMVT` xuất Protobuf `.mvt` và giao dịch ACID + Trigger kiểm tra `MAX(flight_date)` (điều `MongoDB 2dsphere` không hỗ trợ nguyên bản); dữ liệu bán cấu trúc (`dewarp_params`, `bbox_thermal_px`) đã tận dụng kiểu `JSONB` ngay trong PostgreSQL.
-  - Không dùng `Vector DB (Qdrant)` để định vị `module_id` vì `148.899` tấm pin có ngoại hình thị giác giống hệt nhau (*Extreme Visual Perceptual Aliasing* — độ tương đồng cosine giữa các tấm khác vị trí đều `> 0,99`); do đó định vị bắt buộc giải bằng hình học `Strip Homography + Hungarian`. `Qdrant` được định vị đúng vai trò ở **Hướng mở (`CLO3`)** cho bài toán *Tra cứu tương đồng hình thái ảnh cắt khuyết tật nhiệt* hỗ trợ kỹ sư duyệt ca biên `PENDING_QC`.
+  - Không dùng `Vector DB (Qdrant)` để định vị `module_id` vì `145.979` tấm pin có ngoại hình thị giác giống hệt nhau (*Extreme Visual Perceptual Aliasing* — độ tương đồng cosine giữa các tấm khác vị trí đều `> 0,99`); do đó định vị bắt buộc giải bằng hình học `Strip Homography + Hungarian`. `Qdrant` được định vị đúng vai trò ở **Hướng mở (`CLO3`)** cho bài toán *Tra cứu tương đồng hình thái ảnh cắt khuyết tật nhiệt* hỗ trợ kỹ sư duyệt ca biên `PENDING_QC`.
 
 ---
 

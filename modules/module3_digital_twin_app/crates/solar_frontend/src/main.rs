@@ -11,10 +11,12 @@ use map_bridge::{
 };
 use serde::Deserialize;
 use solar_shared::{CampaignProgressEvent, ModuleFaultStateItem};
+use std::collections::HashMap;
 use wasm_bindgen::{prelude::Closure, JsCast, JsValue};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct PlantCatalogItem {
+    default_plant_id: i32,
     code: &'static str,
     label: &'static str,
     total_modules: u32,
@@ -28,6 +30,7 @@ struct PlantCatalogItem {
 /// Danh mục chuẩn 04 nhà máy Ninh Thuận khớp 100% kết quả kiểm kê V3 145.979 tấm pin (PCA + DBSCAN eps=3.0m)
 const PLANTS_CATALOG: [PlantCatalogItem; 4] = [
     PlantCatalogItem {
+        default_plant_id: 1,
         code: "TN19",
         label: "1. Nhà máy Thuận Nam 19 (36.739 tấm pin - TN19)",
         total_modules: 36_739,
@@ -38,6 +41,7 @@ const PLANTS_CATALOG: [PlantCatalogItem; 4] = [
         zoom: 16.5,
     },
     PlantCatalogItem {
+        default_plant_id: 2,
         code: "BIM2",
         label: "2. Nhà máy BIM 2 (21.418 tấm pin - BIM2)",
         total_modules: 21_418,
@@ -48,6 +52,7 @@ const PLANTS_CATALOG: [PlantCatalogItem; 4] = [
         zoom: 16.5,
     },
     PlantCatalogItem {
+        default_plant_id: 3,
         code: "TNDL",
         label: "3. Thuận Nam Đức Long (50.825 tấm pin - TNDL)",
         total_modules: 50_825,
@@ -58,6 +63,7 @@ const PLANTS_CATALOG: [PlantCatalogItem; 4] = [
         zoom: 16.3,
     },
     PlantCatalogItem {
+        default_plant_id: 4,
         code: "TT12",
         label: "4. Điện mặt trời Thiên Tân 1.2 (36.997 tấm pin - TT12)",
         total_modules: 36_997,
@@ -68,6 +74,17 @@ const PLANTS_CATALOG: [PlantCatalogItem; 4] = [
         zoom: 16.4,
     },
 ];
+
+#[derive(Debug, Deserialize)]
+struct PlantIdEntry {
+    id: i32,
+    plant_code: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct PlantsListResp {
+    plants: Vec<PlantIdEntry>,
+}
 
 #[derive(Debug, Deserialize)]
 struct HealthCheckResp {
@@ -125,6 +142,7 @@ fn SolarDigitalTwinApp() -> impl IntoView {
     let (active_faults, set_active_faults) = create_signal(Vec::<ModuleFaultStateItem>::new());
     let (has_feature_overlay, set_has_feature_overlay) = create_signal(false);
     let (status_banner, set_status_banner) = create_signal(Option::<String>::None);
+    let (plant_id_map, set_plant_id_map) = create_signal(HashMap::<String, i32>::new());
 
     // Quản lý an toàn vòng đời Closure WASM <-> JS bằng StoredValue + on_cleanup (không dùng mem::forget)
     let click_closure_store = store_value(Option::<Closure<dyn FnMut(f64, JsValue)>>::None);
@@ -161,6 +179,21 @@ fn SolarDigitalTwinApp() -> impl IntoView {
                     set_backend_status.set("Backend Rust Axum chưa bật (Port 8080)".to_string());
                 }
             }
+
+            // Đồng bộ bảng ánh xạ plant_code -> plant_id thực tế từ PostGIS để lọc sự kiện SSE chuẩn xác
+            let plants_url = format!("{}/api/plants", api_base_url());
+            if let Ok(resp) = Request::get(&plants_url).send().await {
+                if let Ok(list) = resp.json::<PlantsListResp>().await {
+                    let map: HashMap<String, i32> = list
+                        .plants
+                        .into_iter()
+                        .map(|p| (p.plant_code.to_uppercase(), p.id))
+                        .collect();
+                    if !map.is_empty() {
+                        set_plant_id_map.set(map);
+                    }
+                }
+            }
         });
 
         // Kết nối luồng sự kiện thời gian thực SSE `/api/events/stream`
@@ -169,6 +202,20 @@ fn SolarDigitalTwinApp() -> impl IntoView {
             let cb = Closure::wrap(Box::new(move |ev: web_sys::MessageEvent| {
                 if let Some(json_txt) = ev.data().as_string() {
                     if let Ok(evt) = serde_json::from_str::<CampaignProgressEvent>(&json_txt) {
+                        // Chỉ tô màu realtime lên bản đồ hiện tại khi là đợt bay mới nhất và đúng nhà máy đang mở
+                        if !evt.is_latest_campaign {
+                            return;
+                        }
+                        let cur_code = plant_code.get_untracked().to_uppercase();
+                        let cur_plant_id = plant_id_map
+                            .get_untracked()
+                            .get(&cur_code)
+                            .copied()
+                            .unwrap_or_else(|| find_plant(&cur_code).default_plant_id);
+                        if evt.plant_id != cur_plant_id {
+                            return;
+                        }
+
                         let mut incoming_faults = Vec::with_capacity(evt.updated_modules.len());
                         for item in &evt.updated_modules {
                             let f_str = format!("{:?}", item.fault_class);

@@ -10,7 +10,7 @@
 
 ## 1. TỔNG QUAN CÁC ĐẦU VIỆC ĐÃ HOÀN THÀNH TRONG TUẦN 2 (ĐẦU VIỆC 2.4)
 
-Trong Tuần 2 (`23/11/2026` – `29/11/2026`), Thành viên 3 đã hoàn thành trọn vẹn **Đầu việc 2.4** theo **Đặc tả hoàn thiện V6.1 (100% Full-Stack Rust)** và phối hợp đồng bộ dữ liệu thực tế từ Module 1 (4 tệp `*_completed.gpkg` tổng `148.899` tấm pin + 4 gói `*_ortho.pmtiles` + thư viện `spatial_grid_index`) và Module 2 (`1.572` ảnh RGB chia cách ly `15m` + `3.000` ảnh / `12.390` nhãn nhiệt giải mã Native `libdirp.dll` & `libdirp.so`):
+Trong Tuần 2 (`23/11/2026` – `29/11/2026`), Thành viên 3 đã hoàn thành trọn vẹn **Đầu việc 2.4** theo **Đặc tả hoàn thiện V6.1 (100% Full-Stack Rust)** và phối hợp đồng bộ dữ liệu thực tế từ Module 1 (4 tệp `*_completed.gpkg` tổng `145.979` tấm pin chuẩn V3 + 4 gói `*_ortho.pmtiles` + thư viện `spatial_grid_index`) và Module 2 (`1.572` ảnh RGB chia cách ly `15m` + `3.000` ảnh / `12.390` nhãn nhiệt giải mã Native `libdirp.dll` & `libdirp.so`):
 
 | Mã hạng mục | Nội dung thực hiện trong Tuần 2 (Đầu việc 2.4 — Chuẩn V6.1 Full-Stack Rust) | Tệp mã nguồn & Minh chứng kết quả trong Repo | Trạng thái |
 | :---: | :--- | :--- | :---: |
@@ -39,11 +39,11 @@ Trong Tuần 2 (`23/11/2026` – `29/11/2026`), Thành viên 3 đã hoàn thành
 - Nếu lập trình viên lười tạo khóa số nguyên mà ép MapLibre dùng cột chuỗi `"module_id"` làm ID bằng cấu hình `promoteId: "module_id"`, thì mỗi khi tải 1 ô bản đồ chứa hàng nghìn tấm pin, trình duyệt phải:
   1. Giải mã toàn bộ chuỗi văn bản `"tn19_block1_string4_00458"`.
   2. Băm (Hash) chuỗi văn bản đó và xây dựng một bảng ánh xạ chuỗi $\leftrightarrow$ đối tượng đồ họa trong bộ nhớ JavaScript.
-  3. Khi có 36.739 – 50.890 tấm pin trên màn hình, bảng ánh xạ chuỗi này làm tốn thêm hàng chục MB RAM trên trình duyệt và gây khựng khung hình (frame drop xuống `< 35 FPS`) khi cuộn bản đồ nhanh!
+  3. Khi có 36.739 – 50.825 tấm pin trên màn hình, bảng ánh xạ chuỗi này làm tốn thêm hàng chục MB RAM trên trình duyệt và gây khựng khung hình (frame drop xuống `< 35 FPS`) khi cuộn bản đồ nhanh!
 
 #### 2. Giải pháp chuẩn hóa của Module 3 trong Đồ án:
 1. **Tại tầng CSDL PostGIS (`01_schema.sql` & `03_mvt_funcs.sql`):**
-   - Bảng `solar_modules` có cột khóa nguyên tự tăng **`mvt_id BIGSERIAL UNIQUE NOT NULL`** (`1, 2, 3, ..., 148899`).
+   - Bảng `solar_modules` có cột khóa nguyên tự tăng **`mvt_id BIGSERIAL UNIQUE NOT NULL`** (`1, 2, 3, ..., 145979`).
    - Trong hàm `get_solar_modules_mvt`, ta truyền `'mvt_id'` làm tham số thứ 5 của hàm `ST_AsMVT(tile, 'solar_modules_layer', 4096, 'geom', 'mvt_id')`. Khi đó PostGIS ghi thẳng con số nguyên `mvt_id` vào trường `id` gốc (`uint64`) của gói tin nhị phân Protobuf `.mvt`!
    - Đồng thời trong câu `SELECT`, ta lấy kèm `m.mvt_id AS mvt_id_prop, m.module_id` để khi người dùng click chuột vào tấm pin, giao diện vẫn hiển thị được cả mã chữ `tn19_block1_string4_00458` lẫn mã số `mvt_id`.
 2. **Tại tầng Frontend `Leptos WASM + MapLibre` (`crates/solar_frontend/js/maplibre_bridge.js`):**
@@ -124,8 +124,8 @@ Kết quả thực thi từ kịch bản kiểm thử tự động [benchmark_we
 
 Khởi chạy hệ thống theo hướng dẫn tại [`docs/HUONG_DAN_CHAY_BACKEND_FRONTEND.md`](../../HUONG_DAN_CHAY_BACKEND_FRONTEND.md) (`cargo run --bin solar_backend` ở cổng `8080` + `trunk serve --port 3000` tại `crates/solar_frontend`). Khi thầy/cô kiểm tra Mốc M1 (20%), thực hiện 3 thao tác trên giao diện `http://localhost:3000`:
 
-1. **Thao tác 1 — Trình diễn Bản sao số Đa Trang trại (`148.899` tấm pin & 4 gói `.pmtiles` trên `Leptos WASM`):**
-   - Chọn lần lượt trên dropdown: **1. Thuận Nam 19 (`36.739` tấm)** $\rightarrow$ **2. Nhà máy BIM 2 (`21.486` tấm)** $\rightarrow$ **3. Thuận Nam Đức Long (`50.890` tấm)** $\rightarrow$ **4. Thiên Tân 1.2 (`39.784` tấm)**.
+1. **Thao tác 1 — Trình diễn Bản sao số Đa Trang trại (`145.979` tấm pin chuẩn V3 & 4 gói `.pmtiles` trên `Leptos WASM`):**
+   - Chọn lần lượt trên dropdown: **1. Thuận Nam 19 (`36.739` tấm)** $\rightarrow$ **2. Nhà máy BIM 2 (`21.418` tấm)** $\rightarrow$ **3. Thuận Nam Đức Long (`50.825` tấm)** $\rightarrow$ **4. Thiên Tân 1.2 (`36.997` tấm)**.
    - Bấm nút bộ lọc **"Vùng méo PCA"** để chỉ rõ cho thầy/cô thấy các tấm pin viền xanh dương (`#38bdf8`) mà Module 1 đã khôi phục tại đường ghép mảnh Ortho và được Module 3 nạp vào PostGIS.
    - Bấm vào bất kỳ tấm pin nào để thấy **`Leptos Signal Inspector`** cập nhật tức thì qua `#[wasm_bindgen]` Closure mà không tốn chi phí Virtual DOM.
 2. **Thao tác 2 — Trình diễn Đổi màu Siêu tốc theo Khóa Nguyên `mvt_id` & Xóa "Bóng ma Trạng thái":**
