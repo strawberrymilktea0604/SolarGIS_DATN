@@ -1,0 +1,138 @@
+{
+  "homography_profile_key": "zh20t_dual_sensor_h",
+  "camera_model": "DJI_ZH20T",
+  "iou_threshold": 0.5,
+  "metadata": {
+    "calibration_split": "DatasetThermal_15m_split/train (strictly isolated from test)",
+    "n_calib_pairs_per_altitude": 25,
+    "plant_code": "TN19"
+  },
+  "altitudes": {
+    "31M": {
+      "altitude_band": "31M",
+      "nominal_altitude_m": 31.0,
+      "camera_model": "DJI_ZH20T",
+      "rgb_size": [
+        4056,
+        3040
+      ],
+      "thermal_size": [
+        640,
+        512
+      ],
+      "homography_matrix": [
+        [
+          2.4172341724990383,
+          0.13066811394596617,
+          1207.9830621381338
+        ],
+        [
+          -0.09277201384473602,
+          2.6955897244195515,
+          846.0334641799309
+        ],
+        [
+          -6.621678805409036e-05,
+          4.277862740790076e-05,
+          1.0
+        ]
+      ],
+      "n_calibration_pairs": 25,
+      "n_corner_correspondences": 301,
+      "n_ransac_inliers": 119,
+      "reprojection_rmse_px": 4.5105,
+      "calibration_mean_skew_iou": 0.6416,
+      "effective_scale_x": 2.608018,
+      "effective_scale_y": 2.603546,
+      "thermal_center_in_rgb": [
+        2035.79,
+        1522.0
+      ],
+      "motion_beta_along": -0.44
+    },
+    "35M": {
+      "altitude_band": "35M",
+      "nominal_altitude_m": 35.0,
+      "camera_model": "DJI_ZH20T",
+      "rgb_size": [
+        4056,
+        3040
+      ],
+      "thermal_size": [
+        640,
+        512
+      ],
+      "homography_matrix": [
+        [
+          2.610553316056012,
+          0.09919108935775219,
+          1182.258518040275
+        ],
+        [
+          -0.04398329917755821,
+          2.694077629546486,
+          848.924145052303
+        ],
+        [
+          -1.2517548780991248e-05,
+          3.16736616451123e-05,
+          1.0
+        ]
+      ],
+      "n_calibration_pairs": 25,
+      "n_corner_correspondences": 166,
+      "n_ransac_inliers": 104,
+      "reprojection_rmse_px": 4.8141,
+      "calibration_mean_skew_iou": 0.6681,
+      "effective_scale_x": 2.646768,
+      "effective_scale_y": 2.625329,
+      "thermal_center_in_rgb": [
+        2034.68,
+        1518.3
+      ],
+      "motion_beta_along": -0.25
+    },
+    "42M": {
+      "altitude_band": "42M",
+      "nominal_altitude_m": 42.0,
+      "camera_model": "DJI_ZH20T",
+      "rgb_size": [
+        4056,
+        3040
+      ],
+      "thermal_size": [
+        640,
+        512
+      ],
+      "homography_matrix": [
+        [
+          2.705892128227575,
+          0.11999679695068621,
+          1175.402874038322
+        ],
+        [
+          0.014306122570863165,
+          2.7006697196850786,
+          854.5344066491126
+        ],
+        [
+          2.0768365442664287e-05,
+          4.2100447346745496e-05,
+          1.0
+        ]
+      ],
+      "n_calibration_pairs": 25,
+      "n_corner_correspondences": 217,
+      "n_ransac_inliers": 60,
+      "reprojection_rmse_px": 4.2678,
+      "calibration_mean_skew_iou": 0.5913,
+      "effective_scale_x": 2.646309,
+      "effective_scale_y": 2.60938,
+      "thermal_center_in_rgb": [
+        2036.52,
+        1523.93
+      ],
+      "motion_beta_along": -0.16
+    }
+  }
+}
