@@ -1,0 +1,92 @@
+{
+  "task": "Task 3.2 - Intra-pair RGB-Thermal Alignment (31m, 35m, 42m)",
+  "elapsed_sec": 301.87,
+  "all_checks_passed": true,
+  "checks": {
+    "all_3_altitudes_calibrated": true,
+    "json_roundtrip_ok": true,
+    "m4_beats_m1_match_rate": true,
+    "m4_beats_m3_match_rate": true,
+    "m4_beats_m3_on_31m": true,
+    "m2_no_pk_collapses_as_expected": true,
+    "dist_to_image_center_valid": true,
+    "e2e_ai2b_ai2a_match_rate_above_75pct": true
+  },
+  "overall_summary": {
+    "M1_FixedH_NoDewarp": {
+      "method": "M1_FixedH_NoDewarp",
+      "altitude_band": "ALL",
+      "n_faults": 265,
+      "n_matched": 129,
+      "match_rate_pct": 48.68,
+      "mean_skew_iou": 0.5157,
+      "median_skew_iou": 0.4938,
+      "centroid_err_mean_px": 44.34,
+      "centroid_err_rmse_px": 53.2,
+      "centroid_err_p95_px": 88.72,
+      "centroid_err_mean_cm": 50.7,
+      "centroid_err_rmse_cm": 59.33,
+      "mean_dist_to_center_px": 572.7
+    },
+    "M2_FixedH_Dewarp_NoPK": {
+      "method": "M2_FixedH_Dewarp_NoPK",
+      "altitude_band": "ALL",
+      "n_faults": 265,
+      "n_matched": 0,
+      "match_rate_pct": 0.0,
+      "mean_skew_iou": 0.0,
+      "median_skew_iou": 0.0,
+      "centroid_err_mean_px": 0.0,
+      "centroid_err_rmse_px": 0.0,
+      "centroid_err_p95_px": 0.0,
+      "centroid_err_mean_cm": 0.0,
+      "centroid_err_rmse_cm": 0.0,
+      "mean_dist_to_center_px": 574.6
+    },
+    "M3_FixedH_Dewarp_PK": {
+      "method": "M3_FixedH_Dewarp_PK",
+      "altitude_band": "ALL",
+      "n_faults": 265,
+      "n_matched": 135,
+      "match_rate_pct": 50.94,
+      "mean_skew_iou": 0.5139,
+      "median_skew_iou": 0.5013,
+      "centroid_err_mean_px": 44.96,
+      "centroid_err_rmse_px": 53.83,
+      "centroid_err_p95_px": 89.22,
+      "centroid_err_mean_cm": 51.48,
+      "centroid_err_rmse_cm": 60.1,
+      "mean_dist_to_center_px": 574.4
+    },
+    "M4_MultiAltH_Dewarp_PK": {
+      "method": "M4_MultiAltH_Dewarp_PK",
+      "altitude_band": "ALL",
+      "n_faults": 265,
+      "n_matched": 210,
+      "match_rate_pct": 79.25,
+      "mean_skew_iou": 0.6419,
+      "median_skew_iou": 0.7037,
+      "centroid_err_mean_px": 23.69,
+      "centroid_err_rmse_px": 30.21,
+      "centroid_err_p95_px": 61.29,
+      "centroid_err_mean_cm": 28.18,
+      "centroid_err_rmse_cm": 36.01,
+      "mean_dist_to_center_px": 575.6
+    },
+    "E2E_AI2B_to_AI2A_MultiAltH": {
+      "pipeline": "AI2B_to_AI2A_MultiAltH",
+      "altitude_band": "ALL",
+      "n_faults": 288,
+      "n_matched": 228,
+      "match_rate_pct": 79.17,
+      "mean_skew_iou": 0.6416,
+      "median_skew_iou": 0.7004,
+      "centroid_err_mean_px": 24.55,
+      "centroid_err_rmse_px": 31.09,
+      "centroid_err_p95_px": 62.02,
+      "centroid_err_mean_cm": 29.03,
+      "centroid_err_rmse_cm": 36.9,
+      "mean_dist_to_center_px": 577.0
+    }
+  }
+}

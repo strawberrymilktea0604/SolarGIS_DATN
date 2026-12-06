@@ -1,0 +1,5 @@
+plant_code,camera_model,eval_mode,altitude_desc,n_pairs,n_faults,n_matched,match_rate_pct,mean_skew_iou,median_skew_iou,centroid_err_mean_px,centroid_err_rmse_px,centroid_err_p95_px,centroid_err_mean_cm,centroid_err_rmse_cm,mean_dist_to_center_px
+TNDL,DJI_ZH20T,Zero-shot (Calibrated on TN19),~35.0m,18,23,17,73.91,0.5824,0.6076,25.2,27.17,46.03,28.74,31.09,576.0
+TT12,DJI_ZH20T,Zero-shot (Calibrated on TN19),~39.0m,25,80,41,51.25,0.4814,0.5024,30.99,36.94,74.32,41.0,48.87,578.2
+BIM2,DJI_M2EA,Calibrated M2EA (Train -> Test 15m),~30.0m,11,17,9,52.94,0.5768,0.5152,51.88,60.57,98.48,26.2,30.59,1644.1
+BIM2,DJI_M2EA,Zero-shot Altitude (30M -> 20M Test),~20.1m,11,11,4,36.36,0.4193,0.3663,117.5,128.25,192.32,39.64,43.28,1864.4

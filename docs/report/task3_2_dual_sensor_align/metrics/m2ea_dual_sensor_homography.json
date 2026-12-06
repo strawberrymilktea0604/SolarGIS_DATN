@@ -1,0 +1,54 @@
+{
+  "homography_profile_key": "m2ea_dual_sensor_h",
+  "camera_model": "DJI_M2EA",
+  "iou_threshold": 0.5,
+  "metadata": {
+    "calibration_split": "DatasetThermal_15m_split/train (BIM2__SGD3, strictly isolated from test)",
+    "plant_code": "BIM2",
+    "note": "BIM2__20M chỉ có trong tập test (11 ảnh) -> đánh giá Zero-shot từ profile M2EA 30M."
+  },
+  "altitudes": {
+    "30M": {
+      "altitude_band": "30M",
+      "nominal_altitude_m": 30.0,
+      "camera_model": "DJI_M2EA",
+      "rgb_size": [
+        8000,
+        6000
+      ],
+      "thermal_size": [
+        640,
+        512
+      ],
+      "homography_matrix": [
+        [
+          8.117594855445898,
+          0.05697981344916059,
+          1391.4657724801998
+        ],
+        [
+          0.021776908249959315,
+          8.25291661587599,
+          908.5835760836424
+        ],
+        [
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "n_calibration_pairs": 45,
+      "n_corner_correspondences": 161,
+      "n_ransac_inliers": 57,
+      "reprojection_rmse_px": 18.8865,
+      "calibration_mean_skew_iou": 0.6131,
+      "effective_scale_x": 8.117624,
+      "effective_scale_y": 8.253113,
+      "thermal_center_in_rgb": [
+        4003.68,
+        3028.3
+      ],
+      "motion_beta_along": 0.01
+    }
+  }
+}
