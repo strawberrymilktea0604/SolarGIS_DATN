@@ -100,6 +100,7 @@ pub enum UiAsyncMode {
     Error,
 }
 
+#[allow(dead_code)]
 #[derive(Debug, Clone, Deserialize)]
 pub struct HealthResponse {
     pub status: String,
@@ -108,6 +109,7 @@ pub struct HealthResponse {
     pub db_ping_ms: f64,
 }
 
+#[allow(dead_code)]
 #[derive(Debug, Clone, Deserialize)]
 pub struct PlantApiItem {
     pub id: i32,
@@ -115,6 +117,7 @@ pub struct PlantApiItem {
     pub plant_name: String,
 }
 
+#[allow(dead_code)]
 #[derive(Debug, Clone, Deserialize)]
 pub struct CampaignSummary {
     pub id: Uuid,
@@ -147,6 +150,7 @@ pub struct BlockSummary {
     pub center_lat: f64,
 }
 
+#[allow(dead_code)]
 #[derive(Debug, Clone, Deserialize)]
 pub struct ModuleSearchItem {
     pub mvt_id: i64,
@@ -162,6 +166,7 @@ pub struct ModuleSearchItem {
     pub lat: f64,
 }
 
+#[allow(dead_code)]
 #[derive(Debug, Clone, Deserialize)]
 pub struct ModuleMeta {
     pub mvt_id: i64,
@@ -178,6 +183,7 @@ pub struct ModuleMeta {
     pub lat: f64,
 }
 
+#[allow(dead_code)]
 #[derive(Debug, Clone, Deserialize)]
 pub struct InspectionLogDetail {
     pub log_id: Uuid,
@@ -210,6 +216,7 @@ pub struct InspectionLogDetail {
     pub updated_at: String,
 }
 
+#[allow(dead_code)]
 #[derive(Debug, Clone, Deserialize)]
 pub struct InspectionHistoryItem {
     pub log_id: Uuid,
@@ -243,6 +250,7 @@ pub struct CreateCampaignPayload {
     pub emissivity: f64,
 }
 
+#[allow(dead_code)]
 #[derive(Debug, Clone, Deserialize)]
 pub struct CreateCampaignResponse {
     pub campaign_id: Uuid,
@@ -253,6 +261,7 @@ pub struct CreateCampaignResponse {
     pub status: String,
 }
 
+#[allow(dead_code)]
 #[derive(Debug, Clone, Deserialize)]
 pub struct MockRunResponse {
     pub campaign_id: Uuid,
@@ -262,6 +271,7 @@ pub struct MockRunResponse {
     pub irradiance_wm2: f64,
 }
 
+#[allow(dead_code)]
 #[derive(Debug, Clone, Deserialize)]
 pub struct AffectedModuleState {
     pub mvt_id: i64,
@@ -272,6 +282,7 @@ pub struct AffectedModuleState {
     pub qc_status: String,
 }
 
+#[allow(dead_code)]
 #[derive(Debug, Clone, Deserialize)]
 pub struct QcPatchResponse {
     pub log_id: Uuid,
