@@ -1,0 +1,5 @@
+plant_code,seamline_strings_evaluated,seamline_detections_evaluated,seam_raw_collinearity_rms_cm,seam_ms_collinearity_rms_cm,seam_snapped_collinearity_rms_cm,seam_raw_pitch_u_rms_cm,seam_ms_pitch_u_rms_cm,seam_snapped_pitch_u_rms_cm
+TN19,49,5920,3.088,2.751,0.0,2.973,1.374,0.563
+TNDL,32,4840,6.902,6.318,0.0,1.452,1.526,0.274
+TT12,214,29989,10.734,10.314,0.0,3.203,2.41,1.117
+BIM2,11,2078,6.163,5.84,0.0,2.771,2.216,0.001

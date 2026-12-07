@@ -1,0 +1,16 @@
+{
+  "strict_untouched_test_ultralytics": {
+    "strict_untouched_images": 96,
+    "ultralytics_precision_pct": 96.35,
+    "ultralytics_recall_pct": 97.5,
+    "ultralytics_map50_pct": 98.55,
+    "ultralytics_map50_95_pct": 86.94
+  },
+  "total_v3_modules_synced": 145979,
+  "all_three_way_synced": true,
+  "total_raw_geotiff_mb_decimal": 7454.44,
+  "total_pmtiles_mb_decimal": 77.82,
+  "overall_pmtiles_compression_ratio_x": 95.79,
+  "overall_pmtiles_storage_saved_pct": 98.96,
+  "colab_multiseed_ingested": false
+}

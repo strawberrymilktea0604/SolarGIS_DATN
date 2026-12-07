@@ -1,0 +1,5 @@
+plant_code,raw_geotiff_file,raw_geotiff_mb_decimal,raw_geotiff_mib,pmtiles_file,pmtiles_mb_decimal,compression_ratio_x,storage_saved_pct,raw_tiles_z14_22,kept_tiles_z15_21_exclude,empty_tiles_eliminated_pct
+TN19,TN19_SonarPanel.tif,748.16,713.5,tn19_ortho.pmtiles,12.72,58.8,98.3,2047,497,75.72
+TNDL,TNDL_SonarPanelOrthoGeoTIFF.tif,1239.29,1181.88,tndl_ortho.pmtiles,19.04,65.1,98.46,4625,884,80.89
+TT12,TT12_SonarPanelOrthoGeoTIFF.tif,1406.3,1341.15,tt12_ortho.pmtiles,21.21,66.3,98.49,2635,599,77.27
+BIM2,BIM2_SonarPanelOrthoGeoTIFF.tif,4060.69,3872.58,bim2_ortho.pmtiles,24.85,163.4,99.39,1322,302,77.16

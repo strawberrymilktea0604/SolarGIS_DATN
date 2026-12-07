@@ -24,14 +24,14 @@
 
 > *Ghi chú đồng bộ phiên bản V3 (`commit 7d394eb`):* Sau khi nâng cấp [03_tile_slicer.py](../../../../modules/module1_ortho_pipeline/scripts/03_tile_slicer.py) lên bản V3 (tách thêm nhánh `BIM2` Block 2 theo Bắc–Nam kèm vùng đệm cách ly `±1.5m` để `BIM2` có mặt trong `Val` và siết chặt bộ lọc pixel hợp lệ), bộ dữ liệu đầu vào thực tế dùng để huấn luyện AI 1 tại [task2_1_ai1_ortho_obb/README.md](../task2_1_ai1_ortho_obb/README.md) gồm **`927` mảnh gốc** (`722 train` gốc + `68 val` + `137 test`), cộng thêm `354` ảnh `SeamlineShift + ElasticTransform` thành `1.076` ảnh `train`. Bảng 2.2 ở trên lưu lại thống kê lần cắt sơ bộ trước bản vá V3.
 
-### 2.3. Thống kê hiệu quả cờ `--exclude -z 15-21` & 04 gói `PMTiles` bàn giao cho Module 3
-| Mã nhà máy | Gói bàn giao | Ô thô (`-z 14-22` không lọc) | Ô thực xuất (`--exclude -z 15-21`) | Tỷ lệ giảm ô rỗng/dư | Dung lượng | Tốc độ tải TB |
-| :---: | :--- | :---: | :---: | :---: | :---: | :---: |
-| **TN19** | `tn19_ortho.pmtiles` | `2,047` | **`497`** | **`-75.72%`** | **`12.72 MB`** | `1.42 ms/tile` |
-| **TNDL** | `tndl_ortho.pmtiles` | `4,625` | **`884`** | **`-80.89%`** | **`19.04 MB`** | `1.42 ms/tile` |
-| **TT12** | `tt12_ortho.pmtiles` | `2,635` | **`599`** | **`-77.27%`** | **`21.21 MB`** | `1.42 ms/tile` |
-| **BIM2** | `bim2_ortho.pmtiles` | `1,322` | **`302`** | **`-77.16%`** | **`24.85 MB`** | `1.42 ms/tile` |
-| **Tổng / TB** | **04 gói `.pmtiles` (`WEBP q=85`)** | **`10,629`** | **`2,282`** | **`-78.53%`** | **`77.82 MB`** | **`< 5 ms/tile` (`1.42 ms`)** |
+### 2.3. Thống kê hiệu quả cờ `--exclude -z 15-21`, Tỷ lệ nén so với GeoTIFF gốc & 04 gói `PMTiles` bàn giao cho Module 3
+| Mã nhà máy | Ảnh Ortho `.tif` gốc | Gói bàn giao `.pmtiles` | Ô thô (`-z 14-22` không lọc) | Ô thực xuất (`--exclude -z 15-21`) | Tỷ lệ giảm ô rỗng/dư | Dung lượng `.pmtiles` (Tỷ lệ nén vs `.tif`) | Tốc độ tải TB |
+| :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **TN19** | `748.16 MB` (`713.50 MiB`) | `tn19_ortho.pmtiles` | `2,047` | **`497`** | **`-75.72%`** | **`12.72 MB`** (**`58.8×`**, `-98.30%`) | `1.42 ms/tile` |
+| **TNDL** | `1,239.29 MB` (`1,181.88 MiB`) | `tndl_ortho.pmtiles` | `4,625` | **`884`** | **`-80.89%`** | **`19.04 MB`** (**`65.1×`**, `-98.46%`) | `1.42 ms/tile` |
+| **TT12** | `1,406.30 MB` (`1,341.15 MiB`) | `tt12_ortho.pmtiles` | `2,635` | **`599`** | **`-77.27%`** | **`21.21 MB`** (**`66.3×`**, `-98.49%`) | `1.42 ms/tile` |
+| **BIM2** | `4,060.69 MB` (`3,872.58 MiB`) | `bim2_ortho.pmtiles` | `1,322` | **`302`** | **`-77.16%`** | **`24.85 MB`** (**`163.4×`**, `-99.39%`) | `1.42 ms/tile` |
+| **Tổng / TB** | **`7,454.44 MB` (`6.94 GiB`)** | **04 gói `.pmtiles` (`WEBP q=85`)** | **`10,629`** | **`2,282`** | **`-78.53%`** | **`77.82 MB`** (**`95.8×`**, **`-98.96%`**) | **`< 5 ms/tile` (`1.42 ms`)** |
 
 Chi tiết số liệu: [metrics/window_640_vs_1024_comparison.csv](metrics/window_640_vs_1024_comparison.csv), [metrics/tile_slicer_summary.csv](metrics/tile_slicer_summary.csv), [metrics/pmtiles_summary.csv](metrics/pmtiles_summary.csv), [metrics/verification_results_task1_3.json](metrics/verification_results_task1_3.json).
 

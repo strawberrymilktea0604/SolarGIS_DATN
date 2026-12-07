@@ -1,15 +1,24 @@
-from sklearn.cluster import DBSCAN
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List, Literal, Tuple
+import re
+from typing import Dict, List, Literal, Optional, Tuple
 
 import geopandas as gpd
 import numpy as np
 from scipy.spatial import cKDTree
+import shapely
 from shapely.geometry import Point, box
 from shapely.strtree import STRtree
+from sklearn.cluster import DBSCAN
 
-from .mass_spring import mass_spring_refine_core
+from .mass_spring import SolverType, mass_spring_refine_core
+from .snapping import (
+    SnappedModule,
+    StringLattice,
+    TopologicalSnapResult,
+    compute_grid_quality_metrics,
+    snap_cluster_detections_to_lattice,
+)
 
 PLANT_GPKG_FILES = {
     "TN19": "thuannam19_completed.gpkg",
@@ -32,10 +41,10 @@ class ModuleCandidate:
     mvt_id: int
     block_code: str
     string_code: str
-    row_id: int                  # 1..4
+    row_id: int                  # 1..6 (khớp CHECK row_id BETWEEN 1 AND 6 trong PostGIS)
     pin_index: int               # ID_Pin tăng dần theo trục u đã khóa hướng
     centroid_utm: Tuple[float, float]
-    corners_utm: np.ndarray      # shape (4, 2), float64
+    corners_utm: np.ndarray      # shape (4, 2), float64, thứ tự: TL, TR, BR, BL trên trục (u, v)
 
 
 @dataclass(frozen=True)
@@ -46,6 +55,64 @@ class BoundaryLandmark:
     string_code: str
     pin_index_anchor: int        # Cột pin sát biên dùng để khóa cứng chỉ số cột tuyệt đối
     point_utm: Tuple[float, float]
+
+
+def normalize_block_code(layer_val: str, module_id: Optional[str] = None) -> str:
+    """Chuẩn hóa chữ thường mã block_code đồng nhất 100% giữa .gpkg ('Block1') và PostGIS ('block1')."""
+    if module_id:
+        parts = str(module_id).strip().split("_")
+        if len(parts) >= 4 and parts[1].lower().startswith("block"):
+            return parts[1].lower()
+    cleaned = str(layer_val).replace("thientan_master — ", "").strip()
+    m = re.search(r"(block\s*\d+)", cleaned, re.IGNORECASE)
+    if m:
+        return m.group(1).replace(" ", "").lower()
+    norm = re.sub(r"[^a-zA-Z0-9_]", "_", cleaned).lower()
+    return norm if norm else "block1"
+
+
+def normalize_string_code(string_val: str, module_id: Optional[str] = None) -> str:
+    """Chuẩn hóa chữ thường mã string_code đồng nhất 100% giữa .gpkg và PostGIS."""
+    s = str(string_val).strip().lower() if string_val is not None else ""
+    if s and s != "none":
+        return s
+    if module_id:
+        parts = str(module_id).strip().split("_")
+        if len(parts) >= 4:
+            return parts[2].lower()
+    return "string1"
+
+
+def _compute_row_locked_pca_axis(
+    pts: np.ndarray,
+    row_ids: np.ndarray,
+    pin_ids: np.ndarray,
+    fallback_u: Optional[np.ndarray] = None,
+) -> np.ndarray:
+    """Tính vector riêng PCA dọc bàn pin và khóa dấu theo hiệp phương sai từng hàng Row_ID."""
+    if len(pts) < 2:
+        return fallback_u.copy() if fallback_u is not None else np.array([1.0, 0.0], dtype=np.float64)
+    centered = pts - pts.mean(axis=0)
+    _, _, vt = np.linalg.svd(centered, full_matrices=False)
+    u = vt[0].copy()
+
+    cov_sum = 0.0
+    for rid in np.unique(row_ids):
+        rmask = row_ids == rid
+        if int(rmask.sum()) < 2:
+            continue
+        ru = centered[rmask] @ u
+        rp = pin_ids[rmask].astype(np.float64)
+        cov_sum += float(np.sum((ru - ru.mean()) * (rp - rp.mean())))
+
+    if cov_sum < -1e-12:
+        u = -u
+    elif abs(cov_sum) <= 1e-12:
+        if fallback_u is not None and float(np.dot(u, fallback_u)) < 0.0:
+            u = -u
+        elif u[0] < 0.0:
+            u = -u
+    return u
 
 
 def _extract_4_corners(
@@ -72,129 +139,271 @@ def _extract_4_corners(
     u_proj = rel @ u
     v_proj = rel @ v
 
-    # Chia 2 đỉnh phía trên (v lớn hơn: TL, TR) và 2 đỉnh phía dưới (v nhỏ hơn: BL, BR)
     v_order = np.argsort(v_proj)
     bottom_idx = v_order[:2]
     top_idx = v_order[2:]
 
-    # Trong hàng trên: u nhỏ -> TL, u lớn -> TR
     top_sorted = top_idx[np.argsort(u_proj[top_idx])]
     tl, tr = pts[top_sorted[0]], pts[top_sorted[1]]
 
-    # Trong hàng dưới: u lớn -> BR, u nhỏ -> BL
     bot_sorted = bottom_idx[np.argsort(u_proj[bottom_idx])]
     bl, br = pts[bot_sorted[0]], pts[bot_sorted[1]]
 
     return np.vstack([tl, tr, br, bl]).astype(np.float64)
 
 
+def _extract_4_corners_batch(geoms: np.ndarray, axes_u: np.ndarray) -> np.ndarray:
+    """Trích xuất vector hóa C/GEOS 4 đỉnh [TL, TR, BR, BL] cho N đa giác cùng lúc (nhanh gấp ~50x iterrows)."""
+    n = len(geoms)
+    if n == 0:
+        return np.empty((0, 4, 2), dtype=np.float64)
+
+    mrrs = shapely.minimum_rotated_rectangle(geoms)
+    coords, offsets = shapely.get_coordinates(mrrs, return_index=True)
+    counts = np.bincount(offsets, minlength=n)
+
+    if np.all(counts == 5):
+        pts4 = coords.reshape(n, 5, 2)[:, :4, :].astype(np.float64)
+        u = axes_u / np.maximum(np.linalg.norm(axes_u, axis=1, keepdims=True), 1e-12)
+        v = np.column_stack([-u[:, 1], u[:, 0]])
+
+        rel = pts4 - pts4.mean(axis=1, keepdims=True)
+        u_proj = np.einsum("nkj,nj->nk", rel, u)
+        v_proj = np.einsum("nkj,nj->nk", rel, v)
+
+        v_order = np.argsort(v_proj, axis=1)
+        bot_idx = v_order[:, :2]
+        top_idx = v_order[:, 2:]
+
+        row_ar = np.arange(n)[:, None]
+        top_u = u_proj[row_ar, top_idx]
+        bot_u = u_proj[row_ar, bot_idx]
+
+        top_sorted = np.take_along_axis(top_idx, np.argsort(top_u, axis=1), axis=1)
+        bot_sorted = np.take_along_axis(bot_idx, np.argsort(bot_u, axis=1), axis=1)
+
+        # Thứ tự [TL, TR, BR, BL]: top[0]=TL, top[1]=TR, bot[1]=BR, bot[0]=BL
+        final_idx = np.column_stack([top_sorted[:, 0], top_sorted[:, 1], bot_sorted[:, 1], bot_sorted[:, 0]])
+        return pts4[row_ar, final_idx]
+
+    out = np.empty((n, 4, 2), dtype=np.float64)
+    for i in range(n):
+        out[i] = _extract_4_corners(geoms[i], axis_u=axes_u[i])
+    return out
+
+
 class _PlantIndexData:
     def __init__(self, gdf: gpd.GeoDataFrame, plant_code: str):
-        self.candidates: List[ModuleCandidate] = []
-        centroids = []
+        gdf_clean = gdf.reset_index(drop=True)
+        n_mod = len(gdf_clean)
+        geoms = gdf_clean.geometry.to_numpy()
 
-        # Tính trước vector chỉ phương nội tại PCA (u) đã khóa dấu theo hiệp phương sai từng hàng Row_ID
+        if "Tam_X" in gdf_clean.columns and "Tam_Y" in gdf_clean.columns:
+            cx_arr = gdf_clean["Tam_X"].to_numpy(dtype=np.float64)
+            cy_arr = gdf_clean["Tam_Y"].to_numpy(dtype=np.float64)
+        else:
+            cents = shapely.centroid(geoms)
+            cx_arr = shapely.get_x(cents).astype(np.float64)
+            cy_arr = shapely.get_y(cents).astype(np.float64)
+
+        pts_all_plant = np.column_stack([cx_arr, cy_arr])
+        mod_ids = gdf_clean["module_id"].astype(str).to_numpy()
+        mvt_ids = (
+            gdf_clean["mvt_id"].to_numpy(dtype=np.int64)
+            if "mvt_id" in gdf_clean.columns
+            else np.arange(1, n_mod + 1, dtype=np.int64)
+        )
+        raw_layers = gdf_clean["layer"].astype(str).to_numpy()
+        raw_sids = gdf_clean["String_ID"].astype(str).to_numpy()
+        row_ids = gdf_clean["Row_ID"].to_numpy(dtype=np.int64)
+        pin_ids = gdf_clean["ID_Pin"].to_numpy(dtype=np.int64)
+
+        blk_codes = np.array(
+            [normalize_block_code(lv, mid) for lv, mid in zip(raw_layers, mod_ids)],
+            dtype=object,
+        )
+        sid_codes = np.array(
+            [normalize_string_code(sv, mid) for sv, mid in zip(raw_sids, mod_ids)],
+            dtype=object,
+        )
+
+        # Nhóm theo (block_code, string_code) đã chuẩn hóa chữ thường
+        group_map: Dict[Tuple[str, str], List[int]] = {}
+        for i in range(n_mod):
+            group_map.setdefault((str(blk_codes[i]), str(sid_codes[i])), []).append(i)
+
         string_axis_u: Dict[Tuple[str, str], np.ndarray] = {}
-        for (blk, sid), grp in gdf.groupby(["layer", "String_ID"]):
-            if len(grp) < 2:
-                string_axis_u[(str(blk), str(sid))] = np.array([1.0, 0.0], dtype=np.float64)
-                continue
-            pts = np.column_stack([grp["Tam_X"].values, grp["Tam_Y"].values]).astype(np.float64)
-            centered = pts - pts.mean(axis=0)
-            _, _, vt = np.linalg.svd(centered, full_matrices=False)
-            u = vt[0].copy()
-            cov_sum = 0.0
-            for _, rgrp in grp.groupby("Row_ID"):
-                if len(rgrp) < 2:
-                    continue
-                rpts = np.column_stack([rgrp["Tam_X"].values, rgrp["Tam_Y"].values]).astype(np.float64)
-                ru = (rpts - pts.mean(axis=0)) @ u
-                rpin = rgrp["ID_Pin"].to_numpy(dtype=np.float64)
-                cov_sum += float(np.sum((ru - ru.mean()) * (rpin - rpin.mean())))
-            if cov_sum < 0.0:
-                u = -u
-            string_axis_u[(str(blk), str(sid))] = u
+        axes_per_module = np.zeros((n_mod, 2), dtype=np.float64)
+        axes_per_module[:, 0] = 1.0
 
-        for idx, row in gdf.reset_index(drop=True).iterrows():
-            geom = row.geometry
-            cx = float(row["Tam_X"]) if "Tam_X" in row else float(geom.centroid.x)
-            cy = float(row["Tam_Y"]) if "Tam_Y" in row else float(geom.centroid.y)
-            mvt_id = int(row["mvt_id"]) if "mvt_id" in row else (idx + 1)
-            raw_blk = str(row["layer"])
-            raw_sid = str(row["String_ID"])
-            blk = raw_blk.replace("thientan_master — ", "").strip().lower()
-            axis_u = string_axis_u.get((raw_blk, raw_sid))
-            cand = ModuleCandidate(
-                module_id=str(row["module_id"]),
-                mvt_id=mvt_id,
-                block_code=blk,
-                string_code=raw_sid,
-                row_id=int(row["Row_ID"]),
-                pin_index=int(row["ID_Pin"]),
-                centroid_utm=(cx, cy),
-                corners_utm=_extract_4_corners(geom, axis_u=axis_u),
+        for key, idx_list in group_map.items():
+            idxs = np.asarray(idx_list, dtype=np.int64)
+            u_str = _compute_row_locked_pca_axis(
+                pts=pts_all_plant[idxs],
+                row_ids=row_ids[idxs],
+                pin_ids=pin_ids[idxs],
             )
-            self.candidates.append(cand)
-            centroids.append((cx, cy))
+            string_axis_u[key] = u_str
+            axes_per_module[idxs] = u_str
 
-        self.kdtree = cKDTree(np.asarray(centroids, dtype=np.float64))
+        corners_all = _extract_4_corners_batch(geoms, axes_per_module)
 
-        # Trích xuất điểm neo biên đầu/cuối từng bàn pin vật lý (tách cụm DBSCAN eps=3.0m tránh trùng String_ID)
+        self.candidates: List[ModuleCandidate] = [
+            ModuleCandidate(
+                module_id=str(mod_ids[i]),
+                mvt_id=int(mvt_ids[i]),
+                block_code=str(blk_codes[i]),
+                string_code=str(sid_codes[i]),
+                row_id=int(row_ids[i]),
+                pin_index=int(pin_ids[i]),
+                centroid_utm=(float(cx_arr[i]), float(cy_arr[i])),
+                corners_utm=corners_all[i],
+            )
+            for i in range(n_mod)
+        ]
+
+        self.kdtree = cKDTree(pts_all_plant)
+
+        # Trích xuất đồng thời BoundaryLandmark (_START/_END khóa hướng PCA) & StringLattice (phục vụ Topological Snapping)
         self.landmarks: List[BoundaryLandmark] = []
+        self.lattices: List[StringLattice] = []
+        self.module_lattice_idx = np.full(n_mod, -1, dtype=np.int64)
         lm_points = []
         cluster_idx = 0
-        for (blk, sid), grp in gdf.groupby(["layer", "String_ID"]):
-            if len(grp) < 4:
+        default_du, default_dv = PLANT_DEFAULT_SPACING.get(plant_code.upper(), (1.13, 2.27))
+
+        for (blk_clean, sid_clean), idx_list in group_map.items():
+            if len(idx_list) < 4:
                 continue
-            pts_all = np.column_stack([grp["Tam_X"].values, grp["Tam_Y"].values])
-            labels = DBSCAN(eps=3.0, min_samples=2).fit_predict(pts_all)
-            blk_clean = str(blk).replace("thientan_master — ", "").strip().lower()
+            g_idxs = np.asarray(idx_list, dtype=np.int64)
+            pts_grp = pts_all_plant[g_idxs]
+            labels = DBSCAN(eps=3.0, min_samples=2).fit_predict(pts_grp)
             valid_cids = sorted(c for c in set(labels) if c >= 0)
             has_multi_clusters = len(valid_cids) > 1
 
+            # Tìm số thứ tự đuôi lớn nhất của (block, string) để cấp mã mới không bao giờ trùng
+            max_seq = 0
+            for mid in mod_ids[g_idxs]:
+                tail = str(mid).rsplit("_", 1)[-1]
+                if tail.isdigit():
+                    max_seq = max(max_seq, int(tail))
+
             for cid in valid_cids:
-                sub = grp.iloc[np.where(labels == cid)[0]]
-                if len(sub) < 4:
+                c_mask = labels == cid
+                sub_idxs = g_idxs[c_mask]
+                if len(sub_idxs) < 4:
                     continue
-                pts = np.column_stack([sub["Tam_X"].values, sub["Tam_Y"].values]).astype(np.float64)
-                centered = pts - pts.mean(axis=0)
-                _, _, vt = np.linalg.svd(centered, full_matrices=False)
-                u = vt[0].copy()
-                # Khóa dấu vector chỉ phương PCA theo hiệp phương sai từng hàng Row_ID để _START/_END khớp chiều ID_Pin
-                cov_sub = 0.0
-                for _, rgrp in sub.groupby("Row_ID"):
-                    if len(rgrp) < 2:
-                        continue
-                    rpts = np.column_stack([rgrp["Tam_X"].values, rgrp["Tam_Y"].values]).astype(np.float64)
-                    ru = (rpts - pts.mean(axis=0)) @ u
-                    rpin = rgrp["ID_Pin"].to_numpy(dtype=np.float64)
-                    cov_sub += float(np.sum((ru - ru.mean()) * (rpin - rpin.mean())))
-                if cov_sub < 0.0:
-                    u = -u
-                elif cov_sub == 0.0:
-                    locked_u = string_axis_u.get((str(blk), str(sid)))
-                    if locked_u is not None and float(np.dot(u, locked_u)) < 0.0:
-                        u = -u
+
+                pts = pts_all_plant[sub_idxs]
+                sub_rows = row_ids[sub_idxs]
+                sub_pins = pin_ids[sub_idxs]
+                origin = pts.mean(axis=0)
+                centered = pts - origin
+
+                u = _compute_row_locked_pca_axis(
+                    pts=pts,
+                    row_ids=sub_rows,
+                    pin_ids=sub_pins,
+                    fallback_u=string_axis_u.get((blk_clean, sid_clean)),
+                )
+                v = np.array([-u[1], u[0]], dtype=np.float64)
                 u_proj = centered @ u
+                v_proj = centered @ v
 
                 lm_type: Literal["TABLE_CORNER", "AISLE_GAP_EDGE", "BLOCK_BOUNDARY"] = (
                     "AISLE_GAP_EDGE" if has_multi_clusters else "TABLE_CORNER"
                 )
 
                 for tag, pos in [("START", int(np.argmin(u_proj))), ("END", int(np.argmax(u_proj)))]:
-                    r = sub.iloc[pos]
-                    pt = (float(r["Tam_X"]), float(r["Tam_Y"]))
+                    g_pos = int(sub_idxs[pos])
+                    pt = (float(cx_arr[g_pos]), float(cy_arr[g_pos]))
                     self.landmarks.append(
                         BoundaryLandmark(
-                            landmark_id=f"{plant_code}_{blk_clean}_{sid}_c{cluster_idx}_{tag}",
+                            landmark_id=f"{plant_code}_{blk_clean}_{sid_clean}_c{cluster_idx}_{tag}",
                             landmark_type=lm_type,
                             block_code=blk_clean,
-                            string_code=str(sid),
-                            pin_index_anchor=int(r["ID_Pin"]),
+                            string_code=sid_clean,
+                            pin_index_anchor=int(pin_ids[g_pos]),
                             point_utm=pt,
                         )
                     )
                     lm_points.append(Point(pt[0], pt[1]))
+
+                # Xây dựng mô hình lưới tô-pô StringLattice cho cụm bàn pin vật lý này
+                row_v_offsets: Dict[int, float] = {}
+                row_u_anchors: Dict[int, Tuple[np.ndarray, np.ndarray, List[str], np.ndarray]] = {}
+                existing_nodes: Dict[Tuple[int, int], Tuple[str, int]] = {}
+                du_samples: List[np.ndarray] = []
+
+                for rid in sorted(np.unique(sub_rows).tolist()):
+                    rmask = sub_rows == rid
+                    ru = u_proj[rmask]
+                    rv = v_proj[rmask]
+                    rp = sub_pins[rmask]
+                    rmids = mod_ids[sub_idxs[rmask]]
+                    rmvts = mvt_ids[sub_idxs[rmask]]
+                    row_v_offsets[int(rid)] = float(np.median(rv))
+
+                    order = np.argsort(ru)
+                    ru_s = ru[order]
+                    rp_s = rp[order]
+                    rmid_s = [str(x) for x in rmids[order]]
+                    rmvt_s = rmvts[order]
+                    row_u_anchors[int(rid)] = (ru_s, rp_s, rmid_s, rmvt_s)
+
+                    for p_val, m_str, mv_val in zip(rp_s, rmid_s, rmvt_s):
+                        existing_nodes[(int(rid), int(p_val))] = (m_str, int(mv_val))
+
+                    if len(ru_s) >= 2:
+                        diffs = np.diff(ru_s)
+                        valid_d = diffs[(diffs > 0.4 * default_du) & (diffs < 1.8 * default_du)]
+                        if len(valid_d) > 0:
+                            du_samples.append(valid_d)
+
+                du_est = float(np.median(np.concatenate(du_samples))) if du_samples else float(default_du)
+                sorted_rkeys = sorted(row_v_offsets.keys())
+                if len(sorted_rkeys) >= 2:
+                    dv_diffs = [
+                        abs(row_v_offsets[sorted_rkeys[k + 1]] - row_v_offsets[sorted_rkeys[k]])
+                        for k in range(len(sorted_rkeys) - 1)
+                        if (sorted_rkeys[k + 1] - sorted_rkeys[k]) == 1
+                    ]
+                    dv_est = float(np.median(dv_diffs)) if dv_diffs else float(default_dv)
+                else:
+                    dv_est = float(default_dv)
+
+                # Kích thước chuẩn tấm pin dọc (u, v) từ 4 đỉnh [TL, TR, BR, BL]
+                sub_corners = corners_all[sub_idxs]
+                w_u_med = float(np.median(np.linalg.norm(sub_corners[:, 1, :] - sub_corners[:, 0, :], axis=1)))
+                h_v_med = float(np.median(np.linalg.norm(sub_corners[:, 0, :] - sub_corners[:, 3, :], axis=1)))
+
+                min_pos = int(np.argmin(u_proj))
+                u0_anchor = float(u_proj[min_pos])
+                pin0_anchor = int(sub_pins[min_pos])
+
+                lat_idx = len(self.lattices)
+                self.lattices.append(
+                    StringLattice(
+                        lattice_id=f"{plant_code}_{blk_clean}_{sid_clean}_c{cluster_idx}",
+                        plant_code=plant_code,
+                        block_code=blk_clean,
+                        string_code=sid_clean,
+                        axis_u=u,
+                        axis_v=v,
+                        origin_utm=origin,
+                        du=du_est,
+                        dv=dv_est,
+                        u0_anchor=u0_anchor,
+                        pin0_anchor=pin0_anchor,
+                        row_v_offsets=row_v_offsets,
+                        panel_width_u=w_u_med,
+                        panel_height_v=h_v_med,
+                        existing_nodes=existing_nodes,
+                        row_u_anchors=row_u_anchors,
+                        max_seq_num=max_seq,
+                    )
+                )
+                self.module_lattice_idx[sub_idxs] = lat_idx
                 cluster_idx += 1
 
         self.landmark_tree = STRtree(lm_points) if lm_points else None
@@ -225,6 +434,7 @@ class SpatialGridIndex:
             JOIN solar_blocks b ON b.id = m.block_id
             JOIN solar_strings s ON s.id = m.string_id
             WHERE p.plant_code = %s
+            ORDER BY m.mvt_id
         """
         conn = None
         try:
@@ -304,4 +514,128 @@ class SpatialGridIndex:
             neighbor_graph_edges=neighbor_graph_edges,
             du_target=du,
             dv_target=dv,
+        )
+
+    def get_string_lattices(self, plant_code: str) -> List[StringLattice]:
+        """Trả về danh sách toàn bộ mô hình lưới nội tại StringLattice (PCA khóa hướng hàng) của trang trại."""
+        return list(self._get_plant(plant_code).lattices)
+
+    def snap_ortho_detections(
+        self,
+        plant_code: str,
+        pred_centers_utm: np.ndarray,
+        pred_scores: Optional[np.ndarray] = None,
+        max_match_radius_m: float = 0.95,
+        apply_mass_spring: bool = True,
+        spring_weight: float = 1.50,
+        solver: SolverType = "cg",
+    ) -> TopologicalSnapResult:
+        """
+        Nắn chỉnh tô-pô kết hợp làm mịn đàn hồi Mass-Spring cho đám mây tâm hộp dự đoán AI 1 trên bản đồ Ortho:
+          1. Ghép nhanh từng hộp dự đoán vào cụm bàn pin StringLattice gần nhất bằng cKDTree O(M log N).
+          2. Xây đồ thị lân cận tô-pô 4 hướng dọc (u, v) và giải mạng lò xo thưa Conjugate Gradient O(I * M).
+          3. Nắn về nút lưới chuẩn (Row_ID, ID_Pin), cấp mã module_id và đo Collinearity RMS / Pitch Std trước-sau.
+        """
+        pdata = self._get_plant(plant_code)
+        pts = np.asarray(pred_centers_utm, dtype=np.float64)
+        m_total = len(pts)
+        empty_m = {
+            "collinearity_rms_cm": 0.0,
+            "pitch_u_rms_cm": 0.0,
+            "pitch_u_std_cm": 0.0,
+            "pitch_v_rms_cm": 0.0,
+            "pitch_v_std_cm": 0.0,
+        }
+        if m_total == 0:
+            return TopologicalSnapResult(
+                plant_code=plant_code.upper(),
+                num_input_detections=0,
+                num_matched_to_lattice=0,
+                num_snapped_unique_nodes=0,
+                num_known_gt_matched=0,
+                num_new_gap_candidates=0,
+                snapped_modules=[],
+                raw_metrics=empty_m,
+                mass_spring_metrics=empty_m,
+                snapped_metrics=empty_m,
+            )
+
+        scores = (
+            np.asarray(pred_scores, dtype=np.float64)
+            if pred_scores is not None
+            else np.ones(m_total, dtype=np.float64)
+        )
+
+        dists, nn_mod_idxs = pdata.kdtree.query(pts, k=1, distance_upper_bound=max_match_radius_m)
+        valid_mask = np.isfinite(dists) & (nn_mod_idxs < len(pdata.module_lattice_idx))
+        lat_ids = np.full(m_total, -1, dtype=np.int64)
+        lat_ids[valid_mask] = pdata.module_lattice_idx[nn_mod_idxs[valid_mask]]
+
+        matched_count = int((lat_ids >= 0).sum())
+        by_lat: Dict[int, List[int]] = {}
+        for idx_i, lid in enumerate(lat_ids.tolist()):
+            if lid >= 0:
+                by_lat.setdefault(lid, []).append(idx_i)
+
+        all_snapped: List[SnappedModule] = []
+        weights_n: List[int] = []
+        raw_m_list: List[Dict[str, float]] = []
+        ms_m_list: List[Dict[str, float]] = []
+        snap_m_list: List[Dict[str, float]] = []
+
+        for lid, p_idx_list in by_lat.items():
+            lattice = pdata.lattices[lid]
+            p_arr = np.asarray(p_idx_list, dtype=np.int64)
+            sub_pts = pts[p_arr]
+            sub_scores = scores[p_arr]
+
+            snapped_mods, ms_pts, snap_pts, assigned_rows = snap_cluster_detections_to_lattice(
+                lattice=lattice,
+                pred_indices=p_arr,
+                pred_centers_utm=sub_pts,
+                pred_scores=sub_scores,
+                apply_mass_spring=apply_mass_spring,
+                spring_weight=spring_weight,
+                solver=solver,
+            )
+            all_snapped.extend(snapped_mods)
+
+            if len(sub_pts) >= 4:
+                weights_n.append(len(sub_pts))
+                raw_m_list.append(
+                    compute_grid_quality_metrics(sub_pts, assigned_rows, lattice.axis_u, lattice.du, lattice.dv)
+                )
+                ms_m_list.append(
+                    compute_grid_quality_metrics(ms_pts, assigned_rows, lattice.axis_u, lattice.du, lattice.dv)
+                )
+                snap_m_list.append(
+                    compute_grid_quality_metrics(snap_pts, assigned_rows, lattice.axis_u, lattice.du, lattice.dv)
+                )
+
+        def _agg_rms(m_list: List[Dict[str, float]], w_list: List[int]) -> Dict[str, float]:
+            if not m_list or not w_list:
+                return dict(empty_m)
+            w = np.asarray(w_list, dtype=np.float64)
+            w_sum = float(np.sum(w))
+            out = {}
+            for k in empty_m:
+                vals = np.asarray([d[k] for d in m_list], dtype=np.float64)
+                # Gộp chuẩn phương sai có trọng số cho các đại lượng RMS / Std
+                out[k] = round(float(np.sqrt(np.sum(w * (vals ** 2)) / max(w_sum, 1.0))), 3)
+            return out
+
+        n_known = sum(1 for sm in all_snapped if sm.is_known_grid_node)
+        n_new = len(all_snapped) - n_known
+
+        return TopologicalSnapResult(
+            plant_code=plant_code.upper(),
+            num_input_detections=m_total,
+            num_matched_to_lattice=matched_count,
+            num_snapped_unique_nodes=len(all_snapped),
+            num_known_gt_matched=n_known,
+            num_new_gap_candidates=n_new,
+            snapped_modules=all_snapped,
+            raw_metrics=_agg_rms(raw_m_list, weights_n),
+            mass_spring_metrics=_agg_rms(ms_m_list, weights_n),
+            snapped_metrics=_agg_rms(snap_m_list, weights_n),
         )

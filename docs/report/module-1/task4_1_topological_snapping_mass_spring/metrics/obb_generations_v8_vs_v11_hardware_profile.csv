@@ -1,0 +1,3 @@
+generation,end2end_dual_head,dfl_reg_max,train_params_M,train_gflops_1024,fused_eval_params_M,fused_eval_gflops_1024,field_laptop_gpu,laptop_infer_ms_b1_1024,laptop_infer_vram_mb
+YOLOv8s-OBB,False,16,11.45,76.28,11.41,75.3,Quadro P1000,77.28,167.9
+YOLO11s-OBB (Đề xuất),False,16,9.74,58.91,9.7,57.84,Quadro P1000,80.23,221.0

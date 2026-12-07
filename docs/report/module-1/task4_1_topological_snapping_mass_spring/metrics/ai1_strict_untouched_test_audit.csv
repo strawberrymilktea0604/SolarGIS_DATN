@@ -1,0 +1,10 @@
+model_config,eval_tier,num_images,gt_boxes,distorted_gt_boxes,skew_precision_pct,skew_recall_all_pct,skew_f1_pct,recall_normal_pct,recall_distorted_seamline_pct,distorted_matched
+YOLO11s-OBB (Full V3 — Đề xuất),Full_Test_BlockSplit (137 ảnh),137,24270,1696,84.64,96.97,90.39,99.19,67.45,1144
+YOLO11s-OBB (Full V3 — Đề xuất),Strict_Untouched_Test (96 ảnh khóa độc lập),96,16527,1178,83.36,96.55,89.47,98.89,65.96,777
+YOLO11s-OBB (Full V3 — Đề xuất),Subset30_Overlap_Test (41 ảnh),41,7743,518,87.46,97.88,92.38,99.82,70.85,367
+YOLOv8s-OBB (Full V3),Full_Test_BlockSplit (137 ảnh),137,24270,1696,84.41,96.52,90.06,98.82,65.98,1119
+YOLOv8s-OBB (Full V3),Strict_Untouched_Test (96 ảnh khóa độc lập),96,16527,1178,83.09,96.09,89.12,98.57,63.75,751
+YOLOv8s-OBB (Full V3),Subset30_Overlap_Test (41 ảnh),41,7743,518,87.34,97.44,92.11,99.34,71.04,368
+YOLO11s-OBB (Ablation No-SeamAug),Full_Test_BlockSplit (137 ảnh),137,24270,1696,83.91,96.33,89.69,98.76,64.03,1086
+YOLO11s-OBB (Ablation No-SeamAug),Strict_Untouched_Test (96 ảnh khóa độc lập),96,16527,1178,82.75,96.05,88.9,98.66,62.05,731
+YOLO11s-OBB (Ablation No-SeamAug),Subset30_Overlap_Test (41 ảnh),41,7743,518,86.49,96.93,91.41,98.96,68.53,355
