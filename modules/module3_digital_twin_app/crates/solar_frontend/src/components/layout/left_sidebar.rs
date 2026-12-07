@@ -1,0 +1,850 @@
+//! Left Icon Rail (48px) + Left Context Panel (320px)
+
+use leptos::*;
+use solar_shared::QcStatus;
+use wasm_bindgen_futures::spawn_local;
+
+use crate::api;
+use crate::components::icons::{
+    IconActivity, IconCheckSquare, IconChevronLeft, IconChevronRight, IconLayers, IconMaximize,
+    IconPlay, IconRefresh, IconSliders,
+};
+use crate::components::primitives::{
+    fault_class_vi, format_vn_int, DataRow, EmptyState, KpiCell, SectionHeader, SkeletonPanel,
+};
+use crate::map_bridge::{
+    filter_modules_on_webgl, fly_to_lng_lat, set_module_layers_visibility, set_ortho_layer_opacity,
+    sync_fault_list_to_webgl, SelectedModuleInfo,
+};
+use crate::state::{find_plant_preset, AppSignals, ExplorerTab, SidebarMode, UiAsyncMode};
+
+#[component]
+pub fn LeftSidebar() -> impl IntoView {
+    let signals = expect_context::<AppSignals>();
+
+    let pending_qc_count = create_memo(move |_| {
+        signals
+            .fault_cache
+            .get()
+            .iter()
+            .filter(|f| matches!(f.qc_status, QcStatus::PendingQc))
+            .count()
+    });
+
+    let switch_mode = move |mode: SidebarMode| {
+        if signals.sidebar_mode.get_untracked() == mode && !signals.sidebar_collapsed.get_untracked()
+        {
+            signals.sidebar_collapsed.set(true);
+        } else {
+            signals.sidebar_mode.set(mode);
+            signals.sidebar_collapsed.set(false);
+        }
+    };
+
+    view! {
+        <Show when=move || !signals.clean_map_mode.get()>
+            // 1. Left Icon Rail (48px)
+            <nav class="left-icon-rail" aria-label="Điều hướng công cụ SCADA">
+                <div class="rail-group">
+                    <button
+                        class=move || {
+                            if !signals.sidebar_collapsed.get()
+                                && signals.sidebar_mode.get() == SidebarMode::Explorer
+                            {
+                                "rail-btn active"
+                            } else {
+                                "rail-btn"
+                            }
+                        }
+                        title="Tổng quan & Lớp bản đồ"
+                        on:click=move |_| switch_mode(SidebarMode::Explorer)
+                    >
+                        <IconLayers size=18 />
+                    </button>
+
+                    <button
+                        class=move || {
+                            if !signals.sidebar_collapsed.get()
+                                && signals.sidebar_mode.get() == SidebarMode::Pipeline
+                            {
+                                "rail-btn active"
+                            } else {
+                                "rail-btn"
+                            }
+                        }
+                        title="Luồng xử lý AI & SSE Realtime"
+                        on:click=move |_| switch_mode(SidebarMode::Pipeline)
+                    >
+                        <IconActivity size=18 />
+                    </button>
+
+                    <button
+                        class=move || {
+                            if !signals.sidebar_collapsed.get()
+                                && signals.sidebar_mode.get() == SidebarMode::QcQueue
+                            {
+                                "rail-btn active"
+                            } else {
+                                "rail-btn"
+                            }
+                        }
+                        title="Hàng đợi hậu kiểm QC"
+                        on:click=move |_| switch_mode(SidebarMode::QcQueue)
+                    >
+                        <IconCheckSquare size=18 />
+                        <Show when=move || { pending_qc_count.get() > 0 }>
+                            <span class="rail-badge">{move || pending_qc_count.get()}</span>
+                        </Show>
+                    </button>
+
+                    <button
+                        class=move || {
+                            if !signals.sidebar_collapsed.get()
+                                && signals.sidebar_mode.get() == SidebarMode::SlaSandbox
+                            {
+                                "rail-btn active"
+                            } else {
+                                "rail-btn"
+                            }
+                        }
+                        title="Kiểm thử SLA & Trạng thái UI"
+                        on:click=move |_| switch_mode(SidebarMode::SlaSandbox)
+                    >
+                        <IconSliders size=18 />
+                    </button>
+                </div>
+
+                <div class="rail-group">
+                    <button
+                        class="rail-btn"
+                        title="Thu gọn / Mở rộng Sidebar ([)"
+                        on:click=move |_| signals.sidebar_collapsed.update(|v| *v = !*v)
+                    >
+                        {move || if signals.sidebar_collapsed.get() {
+                            view! { <IconChevronRight size=16 /> }.into_view()
+                        } else {
+                            view! { <IconChevronLeft size=16 /> }.into_view()
+                        }}
+                    </button>
+
+                    <button
+                        class="rail-btn"
+                        title="Chế độ Clean Map (Alt+P)"
+                        on:click=move |_| signals.clean_map_mode.set(true)
+                    >
+                        <IconMaximize size=17 />
+                    </button>
+                </div>
+            </nav>
+
+            // 2. Left Context Panel (320px)
+            <Show when=move || !signals.sidebar_collapsed.get()>
+                <aside class="left-context-panel">
+                    <div class="panel-header">
+                        <span class="text-overline">
+                            {move || match signals.sidebar_mode.get() {
+                                SidebarMode::Explorer => "Khai phá & Lớp dữ liệu",
+                                SidebarMode::Pipeline => "Luồng AI Worker & SSE",
+                                SidebarMode::QcQueue => "Hàng đợi Hậu kiểm QC",
+                                SidebarMode::SlaSandbox => "SLA & Kiểm thử Trạng thái",
+                            }}
+                        </span>
+                        <span class="text-mono-sm text-muted">
+                            {move || signals.selected_plant_code.get()}
+                        </span>
+                    </div>
+
+                    <div class="panel-scroll">
+                        {move || match signals.ui_async_mode.get() {
+                            UiAsyncMode::Loading => view! {
+                                <div class="panel-section">
+                                    <SectionHeader title="Đang nạp dữ liệu..." />
+                                    <SkeletonPanel rows=5 />
+                                </div>
+                            }.into_view(),
+                            UiAsyncMode::Error => view! {
+                                <div class="panel-section">
+                                    <div class="alert-banner danger" style="margin-bottom: 10px;">
+                                        "Mất đồng bộ PostGIS / Tile MVT (Chế độ Degraded). Bấm thử lại để khôi phục."
+                                    </div>
+                                    <button
+                                        class="btn-secondary"
+                                        style="width: 100%;"
+                                        on:click=move |_| signals.ui_async_mode.set(UiAsyncMode::Normal)
+                                    >
+                                        <IconRefresh size=14 />
+                                        <span>"Khôi phục trạng thái Normal"</span>
+                                    </button>
+                                </div>
+                            }.into_view(),
+                            UiAsyncMode::Empty => view! {
+                                <div class="panel-section">
+                                    <EmptyState
+                                        title="Chưa có dữ liệu đợt bay"
+                                        description="Nhà máy hiện tại chưa ghi nhận nhật ký kiểm tra nhiệt UAV hoặc đang bật giả lập trạng thái Empty."
+                                    />
+                                    <button
+                                        class="btn-secondary"
+                                        style="width: 100%; margin-top: 10px;"
+                                        on:click=move |_| signals.ui_async_mode.set(UiAsyncMode::Normal)
+                                    >
+                                        "Quay lại chế độ Normal"
+                                    </button>
+                                </div>
+                            }.into_view(),
+                            UiAsyncMode::Normal => match signals.sidebar_mode.get() {
+                                SidebarMode::Explorer => view! { <ExplorerPanelBody /> }.into_view(),
+                                SidebarMode::Pipeline => view! { <PipelinePanelBody /> }.into_view(),
+                                SidebarMode::QcQueue => view! { <QcQueuePanelBody /> }.into_view(),
+                                SidebarMode::SlaSandbox => view! { <SlaSandboxPanelBody /> }.into_view(),
+                            },
+                        }}
+                    </div>
+                </aside>
+            </Show>
+        </Show>
+    }
+}
+
+#[component]
+fn ExplorerPanelBody() -> impl IntoView {
+    let signals = expect_context::<AppSignals>();
+    let sample_loading = create_rw_signal(false);
+
+    let apply_filter = move |key: &'static str| {
+        signals.active_filter.set(key.to_string());
+        let faults = signals.fault_cache.get_untracked();
+        let is_latest = signals.is_latest_campaign.get_untracked();
+        let (cnt, dt) = filter_modules_on_webgl(&faults, is_latest, key);
+        signals.filtered_count.set(cnt);
+        signals.filter_latency_ms.set(dt);
+    };
+
+    let load_sample_faults = move |_| {
+        sample_loading.set(true);
+        let plant = signals.selected_plant_code.get_untracked();
+        spawn_local(async move {
+            match api::fetch_sample_faults(&plant).await {
+                Ok(raw_faults) => {
+                    let sync_ms = sync_fault_list_to_webgl(true, &raw_faults);
+                    signals.sync_latency_ms.set(sync_ms);
+
+                    // Parse vào fault_cache để lọc WASM tức thì
+                    let parsed: Vec<solar_shared::ModuleFaultStateItem> = raw_faults
+                        .iter()
+                        .filter_map(|v| serde_json::from_value(v.clone()).ok())
+                        .collect();
+                    signals.fault_cache.set(parsed);
+                    signals
+                        .status_notice
+                        .set(Some(format!("Đã nạp {} lỗi mẫu lên WebGL.", raw_faults.len())));
+                }
+                Err(e) => {
+                    signals.status_notice.set(Some(format!("Lỗi nạp mẫu: {}", e)));
+                }
+            }
+            sample_loading.set(false);
+        });
+    };
+
+    view! {
+        // Segmented Control 4 tabs trong Explorer
+        <div class="panel-section" style="padding: 8px 12px;">
+            <div class="segmented-bar">
+                <button
+                    class=move || if signals.explorer_tab.get() == ExplorerTab::Overview { "segmented-tab active" } else { "segmented-tab" }
+                    on:click=move |_| signals.explorer_tab.set(ExplorerTab::Overview)
+                >
+                    "Tổng quan"
+                </button>
+                <button
+                    class=move || if signals.explorer_tab.get() == ExplorerTab::Filters { "segmented-tab active" } else { "segmented-tab" }
+                    on:click=move |_| signals.explorer_tab.set(ExplorerTab::Filters)
+                >
+                    "Bộ lọc"
+                </button>
+                <button
+                    class=move || if signals.explorer_tab.get() == ExplorerTab::Tree { "segmented-tab active" } else { "segmented-tab" }
+                    on:click=move |_| signals.explorer_tab.set(ExplorerTab::Tree)
+                >
+                    "Cây Block"
+                </button>
+                <button
+                    class=move || if signals.explorer_tab.get() == ExplorerTab::Layers { "segmented-tab active" } else { "segmented-tab" }
+                    on:click=move |_| signals.explorer_tab.set(ExplorerTab::Layers)
+                >
+                    "Lớp BĐ"
+                </button>
+            </div>
+        </div>
+
+        {move || match signals.explorer_tab.get() {
+            ExplorerTab::Overview => {
+                let preset = find_plant_preset(&signals.selected_plant_code.get());
+                let faults = signals.fault_cache.get();
+                let coa3 = faults.iter().filter(|f| f.iec_coa_class == 3).count();
+                let coa2 = faults.iter().filter(|f| f.iec_coa_class == 2).count();
+                let pending = faults.iter().filter(|f| matches!(f.qc_status, QcStatus::PendingQc)).count();
+
+                view! {
+                    <div class="panel-section">
+                        <SectionHeader title="Chỉ số nhà máy (V3)" meta=preset.code />
+                        <div class="kpi-grid-2">
+                            <KpiCell label="Tổng số tấm pin" value=format_vn_int(preset.module_count) />
+                            <KpiCell label="Phục hồi méo hình" value=format!("+{}", format_vn_int(preset.distorted_recovered)) accent="var(--accent-info)" />
+                            <KpiCell label="CoA 3 (Nghiêm trọng)" value=coa3.to_string() accent="var(--coa-3)" />
+                            <KpiCell label="CoA 2 / Chờ QC" value=format!("{} / {}", coa2, pending) accent="var(--coa-2)" />
+                        </div>
+                    </div>
+
+                    <div class="panel-section">
+                        <SectionHeader title="Hồ sơ trạm & Chuẩn hình học" />
+                        <DataRow label="Tên nhà máy" value=preset.name />
+                        <DataRow label="Công suất lắp đặt" value=format!("{:.1} MWp", preset.capacity_mwp) />
+                        <DataRow label="Khóa đồng bộ WebGL" value="mvt_id (int64)" />
+                        <DataRow label="Độ trễ sync WebGL" value=format!("{:.2} ms", signals.sync_latency_ms.get()) />
+                    </div>
+
+                    <div class="panel-section">
+                        <SectionHeader title="Nạp nhanh mẫu kiểm thử" />
+                        <p style="margin: 0 0 8px; font-size: 12px; color: var(--text-secondary);">
+                            "Nạp tối đa 120 tấm pin mẫu từ PostGIS vào Feature-State WebGL để kiểm tra lọc tức thì."
+                        </p>
+                        <button
+                            class="btn-secondary"
+                            style="width: 100%;"
+                            disabled=move || sample_loading.get()
+                            on:click=load_sample_faults
+                        >
+                            {move || if sample_loading.get() { "Đang nạp..." } else { "Nạp lỗi mẫu từ PostGIS" }}
+                        </button>
+                    </div>
+                }.into_view()
+            }
+            ExplorerTab::Filters => {
+                let faults = signals.fault_cache.get();
+                let total = faults.len();
+                let coa3 = faults.iter().filter(|f| f.iec_coa_class == 3).count();
+                let coa2 = faults.iter().filter(|f| f.iec_coa_class == 2).count();
+                let pending = faults.iter().filter(|f| matches!(f.qc_status, QcStatus::PendingQc)).count();
+                let bypass = faults.iter().filter(|f| matches!(f.fault_class, solar_shared::ThermalFaultClass::Bypass)).count();
+                let open_c = faults.iter().filter(|f| matches!(f.fault_class, solar_shared::ThermalFaultClass::ModuleOpenCircuit)).count();
+                let multi = faults.iter().filter(|f| matches!(f.fault_class, solar_shared::ThermalFaultClass::MultiHotSpot)).count();
+                let single = faults.iter().filter(|f| matches!(f.fault_class, solar_shared::ThermalFaultClass::SingleHotSpot)).count();
+
+                view! {
+                    <div class="panel-section">
+                        <SectionHeader title="Phân hạng IEC TS 62446-3" meta="WASM Linear" />
+                        <button
+                            class=move || if signals.active_filter.get() == "ALL" { "filter-row active" } else { "filter-row" }
+                            on:click=move |_| apply_filter("ALL")
+                        >
+                            <span>"Tất cả module (CoA 1-3)"</span>
+                            <span class="text-mono-sm text-secondary">{format!("{} lỗi", total)}</span>
+                        </button>
+                        <button
+                            class=move || if signals.active_filter.get() == "FAULTS_ONLY" { "filter-row active" } else { "filter-row" }
+                            on:click=move |_| apply_filter("FAULTS_ONLY")
+                        >
+                            <span>"Chỉ hiển thị tấm lỗi (CoA 2+3)"</span>
+                            <span class="text-mono-sm" style="color: var(--coa-2);">{coa2 + coa3}</span>
+                        </button>
+                        <button
+                            class=move || if signals.active_filter.get() == "COA_3" { "filter-row active" } else { "filter-row" }
+                            on:click=move |_| apply_filter("COA_3")
+                        >
+                            <span style="display: inline-flex; align-items: center; gap: 6px;">
+                                <span class="swatch" style="background: var(--coa-3);"></span>
+                                "CoA 3 · Nguy hiểm"
+                            </span>
+                            <span class="text-mono-sm" style="color: var(--coa-3);">{coa3}</span>
+                        </button>
+                        <button
+                            class=move || if signals.active_filter.get() == "COA_2" { "filter-row active" } else { "filter-row" }
+                            on:click=move |_| apply_filter("COA_2")
+                        >
+                            <span style="display: inline-flex; align-items: center; gap: 6px;">
+                                <span class="swatch" style="background: var(--coa-2);"></span>
+                                "CoA 2 · Bất thường"
+                            </span>
+                            <span class="text-mono-sm" style="color: var(--coa-2);">{coa2}</span>
+                        </button>
+                        <button
+                            class=move || if signals.active_filter.get() == "PENDING_QC" { "filter-row active" } else { "filter-row" }
+                            on:click=move |_| apply_filter("PENDING_QC")
+                        >
+                            <span style="display: inline-flex; align-items: center; gap: 6px;">
+                                <span class="swatch" style="background: var(--qc-pending);"></span>
+                                "Chờ hậu kiểm QC"
+                            </span>
+                            <span class="text-mono-sm" style="color: var(--qc-pending);">{pending}</span>
+                        </button>
+                    </div>
+
+                    <div class="panel-section">
+                        <SectionHeader title="4 Lớp lỗi hình thái nhiệt" />
+                        <button
+                            class=move || if signals.active_filter.get() == "ModuleOpenCircuit" { "filter-row active" } else { "filter-row" }
+                            on:click=move |_| apply_filter("ModuleOpenCircuit")
+                        >
+                            <span>"Hở mạch Module (OpenCircuit)"</span>
+                            <span class="text-mono-sm">{open_c}</span>
+                        </button>
+                        <button
+                            class=move || if signals.active_filter.get() == "Bypass" { "filter-row active" } else { "filter-row" }
+                            on:click=move |_| apply_filter("Bypass")
+                        >
+                            <span>"Lỗi Diode Bypass"</span>
+                            <span class="text-mono-sm">{bypass}</span>
+                        </button>
+                        <button
+                            class=move || if signals.active_filter.get() == "MultiHotSpot" { "filter-row active" } else { "filter-row" }
+                            on:click=move |_| apply_filter("MultiHotSpot")
+                        >
+                            <span>"Đa điểm quá nhiệt (Multi)"</span>
+                            <span class="text-mono-sm">{multi}</span>
+                        </button>
+                        <button
+                            class=move || if signals.active_filter.get() == "SingleHotSpot" { "filter-row active" } else { "filter-row" }
+                            on:click=move |_| apply_filter("SingleHotSpot")
+                        >
+                            <span>"Điểm quá nhiệt đơn (Single)"</span>
+                            <span class="text-mono-sm">{single}</span>
+                        </button>
+                    </div>
+                }.into_view()
+            }
+            ExplorerTab::Tree => {
+                if signals.blocks_loading.get() {
+                    view! {
+                        <div class="panel-section">
+                            <SkeletonPanel rows=4 />
+                        </div>
+                    }.into_view()
+                } else {
+                    let blocks = signals.blocks_summary.get();
+                    if blocks.is_empty() {
+                        view! {
+                            <div class="panel-section">
+                                <EmptyState
+                                    title="Chưa có dữ liệu Block"
+                                    description="Không tìm thấy phân vùng solar_blocks từ PostGIS cho nhà máy này."
+                                />
+                            </div>
+                        }.into_view()
+                    } else {
+                        view! {
+                            <div class="panel-section">
+                                <SectionHeader title="Phân vùng Block Inverter" meta=format!("{} Block", blocks.len()) />
+                                {blocks.into_iter().map(|b| {
+                                    let lon = b.center_lon;
+                                    let lat = b.center_lat;
+                                    view! {
+                                        <button
+                                            class="filter-row"
+                                            on:click=move |_| {
+                                                if lon.abs() > 0.1 && lat.abs() > 0.1 {
+                                                    fly_to_lng_lat(lon, lat, 18.0);
+                                                }
+                                            }
+                                        >
+                                            <div style="text-align: left;">
+                                                <div class="text-mono-sm" style="color: var(--text-primary);">{b.block_code}</div>
+                                                <div style="font-size: 11px; color: var(--text-muted);">
+                                                    {format!("{} string · {} tấm", b.string_count, format_vn_int(b.module_count as usize))}
+                                                </div>
+                                            </div>
+                                            <div class="text-mono-sm" style="text-align: right;">
+                                                <span style="color: var(--coa-3);">{format!("C3:{}", b.coa3_count)}</span>
+                                                <span style="color: var(--text-muted);">" / "</span>
+                                                <span style="color: var(--coa-2);">{format!("C2:{}", b.coa2_count)}</span>
+                                            </div>
+                                        </button>
+                                    }
+                                }).collect_view()}
+                            </div>
+                        }.into_view()
+                    }
+                }
+            }
+            ExplorerTab::Layers => {
+                view! {
+                    <div class="panel-section">
+                        <SectionHeader title="Ortho Recovery (Raster PMTiles)" />
+                        <div class="kv-row" style="margin-bottom: 6px;">
+                            <span class="kv-key">"Độ mờ ảnh trực giao"</span>
+                            <span class="kv-val">{move || format!("{:.0}%", signals.ortho_opacity.get() * 100.0)}</span>
+                        </div>
+                        <input
+                            type="range"
+                            min="0"
+                            max="100"
+                            step="2"
+                            style="width: 100%; accent-color: var(--accent-brand);"
+                            prop:value=move || (signals.ortho_opacity.get() * 100.0).round().to_string()
+                            on:input=move |ev| {
+                                if let Ok(v) = event_target_value(&ev).parse::<f64>() {
+                                    let op = (v / 100.0).clamp(0.0, 1.0);
+                                    signals.ortho_opacity.set(op);
+                                    set_ortho_layer_opacity(op);
+                                }
+                            }
+                        />
+                        <p style="margin: 8px 0 0; font-size: 11px; color: var(--text-muted);">
+                            "Tấm pin CoA 1 giữ độ mờ 36% để kỹ sư quan sát trực tiếp vết nứt, cỏ dại hoặc bóng râm trên nền Ortho bên dưới."
+                        </p>
+                    </div>
+
+                    <div class="panel-section">
+                        <SectionHeader title="Lớp Vector WebGL" />
+                        <label class="kv-row" style="cursor: pointer; padding: 6px 0;">
+                            <span class="kv-key">"Lớp ranh giới tấm pin (MVT)"</span>
+                            <input
+                                type="checkbox"
+                                prop:checked=move || signals.show_module_polygons.get()
+                                on:change=move |ev| {
+                                    let checked = event_target_checked(&ev);
+                                    signals.show_module_polygons.set(checked);
+                                    set_module_layers_visibility(checked, signals.show_coa3_heatmap.get_untracked());
+                                }
+                            />
+                        </label>
+                        <label class="kv-row" style="cursor: pointer; padding: 6px 0;">
+                            <span class="kv-key">"Bản đồ mật độ lỗi (Heatmap CoA 2+3)"</span>
+                            <input
+                                type="checkbox"
+                                prop:checked=move || signals.show_coa3_heatmap.get()
+                                on:change=move |ev| {
+                                    let checked = event_target_checked(&ev);
+                                    signals.show_coa3_heatmap.set(checked);
+                                    set_module_layers_visibility(signals.show_module_polygons.get_untracked(), checked);
+                                }
+                            />
+                        </label>
+                    </div>
+                }.into_view()
+            }
+        }}
+    }
+}
+
+#[component]
+fn PipelinePanelBody() -> impl IntoView {
+    let signals = expect_context::<AppSignals>();
+    let pair_count = create_rw_signal(10usize);
+    let irradiance = create_rw_signal(850.0f64);
+    let dispatching = create_rw_signal(false);
+
+    let trigger_run = move |_| {
+        dispatching.set(true);
+        let plant = signals.selected_plant_code.get_untracked();
+        let pairs = pair_count.get_untracked();
+        let irr = irradiance.get_untracked();
+        let name = format!("LIVE_SSE_{}_{}PAIRS", plant, pairs);
+        spawn_local(async move {
+            match api::trigger_mock_run(&plant, &name, irr, pairs).await {
+                Ok(res) => {
+                    signals.active_pipeline_campaign_id.set(Some(res.campaign_id));
+                    signals.pipeline_processed_pairs.set(0);
+                    signals.pipeline_total_pairs.set(res.pair_count as i32);
+                    signals.selected_campaign_id.set(Some(res.campaign_id));
+                    signals.is_latest_campaign.set(true);
+                    signals.status_notice.set(Some(format!(
+                        "Đã đẩy {} dải ảnh vào Redis Queue (Campaign {}).",
+                        res.pair_count,
+                        &res.campaign_id.to_string()[..8]
+                    )));
+                }
+                Err(e) => {
+                    signals.status_notice.set(Some(format!("Lỗi phát pipeline: {}", e)));
+                }
+            }
+            dispatching.set(false);
+        });
+    };
+
+    view! {
+        <div class="panel-section">
+            <SectionHeader title="Kích hoạt luồng xử lý giả lập" meta="Redis Queue" />
+            <div class="form-grid-2" style="margin-bottom: 10px;">
+                <div class="form-field">
+                    <label class="form-label">"Số cặp ảnh (pairs)"</label>
+                    <input
+                        type="number"
+                        class="control-input tabular-mono"
+                        min="1"
+                        max="50"
+                        prop:value=move || pair_count.get().to_string()
+                        on:input=move |ev| {
+                            if let Ok(v) = event_target_value(&ev).parse::<usize>() {
+                                pair_count.set(v.clamp(1, 50));
+                            }
+                        }
+                    />
+                </div>
+                <div class="form-field">
+                    <label class="form-label">"Bức xạ G (W/m2)"</label>
+                    <input
+                        type="number"
+                        class="control-input tabular-mono"
+                        min="200"
+                        max="1300"
+                        prop:value=move || irradiance.get().to_string()
+                        on:input=move |ev| {
+                            if let Ok(v) = event_target_value(&ev).parse::<f64>() {
+                                irradiance.set(v);
+                            }
+                        }
+                    />
+                </div>
+            </div>
+
+            <button
+                class="btn-secondary"
+                style="width: 100%;"
+                disabled=move || dispatching.get()
+                on:click=trigger_run
+            >
+                <IconPlay size=14 />
+                <span>
+                    {move || if dispatching.get() { "Đang đẩy Redis Queue..." } else { "Chạy luồng AI & Phát SSE" }}
+                </span>
+            </button>
+        </div>
+
+        <div class="panel-section">
+            <SectionHeader title="Tiến độ nhận SSE (/api/events/stream)" />
+            {move || {
+                let proc_cnt = signals.pipeline_processed_pairs.get();
+                let tot_cnt = signals.pipeline_total_pairs.get();
+                let pct = if tot_cnt > 0 {
+                    ((proc_cnt as f64 / tot_cnt as f64) * 100.0).clamp(0.0, 100.0)
+                } else {
+                    0.0
+                };
+                view! {
+                    <div class="kv-row">
+                        <span class="kv-key">"Kênh EventSource"</span>
+                        <span class="kv-val" style=move || {
+                            if signals.sse_connected.get() { "color: var(--coa-1);" } else { "color: var(--coa-2);" }
+                        }>
+                            {move || if signals.sse_connected.get() { "CONNECTED" } else { "CONNECTING" }}
+                        </span>
+                    </div>
+                    <div class="kv-row" style="margin-bottom: 6px;">
+                        <span class="kv-key">"Dải bay đã hoàn tất"</span>
+                        <span class="kv-val">{format!("{}/{} ({:.0}%)", proc_cnt, tot_cnt, pct)}</span>
+                    </div>
+                    <div class="progress-track">
+                        <div class="progress-fill" style=format!("width: {:.1}%;", pct)></div>
+                    </div>
+                }
+            }}
+        </div>
+
+        <div class="panel-section">
+            <SectionHeader title="Nhật ký cập nhật thời gian thực" />
+            {move || {
+                let logs = signals.sse_logs.get();
+                if logs.is_empty() {
+                    view! {
+                        <EmptyState
+                            title="Chưa có sự kiện SSE"
+                            description="Nhấn nút chạy luồng AI phía trên hoặc chạy Python Worker để nhận sự kiện từng dải bay."
+                        />
+                    }.into_view()
+                } else {
+                    logs.into_iter().map(|entry| {
+                        view! {
+                            <div class="kv-row" style="border-bottom: 1px solid var(--border-subtle); padding: 5px 0;">
+                                <div>
+                                    <div class="text-mono-sm" style="color: var(--text-primary);">{entry.strip_id}</div>
+                                    <div style="font-size: 11px; color: var(--text-muted);">{entry.timestamp_label}</div>
+                                </div>
+                                <div class="text-mono-sm" style="text-align: right; color: var(--accent-info);">
+                                    {format!("+{0} mod ({1}/{2})", entry.updated_count, entry.processed, entry.total)}
+                                </div>
+                            </div>
+                        }
+                    }).collect_view()
+                }
+            }}
+        </div>
+    }
+}
+
+#[component]
+fn QcQueuePanelBody() -> impl IntoView {
+    let signals = expect_context::<AppSignals>();
+
+    let sorted_items = move || {
+        let mut list = signals.fault_cache.get();
+        // Ưu tiên PENDING_QC lên đầu, sau đó CoA 3 -> CoA 2
+        list.sort_by(|a, b| {
+            let a_p = matches!(a.qc_status, QcStatus::PendingQc) as u8;
+            let b_p = matches!(b.qc_status, QcStatus::PendingQc) as u8;
+            b_p.cmp(&a_p).then_with(|| b.iec_coa_class.cmp(&a.iec_coa_class))
+        });
+        list.truncate(40);
+        list
+    };
+
+    view! {
+        <div class="panel-section">
+            {move || {
+                let rows = sorted_items();
+                let count_meta = format!("{} mục", rows.len());
+                if rows.is_empty() {
+                    view! {
+                        <SectionHeader title="Danh sách cần kiểm duyệt" meta=count_meta />
+                        <EmptyState
+                            title="Hàng đợi QC trống"
+                            description="Hãy chọn một đợt bay có phát hiện bất thường hoặc nạp mẫu kiểm thử trong tab Tổng quan."
+                        />
+                    }.into_view()
+                } else {
+                    view! {
+                        <SectionHeader title="Danh sách cần kiểm duyệt" meta=count_meta />
+                        {rows.into_iter().map(|item| {
+                        let mvt_id = item.mvt_id;
+                        let coa = item.iec_coa_class;
+                        let fault_str = format!("{:?}", item.fault_class);
+                        let prio_str = format!("{:?}", item.om_priority);
+                        let qc_str = match item.qc_status {
+                            QcStatus::PendingQc => "PENDING_QC",
+                            QcStatus::HumanConfirmed => "HUMAN_CONFIRMED",
+                            QcStatus::HumanCorrected => "HUMAN_CORRECTED",
+                            QcStatus::QcRejected => "QC_REJECTED",
+                            QcStatus::AutoVerified => "AUTO_VERIFIED",
+                        }.to_string();
+
+                        let preset = find_plant_preset(&signals.selected_plant_code.get_untracked());
+                        let f_label = fault_class_vi(&fault_str);
+                        let is_pending = matches!(item.qc_status, QcStatus::PendingQc);
+
+                        view! {
+                            <button
+                                class="filter-row"
+                                on:click=move |_| {
+                                    signals.selected_module.set(Some(SelectedModuleInfo {
+                                        mvt_id,
+                                        module_id: format!("{}", mvt_id),
+                                        block_code: "—".to_string(),
+                                        string_code: "—".to_string(),
+                                        row_id: 1,
+                                        pin_index: 1,
+                                        coa_class: coa,
+                                        fault_class: fault_str.clone(),
+                                        om_priority: prio_str.clone(),
+                                        qc_status: qc_str.clone(),
+                                        lng: preset.center_lon,
+                                        lat: preset.center_lat,
+                                    }));
+                                }
+                            >
+                                <div style="text-align: left;">
+                                    <div class="text-mono-sm" style="color: var(--text-primary);">
+                                        {format!("MVT #{}", mvt_id)}
+                                    </div>
+                                    <div style="font-size: 11px; color: var(--text-muted);">
+                                        {f_label}
+                                    </div>
+                                </div>
+                                <div style="display: flex; align-items: center; gap: 6px;">
+                                    {is_pending.then(|| view! {
+                                        <span class="qc-badge pending">"QC"</span>
+                                    })}
+                                    <span
+                                        class="text-mono-sm"
+                                        style=if coa == 3 { "color: var(--coa-3);" } else { "color: var(--coa-2);" }
+                                    >
+                                        {format!("CoA {}", coa)}
+                                    </span>
+                                </div>
+                            </button>
+                        }
+                    }).collect_view()}
+                    }.into_view()
+                }
+            }}
+        </div>
+    }
+}
+
+#[component]
+fn SlaSandboxPanelBody() -> impl IntoView {
+    let signals = expect_context::<AppSignals>();
+
+    view! {
+        <div class="panel-section">
+            <SectionHeader title="4 Trạng thái Async UI (Test)" />
+            <div class="form-grid-2">
+                <button
+                    class=move || if signals.ui_async_mode.get() == UiAsyncMode::Normal { "filter-row active" } else { "filter-row" }
+                    on:click=move |_| signals.ui_async_mode.set(UiAsyncMode::Normal)
+                >
+                    <span>"Loaded (Normal)"</span>
+                </button>
+                <button
+                    class=move || if signals.ui_async_mode.get() == UiAsyncMode::Loading { "filter-row active" } else { "filter-row" }
+                    on:click=move |_| signals.ui_async_mode.set(UiAsyncMode::Loading)
+                >
+                    <span>"Loading Skeleton"</span>
+                </button>
+                <button
+                    class=move || if signals.ui_async_mode.get() == UiAsyncMode::Empty { "filter-row active" } else { "filter-row" }
+                    on:click=move |_| signals.ui_async_mode.set(UiAsyncMode::Empty)
+                >
+                    <span>"Empty State"</span>
+                </button>
+                <button
+                    class=move || if signals.ui_async_mode.get() == UiAsyncMode::Error { "filter-row active" } else { "filter-row" }
+                    on:click=move |_| signals.ui_async_mode.set(UiAsyncMode::Error)
+                >
+                    <span>"Error / Degraded"</span>
+                </button>
+            </div>
+        </div>
+
+        <div class="panel-section">
+            <SectionHeader title="Chuẩn hóa nhiệt lượng IEC 62446-3" />
+            <div class="kv-row">
+                <span class="kv-key">"Bức xạ thử nghiệm (G)"</span>
+                <span class="kv-val">{move || format!("{:.0} W/m2", signals.sla_irradiance_override.get())}</span>
+            </div>
+            <input
+                type="range"
+                min="400"
+                max="1100"
+                step="25"
+                style="width: 100%; margin: 6px 0; accent-color: var(--accent-brand);"
+                prop:value=move || signals.sla_irradiance_override.get().to_string()
+                on:input=move |ev| {
+                    if let Ok(v) = event_target_value(&ev).parse::<f64>() {
+                        signals.sla_irradiance_override.set(v);
+                    }
+                }
+            />
+            {move || {
+                let g = signals.sla_irradiance_override.get().max(1.0);
+                let sample_dt = 12.0;
+                let norm_dt = sample_dt * (1000.0 / g);
+                view! {
+                    <DataRow label="Mẫu ΔT đo được" value="12.0 C" />
+                    <DataRow
+                        label="ΔT quy chuẩn 1.000 W/m2"
+                        value=format!("{:.2} C", norm_dt)
+                        tone_color={if norm_dt >= 20.0 { "var(--coa-3)" } else { "var(--coa-2)" }}
+                    />
+                }
+            }}
+        </div>
+
+        <div class="panel-section">
+            <SectionHeader title="SLA Hiệu năng WebGL / WASM" />
+            <DataRow label="Feature-State Sync" value=format!("{:.2} ms", signals.sync_latency_ms.get()) />
+            <DataRow label="WASM Filter (Vec<f64>)" value=format!("{:.2} ms", signals.filter_latency_ms.get()) />
+            <DataRow label="Số Faults trong RAM" value=signals.fault_cache.get().len().to_string() />
+        </div>
+    }
+}

@@ -1,0 +1,270 @@
+//! Top Command Bar (48px) — Điều hướng Nhà máy, Đợt bay, Tìm kiếm Ctrl+K & Tác vụ chính
+
+use leptos::*;
+use wasm_bindgen_futures::spawn_local;
+
+use crate::api;
+use crate::components::icons::{IconFileText, IconPlus, IconSearch, IconSun, IconX};
+use crate::components::primitives::format_vn_int;
+use crate::map_bridge::{fly_to_lng_lat, highlight_module_mvt, SelectedModuleInfo};
+use crate::state::{AppSignals, ModuleSearchItem, PLANTS_CATALOG};
+
+#[component]
+pub fn TopCommandBar() -> impl IntoView {
+    let signals = expect_context::<AppSignals>();
+    let search_query = create_rw_signal(String::new());
+    let search_results = create_rw_signal::<Vec<ModuleSearchItem>>(Vec::new());
+    let search_loading = create_rw_signal(false);
+    let search_open = create_rw_signal(false);
+
+    let on_search_input = move |ev: web_sys::Event| {
+        let val = event_target_value(&ev);
+        search_query.set(val.clone());
+        let trimmed = val.trim().to_string();
+        if trimmed.len() < 2 {
+            search_results.set(Vec::new());
+            search_open.set(false);
+            return;
+        }
+        search_open.set(true);
+        search_loading.set(true);
+        let plant = signals.selected_plant_code.get_untracked();
+        spawn_local(async move {
+            match api::search_modules(&plant, &trimmed).await {
+                Ok(items) => search_results.set(items),
+                Err(_) => search_results.set(Vec::new()),
+            }
+            search_loading.set(false);
+        });
+    };
+
+    let select_search_item = move |item: ModuleSearchItem| {
+        search_open.set(false);
+        fly_to_lng_lat(item.lon, item.lat, 19.8);
+        highlight_module_mvt(item.mvt_id as f64);
+        signals.selected_module.set(Some(SelectedModuleInfo {
+            mvt_id: item.mvt_id,
+            module_id: item.module_id,
+            block_code: item.block_code,
+            string_code: item.string_code,
+            row_id: item.row_id,
+            pin_index: item.pin_index,
+            coa_class: item.current_coa_class,
+            fault_class: item.current_health_status,
+            om_priority: if item.current_coa_class >= 3 {
+                "HIGH".to_string()
+            } else if item.current_coa_class == 2 {
+                "MEDIUM".to_string()
+            } else {
+                "LOW".to_string()
+            },
+            qc_status: "AUTO_VERIFIED".to_string(),
+            lng: item.lon,
+            lat: item.lat,
+        }));
+    };
+
+    view! {
+        <header class="top-command-bar">
+            // Nhóm trái: Brand + Chọn nhà máy + Chọn đợt bay
+            <div class="brand-group">
+                <div style="display: flex; align-items: center; gap: 7px;">
+                    <span style="color: var(--accent-info); display: flex;">
+                        <IconSun size=17 />
+                    </span>
+                    <span class="brand-title">"SolarGIS"</span>
+                    <span class="text-mono-sm text-muted">"SCADA"</span>
+                </div>
+
+                <div class="divider-v"></div>
+
+                <select
+                    class="control-select"
+                    aria-label="Chọn nhà máy điện mặt trời"
+                    prop:value=move || signals.selected_plant_code.get()
+                    on:change=move |ev| {
+                        let code = event_target_value(&ev);
+                        signals.selected_plant_code.set(code);
+                    }
+                >
+                    {PLANTS_CATALOG.iter().map(|p| {
+                        view! {
+                            <option value=p.code>
+                                {format!("{} · {} tấm", p.code, format_vn_int(p.module_count))}
+                            </option>
+                        }
+                    }).collect_view()}
+                </select>
+
+                <select
+                    class="control-select"
+                    style="max-width: 220px;"
+                    aria-label="Chọn đợt bay kiểm tra"
+                    prop:value=move || {
+                        signals.selected_campaign_id.get().map(|id| id.to_string()).unwrap_or_else(|| "LATEST_MVT".to_string())
+                    }
+                    on:change=move |ev| {
+                        let val = event_target_value(&ev);
+                        if val == "LATEST_MVT" {
+                            signals.selected_campaign_id.set(None);
+                            signals.is_latest_campaign.set(true);
+                        } else if let Ok(uuid) = uuid::Uuid::parse_str(&val) {
+                            let is_top = signals
+                                .campaigns
+                                .get_untracked()
+                                .first()
+                                .map(|c| c.id == uuid)
+                                .unwrap_or(false);
+                            signals.selected_campaign_id.set(Some(uuid));
+                            signals.is_latest_campaign.set(is_top);
+                        }
+                    }
+                >
+                    <option value="LATEST_MVT">"Hiện trạng mới nhất (MVT)"</option>
+                    {move || {
+                        signals.campaigns.get().into_iter().map(|c| {
+                            let val = c.id.to_string();
+                            let label = format!("{} [{}]", c.campaign_name, c.status);
+                            view! {
+                                <option value=val>{label}</option>
+                            }
+                        }).collect_view()
+                    }}
+                </select>
+            </div>
+
+            // Nhóm giữa: Tìm kiếm nhanh module_id / block / string (Ctrl+K)
+            <div class="top-search-wrap">
+                <span class="search-icon-pos">
+                    <IconSearch size=14 />
+                </span>
+                <input
+                    id="global-module-search"
+                    type="text"
+                    class="control-input search-input-with-icon"
+                    placeholder="Tìm module_id, block, string..."
+                    prop:value=move || search_query.get()
+                    on:input=on_search_input
+                    on:focus=move |_| {
+                        if search_query.get_untracked().trim().len() >= 2 {
+                            search_open.set(true);
+                        }
+                    }
+                />
+                {move || if search_query.get().is_empty() {
+                    view! { <span class="kbd-hint">"Ctrl+K"</span> }.into_view()
+                } else {
+                    view! {
+                        <button
+                            class="btn-ghost"
+                            style="position: absolute; right: 2px; top: 1px; height: 28px; padding: 0 5px;"
+                            title="Xóa tìm kiếm"
+                            on:click=move |_| {
+                                search_query.set(String::new());
+                                search_results.set(Vec::new());
+                                search_open.set(false);
+                            }
+                        >
+                            <IconX size=12 />
+                        </button>
+                    }.into_view()
+                }}
+
+                <Show when=move || search_open.get()>
+                    <div class="search-popover">
+                        {move || {
+                            if search_loading.get() {
+                                view! {
+                                    <div style="padding: 10px; font-size: 12px; color: var(--text-muted);">
+                                        "Đang truy vấn PostGIS..."
+                                    </div>
+                                }.into_view()
+                            } else {
+                                let items = search_results.get();
+                                if items.is_empty() {
+                                    view! {
+                                        <div style="padding: 10px; font-size: 12px; color: var(--text-muted);">
+                                            "Không có module phù hợp từ khóa."
+                                        </div>
+                                    }.into_view()
+                                } else {
+                                    items.into_iter().map(|item| {
+                                        let item_clone = item.clone();
+                                        let coa_color = match item.current_coa_class {
+                                            3 => "var(--coa-3)",
+                                            2 => "var(--coa-2)",
+                                            _ => "var(--coa-1)",
+                                        };
+                                        view! {
+                                            <button
+                                                class="search-result-item"
+                                                on:click=move |_| select_search_item(item_clone.clone())
+                                            >
+                                                <div style="min-width: 0;">
+                                                    <div class="text-mono-sm" style="color: var(--text-primary);">
+                                                        {item.module_id}
+                                                    </div>
+                                                    <div style="font-size: 11px; color: var(--text-muted);">
+                                                        {format!("{} · {} · R{} P{}", item.block_code, item.string_code, item.row_id, item.pin_index)}
+                                                    </div>
+                                                </div>
+                                                <span class="text-mono-sm" style=format!("color: {};", coa_color)>
+                                                    {format!("CoA {}", item.current_coa_class)}
+                                                </span>
+                                            </button>
+                                        }
+                                    }).collect_view()
+                                }
+                            }
+                        }}
+                    </div>
+                </Show>
+            </div>
+
+            // Nhóm phải: Health status + Xuất PDF + 1 Primary Button (+ Tạo đợt bay)
+            <div class="top-actions-group">
+                <div
+                    style="display: flex; align-items: center; gap: 6px; padding: 0 8px; height: 28px; border: 1px solid var(--border-subtle); border-radius: 5px; background: var(--bg-surface);"
+                    title="Trạng thái kết nối PostGIS & Redis"
+                >
+                    {move || {
+                        if let Some(h) = signals.health.get() {
+                            let cls = if h.postgis_connected && h.redis_connected {
+                                "health-dot ok"
+                            } else {
+                                "health-dot degraded"
+                            };
+                            view! {
+                                <span class=cls></span>
+                                <span class="text-mono-sm text-secondary">
+                                    {format!("DB {:.1}ms", h.db_ping_ms)}
+                                </span>
+                            }.into_view()
+                        } else {
+                            view! {
+                                <span class="health-dot offline"></span>
+                                <span class="text-mono-sm text-muted">"Offline"</span>
+                            }.into_view()
+                        }
+                    }}
+                </div>
+
+                <button
+                    class="btn-secondary"
+                    on:click=move |_| signals.show_iec_report_modal.set(true)
+                >
+                    <IconFileText size=14 />
+                    <span>"Xuất PDF IEC"</span>
+                </button>
+
+                <button
+                    class="btn-primary"
+                    on:click=move |_| signals.show_create_campaign_modal.set(true)
+                >
+                    <IconPlus size=14 />
+                    <span>"Tạo đợt bay"</span>
+                </button>
+            </div>
+        </header>
+    }
+}

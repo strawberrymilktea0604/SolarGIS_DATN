@@ -77,6 +77,31 @@ pub struct MockRunRequest {
     pub pair_count: Option<usize>,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct CreateCampaignRequest {
+    pub plant_code: String,
+    pub campaign_name: String,
+    pub uav_camera_model: Option<String>,
+    pub planned_altitude_m: Option<f64>,
+    pub irradiance_wm2: f64,
+    pub ambient_temp_c: f64,
+    pub wind_speed_ms: f64,
+    pub relative_humidity_pct: f64,
+    pub reflected_temp_c: f64,
+    pub emissivity: f64,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ModuleSearchQuery {
+    pub plant_key: Option<String>,
+    pub q: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ModuleDetailQuery {
+    pub campaign_id: Option<Uuid>,
+}
+
 /// Tự động nạp các biến môi trường từ file `.env` (ở thư mục hiện tại hoặc thư mục gốc repo)
 fn load_dotenv_file() {
     for candidate in &[".env", "../../.env", "../../../.env"] {
@@ -181,15 +206,25 @@ async fn main() -> anyhow::Result<()> {
         cache_hits: Arc::new(AtomicU64::new(0)),
     };
 
-    // Phục vụ trực tiếp các file tĩnh `.pmtiles` tại route `/tiles` (ưu tiên `TILES_DIR`, fallback `crates/solar_frontend/public/tiles` hoặc `data/artifacts`)
+    // Phục vụ trực tiếp các file tĩnh `.pmtiles` tại route `/tiles` (ưu tiên `TILES_DIR`,
+    // sau đó chọn thư mục thực sự có chứa ít nhất 1 file `.pmtiles` để tránh thư mục rỗng `.gitkeep`)
     let tiles_dir = std::env::var("TILES_DIR").unwrap_or_else(|_| {
         for candidate in &[
-            "crates/solar_frontend/public/tiles",
             "../../data/artifacts",
+            "crates/solar_frontend/public/tiles",
             "/app/data/artifacts",
         ] {
-            if std::path::Path::new(candidate).exists() {
-                return candidate.to_string();
+            if let Ok(entries) = std::fs::read_dir(candidate) {
+                let has_pmtiles = entries.flatten().any(|e| {
+                    e.path()
+                        .extension()
+                        .and_then(|ext| ext.to_str())
+                        .map(|ext| ext.eq_ignore_ascii_case("pmtiles"))
+                        .unwrap_or(false)
+                });
+                if has_pmtiles {
+                    return candidate.to_string();
+                }
             }
         }
         "../../data/artifacts".to_string()
@@ -200,10 +235,15 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/health", get(health_check))
         .route("/api/metrics", get(get_metrics))
         .route("/api/plants", get(list_plants))
+        .route("/api/plants/:plant_key/campaigns", get(list_plant_campaigns))
+        .route("/api/plants/:plant_key/blocks_summary", get(get_blocks_summary))
         .route("/api/plants/:plant_key/sample_fault_mvt_ids", get(get_sample_fault_mvt_ids))
         .route("/api/tiles/:plant_key/:z/:x/:y_mvt", get(get_mvt_tile))
+        .route("/api/campaigns", post(create_campaign))
         .route("/api/campaigns/mock_run_10pairs", post(trigger_mock_run_10pairs))
         .route("/api/campaigns/:campaign_id/fault_states", get(get_campaign_fault_states))
+        .route("/api/modules/search", get(search_modules))
+        .route("/api/modules/:module_id/detail", get(get_module_detail))
         .route("/api/events/stream", get(sse_campaign_events))
         .route("/api/inspections/:log_id/qc", patch(patch_inspection_qc))
         .route("/api/campaigns/:campaign_id/report.pdf", post(export_campaign_report_pdf))
@@ -758,18 +798,597 @@ async fn get_campaign_fault_states(
         .into_response()
 }
 
-/// PATCH /api/inspections/{log_id}/qc
+/// GET /api/plants/{plant_key}/campaigns
+async fn list_plant_campaigns(
+    State(state): State<AppState>,
+    Path(plant_key): Path<String>,
+) -> impl IntoResponse {
+    let Some(plant_id) = resolve_plant_id(&state, &plant_key).await else {
+        return (StatusCode::NOT_FOUND, Json(json!({ "error": "Plant not found" }))).into_response();
+    };
+
+    let rows = sqlx::query(
+        r#"
+        SELECT
+            fc.id,
+            fc.campaign_name,
+            fc.flight_date,
+            fc.uav_camera_model,
+            fc.planned_altitude_m,
+            fc.gsd_thermal_cm,
+            fc.irradiance_wm2,
+            fc.ambient_temp_c,
+            fc.wind_speed_ms,
+            fc.relative_humidity_pct,
+            fc.reflected_temp_c,
+            fc.emissivity,
+            fc.status,
+            COUNT(l.id) FILTER (WHERE l.qc_status <> 'QC_REJECTED') AS fault_count,
+            COUNT(l.id) FILTER (WHERE l.iec_coa_class = 2 AND l.qc_status <> 'QC_REJECTED') AS coa2_count,
+            COUNT(l.id) FILTER (WHERE l.iec_coa_class = 3 AND l.qc_status <> 'QC_REJECTED') AS coa3_count,
+            COUNT(l.id) FILTER (WHERE l.qc_status = 'PENDING_QC') AS pending_qc_count
+        FROM flight_campaigns fc
+        LEFT JOIN module_inspection_logs l ON l.campaign_id = fc.id
+        WHERE fc.plant_id = $1
+        GROUP BY fc.id
+        ORDER BY fc.flight_date DESC
+        LIMIT 30
+        "#,
+    )
+    .bind(plant_id)
+    .fetch_all(&state.db_pool)
+    .await;
+
+    match rows {
+        Ok(recs) => {
+            let items: Vec<serde_json::Value> = recs
+                .into_iter()
+                .map(|r| {
+                    let dt: chrono::DateTime<Utc> = r.get("flight_date");
+                    json!({
+                        "id": r.get::<Uuid, _>("id"),
+                        "campaign_name": r.get::<String, _>("campaign_name"),
+                        "flight_date": dt.to_rfc3339(),
+                        "uav_camera_model": r.get::<String, _>("uav_camera_model"),
+                        "planned_altitude_m": r.get::<Option<f64>, _>("planned_altitude_m"),
+                        "gsd_thermal_cm": r.get::<Option<f64>, _>("gsd_thermal_cm"),
+                        "irradiance_wm2": r.get::<f64, _>("irradiance_wm2"),
+                        "ambient_temp_c": r.get::<f64, _>("ambient_temp_c"),
+                        "wind_speed_ms": r.get::<f64, _>("wind_speed_ms"),
+                        "relative_humidity_pct": r.get::<f64, _>("relative_humidity_pct"),
+                        "reflected_temp_c": r.get::<f64, _>("reflected_temp_c"),
+                        "emissivity": r.get::<f64, _>("emissivity"),
+                        "status": r.get::<String, _>("status"),
+                        "fault_count": r.get::<i64, _>("fault_count"),
+                        "coa2_count": r.get::<i64, _>("coa2_count"),
+                        "coa3_count": r.get::<i64, _>("coa3_count"),
+                        "pending_qc_count": r.get::<i64, _>("pending_qc_count"),
+                    })
+                })
+                .collect();
+            Json(json!({ "plant_key": plant_key, "campaigns": items })).into_response()
+        }
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+/// POST /api/campaigns — Khởi tạo đợt bay kiểm tra UAV mới kèm 4 tham số DJI Thermal SDK (dirp)
+async fn create_campaign(
+    State(state): State<AppState>,
+    Json(payload): Json<CreateCampaignRequest>,
+) -> impl IntoResponse {
+    let Some(plant_id) = resolve_plant_id(&state, &payload.plant_code).await else {
+        return (StatusCode::NOT_FOUND, Json(json!({ "error": "Plant not found" }))).into_response();
+    };
+
+    let camera = match payload.uav_camera_model.as_deref() {
+        Some("DJI_M2EA") => "DJI_M2EA",
+        Some("DJI_P1") => "DJI_P1",
+        _ => "DJI_ZH20T",
+    };
+    let altitude_m = payload.planned_altitude_m.unwrap_or(50.0).clamp(15.0, 200.0);
+    // Tính GSD ảnh nhiệt xấp xỉ theo độ cao bay (DJI H20T: ~1.3 cm/px @ 50m -> tỷ lệ 0.0888 * AGL)
+    let gsd_thermal_cm = ((altitude_m * 0.0888) * 100.0).round() / 100.0;
+    let gsd_rgb_cm = ((altitude_m * 0.028) * 100.0).round() / 100.0;
+    let emissivity = payload.emissivity.clamp(0.10, 1.00);
+    let humidity = payload.relative_humidity_pct.clamp(20.0, 100.0);
+    let low_irradiance_warning = payload.irradiance_wm2 < 600.0;
+
+    let campaign_id = Uuid::new_v4();
+    let res = sqlx::query(
+        r#"
+        INSERT INTO flight_campaigns (
+            id, plant_id, campaign_name, flight_date, uav_camera_model,
+            planned_altitude_m, gsd_rgb_cm, gsd_thermal_cm,
+            irradiance_wm2, ambient_temp_c, wind_speed_ms,
+            relative_humidity_pct, reflected_temp_c, emissivity, status
+        )
+        VALUES ($1, $2, $3, NOW(), $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 'PENDING')
+        "#,
+    )
+    .bind(campaign_id)
+    .bind(plant_id)
+    .bind(payload.campaign_name.trim())
+    .bind(camera)
+    .bind(altitude_m)
+    .bind(gsd_rgb_cm)
+    .bind(gsd_thermal_cm)
+    .bind(payload.irradiance_wm2)
+    .bind(payload.ambient_temp_c)
+    .bind(payload.wind_speed_ms)
+    .bind(humidity)
+    .bind(payload.reflected_temp_c)
+    .bind(emissivity)
+    .execute(&state.db_pool)
+    .await;
+
+    match res {
+        Ok(_) => (
+            StatusCode::CREATED,
+            Json(json!({
+                "campaign_id": campaign_id,
+                "plant_code": payload.plant_code,
+                "campaign_name": payload.campaign_name.trim(),
+                "uav_camera_model": camera,
+                "gsd_thermal_cm": gsd_thermal_cm,
+                "low_irradiance_warning": low_irradiance_warning,
+                "status": "PENDING"
+            })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("Không thể tạo đợt bay: {}", e) })),
+        )
+            .into_response(),
+    }
+}
+
+/// GET /api/plants/{plant_key}/blocks_summary — Cây phân cấp Block / String / Lỗi
+async fn get_blocks_summary(
+    State(state): State<AppState>,
+    Path(plant_key): Path<String>,
+) -> impl IntoResponse {
+    let Some(plant_id) = resolve_plant_id(&state, &plant_key).await else {
+        return (StatusCode::NOT_FOUND, Json(json!({ "error": "Plant not found" }))).into_response();
+    };
+
+    let rows = sqlx::query(
+        r#"
+        SELECT
+            b.block_code,
+            COUNT(DISTINCT s.id) AS string_count,
+            COUNT(m.module_id) AS module_count,
+            COUNT(m.module_id) FILTER (WHERE m.current_coa_class = 2) AS coa2_count,
+            COUNT(m.module_id) FILTER (WHERE m.current_coa_class = 3) AS coa3_count,
+            COALESCE(ST_X(ST_Transform(ST_Centroid(b.geom), 4326)), 0.0) AS center_lon,
+            COALESCE(ST_Y(ST_Transform(ST_Centroid(b.geom), 4326)), 0.0) AS center_lat
+        FROM solar_blocks b
+        LEFT JOIN solar_strings s ON s.block_id = b.id
+        LEFT JOIN solar_modules m ON m.block_id = b.id
+        WHERE b.plant_id = $1
+        GROUP BY b.id, b.block_code, b.geom
+        ORDER BY b.block_code
+        "#,
+    )
+    .bind(plant_id)
+    .fetch_all(&state.db_pool)
+    .await;
+
+    match rows {
+        Ok(recs) => {
+            let blocks: Vec<serde_json::Value> = recs
+                .into_iter()
+                .map(|r| {
+                    json!({
+                        "block_code": r.get::<String, _>("block_code"),
+                        "string_count": r.get::<i64, _>("string_count"),
+                        "module_count": r.get::<i64, _>("module_count"),
+                        "coa2_count": r.get::<i64, _>("coa2_count"),
+                        "coa3_count": r.get::<i64, _>("coa3_count"),
+                        "center_lon": r.get::<f64, _>("center_lon"),
+                        "center_lat": r.get::<f64, _>("center_lat"),
+                    })
+                })
+                .collect();
+            Json(json!({ "plant_key": plant_key, "blocks": blocks })).into_response()
+        }
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+/// GET /api/modules/search?plant_key=...&q=... — Tìm kiếm nhanh module_id / block / string
+async fn search_modules(
+    State(state): State<AppState>,
+    Query(params): Query<ModuleSearchQuery>,
+) -> impl IntoResponse {
+    let q_trimmed = params.q.trim();
+    if q_trimmed.is_empty() {
+        return Json(json!({ "items": [] })).into_response();
+    }
+
+    let pattern = format!("%{}%", q_trimmed);
+    let plant_id_opt = match params.plant_key.as_deref() {
+        Some(k) if !k.trim().is_empty() => resolve_plant_id(&state, k).await,
+        _ => None,
+    };
+
+    let rows = sqlx::query(
+        r#"
+        SELECT
+            m.mvt_id,
+            m.module_id,
+            p.plant_code,
+            b.block_code,
+            s.string_code,
+            m.row_id,
+            m.pin_index,
+            m.current_health_status,
+            m.current_coa_class,
+            ST_X(ST_Transform(m.centroid_geom, 4326)) AS lon,
+            ST_Y(ST_Transform(m.centroid_geom, 4326)) AS lat
+        FROM solar_modules m
+        JOIN solar_plants p ON p.id = m.plant_id
+        JOIN solar_blocks b ON b.id = m.block_id
+        JOIN solar_strings s ON s.id = m.string_id
+        WHERE ($1::INT IS NULL OR m.plant_id = $1)
+          AND (m.module_id ILIKE $2 OR b.block_code ILIKE $2 OR s.string_code ILIKE $2)
+        ORDER BY m.current_coa_class DESC, m.module_id
+        LIMIT 25
+        "#,
+    )
+    .bind(plant_id_opt)
+    .bind(&pattern)
+    .fetch_all(&state.db_pool)
+    .await;
+
+    match rows {
+        Ok(recs) => {
+            let items: Vec<serde_json::Value> = recs
+                .into_iter()
+                .map(|r| {
+                    json!({
+                        "mvt_id": r.get::<i64, _>("mvt_id"),
+                        "module_id": r.get::<String, _>("module_id"),
+                        "plant_code": r.get::<String, _>("plant_code"),
+                        "block_code": r.get::<String, _>("block_code"),
+                        "string_code": r.get::<String, _>("string_code"),
+                        "row_id": r.get::<i16, _>("row_id"),
+                        "pin_index": r.get::<i32, _>("pin_index"),
+                        "current_health_status": r.get::<String, _>("current_health_status"),
+                        "current_coa_class": r.get::<i16, _>("current_coa_class"),
+                        "lon": r.get::<f64, _>("lon"),
+                        "lat": r.get::<f64, _>("lat"),
+                    })
+                })
+                .collect();
+            Json(json!({ "items": items })).into_response()
+        }
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+/// GET /api/modules/{module_id}/detail — Hồ sơ chi tiết 5 phần cho Right Inspector Drawer
+async fn get_module_detail(
+    State(state): State<AppState>,
+    Path(module_id): Path<String>,
+    Query(params): Query<ModuleDetailQuery>,
+) -> impl IntoResponse {
+    let mod_row = sqlx::query(
+        r#"
+        SELECT
+            m.mvt_id,
+            m.module_id,
+            p.plant_code,
+            b.block_code,
+            s.string_code,
+            m.row_id,
+            m.pin_index,
+            m.is_distorted_recovered,
+            m.current_health_status,
+            m.current_coa_class,
+            ST_X(ST_Transform(m.centroid_geom, 4326)) AS lon,
+            ST_Y(ST_Transform(m.centroid_geom, 4326)) AS lat
+        FROM solar_modules m
+        JOIN solar_plants p ON p.id = m.plant_id
+        JOIN solar_blocks b ON b.id = m.block_id
+        JOIN solar_strings s ON s.id = m.string_id
+        WHERE m.module_id = $1 OR m.mvt_id::TEXT = $1
+        LIMIT 1
+        "#,
+    )
+    .bind(&module_id)
+    .fetch_optional(&state.db_pool)
+    .await;
+
+    let mod_rec = match mod_row {
+        Ok(Some(r)) => r,
+        Ok(None) => {
+            return (StatusCode::NOT_FOUND, Json(json!({ "error": "Module not found" }))).into_response();
+        }
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+                .into_response();
+        }
+    };
+
+    let resolved_module_id: String = mod_rec.get("module_id");
+
+    // Truy vấn log kiểm tra tương ứng campaign_id (hoặc đợt gần nhất của module này)
+    let log_row = sqlx::query(
+        r#"
+        SELECT
+            l.id AS log_id,
+            l.campaign_id,
+            fc.campaign_name,
+            fc.irradiance_wm2,
+            fc.emissivity,
+            fc.wind_speed_ms,
+            fc.ambient_temp_c,
+            fc.relative_humidity_pct,
+            fc.reflected_temp_c,
+            l.observation_count,
+            l.fault_class,
+            l.iec_coa_class,
+            l.om_priority,
+            l.confidence,
+            l.temp_max_c,
+            l.temp_median_ref_c,
+            l.temp_delta_measured_c,
+            l.temp_delta_norm_1000wm2_c,
+            l.spatial_iou,
+            l.centroid_error_cm,
+            l.hungarian_margin,
+            l.anchoring_mode,
+            l.qc_status,
+            l.reviewer_note,
+            l.crop_rgb_url,
+            l.crop_thermal_url,
+            l.bbox_thermal_px,
+            l.updated_at
+        FROM module_inspection_logs l
+        JOIN flight_campaigns fc ON fc.id = l.campaign_id
+        WHERE l.module_id = $1
+          AND ($2::UUID IS NULL OR l.campaign_id = $2)
+        ORDER BY fc.flight_date DESC, l.updated_at DESC
+        LIMIT 1
+        "#,
+    )
+    .bind(&resolved_module_id)
+    .bind(params.campaign_id)
+    .fetch_optional(&state.db_pool)
+    .await
+    .ok()
+    .flatten();
+
+    let latest_log = log_row.map(|r| {
+        let updated_at: chrono::DateTime<Utc> = r.get("updated_at");
+        json!({
+            "log_id": r.get::<Uuid, _>("log_id"),
+            "campaign_id": r.get::<Uuid, _>("campaign_id"),
+            "campaign_name": r.get::<String, _>("campaign_name"),
+            "irradiance_wm2": r.get::<f64, _>("irradiance_wm2"),
+            "emissivity": r.get::<f64, _>("emissivity"),
+            "wind_speed_ms": r.get::<f64, _>("wind_speed_ms"),
+            "ambient_temp_c": r.get::<f64, _>("ambient_temp_c"),
+            "relative_humidity_pct": r.get::<f64, _>("relative_humidity_pct"),
+            "reflected_temp_c": r.get::<f64, _>("reflected_temp_c"),
+            "observation_count": r.get::<i16, _>("observation_count"),
+            "fault_class": r.get::<String, _>("fault_class"),
+            "iec_coa_class": r.get::<i16, _>("iec_coa_class"),
+            "om_priority": r.get::<String, _>("om_priority"),
+            "confidence": r.get::<f64, _>("confidence"),
+            "temp_max_c": r.get::<f64, _>("temp_max_c"),
+            "temp_median_ref_c": r.get::<f64, _>("temp_median_ref_c"),
+            "temp_delta_measured_c": r.get::<f64, _>("temp_delta_measured_c"),
+            "temp_delta_norm_1000wm2_c": r.get::<f64, _>("temp_delta_norm_1000wm2_c"),
+            "spatial_iou": r.get::<Option<f64>, _>("spatial_iou"),
+            "centroid_error_cm": r.get::<Option<f64>, _>("centroid_error_cm"),
+            "hungarian_margin": r.get::<Option<f64>, _>("hungarian_margin"),
+            "anchoring_mode": r.get::<String, _>("anchoring_mode"),
+            "qc_status": r.get::<String, _>("qc_status"),
+            "reviewer_note": r.get::<Option<String>, _>("reviewer_note"),
+            "crop_rgb_url": r.get::<Option<String>, _>("crop_rgb_url"),
+            "crop_thermal_url": r.get::<Option<String>, _>("crop_thermal_url"),
+            "bbox_thermal_px": r.get::<serde_json::Value, _>("bbox_thermal_px"),
+            "updated_at": updated_at.to_rfc3339(),
+        })
+    });
+
+    // Lịch sử lỗi qua các đợt bay của module này
+    let history_rows = sqlx::query(
+        r#"
+        SELECT
+            l.id AS log_id,
+            l.campaign_id,
+            fc.campaign_name,
+            fc.flight_date,
+            l.fault_class,
+            l.iec_coa_class,
+            l.temp_delta_norm_1000wm2_c,
+            l.qc_status
+        FROM module_inspection_logs l
+        JOIN flight_campaigns fc ON fc.id = l.campaign_id
+        WHERE l.module_id = $1
+        ORDER BY fc.flight_date DESC
+        LIMIT 10
+        "#,
+    )
+    .bind(&resolved_module_id)
+    .fetch_all(&state.db_pool)
+    .await
+    .unwrap_or_default();
+
+    let history: Vec<serde_json::Value> = history_rows
+        .into_iter()
+        .map(|r| {
+            let dt: chrono::DateTime<Utc> = r.get("flight_date");
+            json!({
+                "log_id": r.get::<Uuid, _>("log_id"),
+                "campaign_id": r.get::<Uuid, _>("campaign_id"),
+                "campaign_name": r.get::<String, _>("campaign_name"),
+                "flight_date": dt.to_rfc3339(),
+                "fault_class": r.get::<String, _>("fault_class"),
+                "iec_coa_class": r.get::<i16, _>("iec_coa_class"),
+                "temp_delta_norm_1000wm2_c": r.get::<f64, _>("temp_delta_norm_1000wm2_c"),
+                "qc_status": r.get::<String, _>("qc_status"),
+            })
+        })
+        .collect();
+
+    Json(json!({
+        "module": {
+            "mvt_id": mod_rec.get::<i64, _>("mvt_id"),
+            "module_id": resolved_module_id,
+            "plant_code": mod_rec.get::<String, _>("plant_code"),
+            "block_code": mod_rec.get::<String, _>("block_code"),
+            "string_code": mod_rec.get::<String, _>("string_code"),
+            "row_id": mod_rec.get::<i16, _>("row_id"),
+            "pin_index": mod_rec.get::<i32, _>("pin_index"),
+            "is_distorted_recovered": mod_rec.get::<bool, _>("is_distorted_recovered"),
+            "current_health_status": mod_rec.get::<String, _>("current_health_status"),
+            "current_coa_class": mod_rec.get::<i16, _>("current_coa_class"),
+            "lon": mod_rec.get::<f64, _>("lon"),
+            "lat": mod_rec.get::<f64, _>("lat"),
+        },
+        "inspection": latest_log,
+        "history": history
+    }))
+    .into_response()
+}
+
+/// PATCH /api/inspections/{log_id}/qc — Cập nhật thật DB PostGIS, trigger đồng bộ solar_modules & xóa MVT cache
 async fn patch_inspection_qc(
-    State(_state): State<AppState>,
+    State(state): State<AppState>,
     Path(log_id): Path<Uuid>,
     Json(payload): Json<QcReviewRequest>,
 ) -> impl IntoResponse {
+    // 1. Lấy thông tin log trước khi sửa để biết old_module_id (phòng trường hợp gán lại sang module khác)
+    let existing = sqlx::query(
+        "SELECT module_id, campaign_id, om_priority, iec_coa_class, fault_class FROM module_inspection_logs WHERE id = $1",
+    )
+    .bind(log_id)
+    .fetch_optional(&state.db_pool)
+    .await;
+
+    let existing_rec = match existing {
+        Ok(Some(r)) => r,
+        Ok(None) => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "error": "Inspection log not found" })),
+            )
+                .into_response();
+        }
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+                .into_response();
+        }
+    };
+
+    let old_module_id: String = existing_rec.get("module_id");
+    let om_priority: String = existing_rec.get("om_priority");
+    let qc_status_str = serde_json::to_value(payload.qc_status)
+        .ok()
+        .and_then(|v| v.as_str().map(String::from))
+        .unwrap_or_else(|| "AUTO_VERIFIED".to_string());
+
+    let new_module_id = payload
+        .corrected_module_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && matches!(payload.qc_status, QcStatus::HumanCorrected))
+        .unwrap_or(&old_module_id)
+        .to_string();
+
+    let update_res = sqlx::query(
+        r#"
+        UPDATE module_inspection_logs
+        SET module_id = $1,
+            qc_status = $2,
+            reviewer_note = COALESCE($3, reviewer_note),
+            updated_at = NOW()
+        WHERE id = $4
+        "#,
+    )
+    .bind(&new_module_id)
+    .bind(&qc_status_str)
+    .bind(&payload.reviewer_note)
+    .bind(log_id)
+    .execute(&state.db_pool)
+    .await;
+
+    if let Err(e) = update_res {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": format!("Không thể cập nhật QC: {}", e) })),
+        )
+            .into_response();
+    }
+
+    // Xóa cache Vector Tiles cũ do trigger PostGIS vừa cập nhật solar_modules
+    if let Ok(mut guard) = state.tile_cache.write() {
+        guard.clear();
+    }
+
+    // Truy vấn trạng thái mới nhất của các module bị ảnh hưởng để client đồng bộ ngay feature-state WebGL
+    let affected_ids: Vec<String> = if new_module_id != old_module_id {
+        vec![old_module_id.clone(), new_module_id.clone()]
+    } else {
+        vec![new_module_id.clone()]
+    };
+
+    let mod_rows = sqlx::query(
+        r#"
+        SELECT mvt_id, module_id, current_coa_class, current_health_status
+        FROM solar_modules
+        WHERE module_id = ANY($1)
+        "#,
+    )
+    .bind(&affected_ids)
+    .fetch_all(&state.db_pool)
+    .await
+    .unwrap_or_default();
+
+    let affected_modules: Vec<serde_json::Value> = mod_rows
+        .into_iter()
+        .map(|r| {
+            json!({
+                "mvt_id": r.get::<i64, _>("mvt_id"),
+                "module_id": r.get::<String, _>("module_id"),
+                "iec_coa_class": r.get::<i16, _>("current_coa_class"),
+                "fault_class": r.get::<String, _>("current_health_status"),
+                "om_priority": om_priority,
+                "qc_status": qc_status_str,
+            })
+        })
+        .collect();
+
     Json(json!({
         "log_id": log_id,
         "qc_status": payload.qc_status,
         "corrected_module_id": payload.corrected_module_id,
-        "affected_modules": []
+        "affected_modules": affected_modules
     }))
+    .into_response()
 }
 
 /// POST /api/campaigns/{campaign_id}/report.pdf
