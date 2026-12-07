@@ -7,7 +7,7 @@ use wasm_bindgen_futures::spawn_local;
 use crate::api;
 use crate::components::icons::{
     IconActivity, IconCheckSquare, IconChevronLeft, IconChevronRight, IconLayers, IconMaximize,
-    IconPlay, IconRefresh, IconSliders,
+    IconPlay, IconRefresh, IconSliders, IconX,
 };
 use crate::components::primitives::{
     fault_class_vi, format_vn_int, DataRow, EmptyState, KpiCell, SectionHeader, SkeletonPanel,
@@ -16,7 +16,7 @@ use crate::map_bridge::{
     filter_modules_on_webgl, fly_to_lng_lat, set_module_layers_visibility, set_ortho_layer_opacity,
     sync_fault_list_to_webgl, SelectedModuleInfo,
 };
-use crate::state::{find_plant_preset, AppSignals, ExplorerTab, SidebarMode, UiAsyncMode};
+use crate::state::{find_plant_preset, now_hhmmss, AppSignals, ExplorerTab, SidebarMode, UiAsyncMode};
 
 #[component]
 pub fn LeftSidebar() -> impl IntoView {
@@ -534,25 +534,31 @@ fn PipelinePanelBody() -> impl IntoView {
     let pair_count = create_rw_signal(10usize);
     let irradiance = create_rw_signal(850.0f64);
     let dispatching = create_rw_signal(false);
+    let cleaning = create_rw_signal(false);
 
     let trigger_run = move |_| {
         dispatching.set(true);
         let plant = signals.selected_plant_code.get_untracked();
         let pairs = pair_count.get_untracked();
         let irr = irradiance.get_untracked();
-        let name = format!("LIVE_SSE_{}_{}PAIRS", plant, pairs);
+        let name = format!("LIVE_SSE_{}_{}P_{}", plant, pairs, now_hhmmss());
         spawn_local(async move {
             match api::trigger_mock_run(&plant, &name, irr, pairs).await {
                 Ok(res) => {
                     signals.active_pipeline_campaign_id.set(Some(res.campaign_id));
                     signals.pipeline_processed_pairs.set(0);
                     signals.pipeline_total_pairs.set(res.pair_count as i32);
+                    if let Ok(list) = api::fetch_campaigns(&plant).await {
+                        signals.campaigns.set(list);
+                    }
                     signals.selected_campaign_id.set(Some(res.campaign_id));
                     signals.is_latest_campaign.set(true);
+                    let q_len = res.queue_length.unwrap_or(1);
                     signals.status_notice.set(Some(format!(
-                        "Đã đẩy {} dải ảnh vào Redis Queue (Campaign {}).",
+                        "Đã lưu đợt bay {} & đẩy {} cặp vào Redis (Queue={}). Cần chạy Python AI Worker để xử lý và phát SSE.",
+                        &res.campaign_id.to_string()[..8],
                         res.pair_count,
-                        &res.campaign_id.to_string()[..8]
+                        q_len
                     )));
                 }
                 Err(e) => {
@@ -560,6 +566,30 @@ fn PipelinePanelBody() -> impl IntoView {
                 }
             }
             dispatching.set(false);
+        });
+    };
+
+    let cleanup_empty = move |_| {
+        cleaning.set(true);
+        let plant = signals.selected_plant_code.get_untracked();
+        spawn_local(async move {
+            match api::delete_empty_campaigns(&plant).await {
+                Ok(deleted) => {
+                    if let Ok(list) = api::fetch_campaigns(&plant).await {
+                        signals.campaigns.set(list);
+                    }
+                    signals.selected_campaign_id.set(None);
+                    signals.is_latest_campaign.set(true);
+                    signals.status_notice.set(Some(format!(
+                        "Đã xóa {} đợt bay test trống (PENDING/PROCESSING, 0 lỗi) tại {}.",
+                        deleted, plant
+                    )));
+                }
+                Err(e) => {
+                    signals.status_notice.set(Some(e));
+                }
+            }
+            cleaning.set(false);
         });
     };
 
@@ -608,6 +638,18 @@ fn PipelinePanelBody() -> impl IntoView {
                 <IconPlay size=14 />
                 <span>
                     {move || if dispatching.get() { "Đang đẩy Redis Queue..." } else { "Chạy luồng AI & Phát SSE" }}
+                </span>
+            </button>
+
+            <button
+                class="btn-ghost"
+                style="width: 100%; margin-top: 6px; color: var(--text-muted); border-color: var(--border-subtle);"
+                disabled=move || cleaning.get()
+                on:click=cleanup_empty
+            >
+                <IconX size=13 />
+                <span>
+                    {move || if cleaning.get() { "Đang dọn PostGIS..." } else { "Dọn đợt bay test trống (0 lỗi)" }}
                 </span>
             </button>
         </div>

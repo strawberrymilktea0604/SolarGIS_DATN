@@ -257,9 +257,9 @@ pub struct CreateCampaignResponse {
 pub struct MockRunResponse {
     pub campaign_id: Uuid,
     pub plant_code: String,
-    pub plant_id: i32,
     pub pair_count: usize,
-    pub irradiance_wm2: f64,
+    pub queue_length: Option<i64>,
+    pub status: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -407,4 +407,9 @@ pub fn fault_class_from_str(s: &str) -> ThermalFaultClass {
         "MultiHotSpot" => ThermalFaultClass::MultiHotSpot,
         _ => ThermalFaultClass::SingleHotSpot,
     }
+}
+
+pub fn now_hhmmss() -> String {
+    let d = js_sys::Date::new_0();
+    format!("{:02}{:02}{:02}", d.get_hours(), d.get_minutes(), d.get_seconds())
 }

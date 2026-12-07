@@ -218,3 +218,21 @@ pub async fn export_campaign_report_pdf(campaign_id: Uuid) -> Result<usize, Stri
     let bytes = resp.binary().await.map_err(|e| e.to_string())?;
     Ok(bytes.len())
 }
+
+#[derive(Deserialize)]
+struct DeleteEmptyWrap {
+    deleted_count: u64,
+}
+
+pub async fn delete_empty_campaigns(plant_code: &str) -> Result<u64, String> {
+    let url = format!("/api/plants/{}/campaigns/empty", plant_code);
+    let resp = Request::delete(&url).send().await.map_err(|e| e.to_string())?;
+    if !resp.ok() {
+        return Err(format!("Không thể dọn đợt bay trống (HTTP {})", resp.status()));
+    }
+    let parsed = resp
+        .json::<DeleteEmptyWrap>()
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(parsed.deleted_count)
+}

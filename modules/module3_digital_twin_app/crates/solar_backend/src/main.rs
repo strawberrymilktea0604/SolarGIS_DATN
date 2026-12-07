@@ -9,7 +9,7 @@ use axum::{
         sse::{Event, KeepAlive, Sse},
         IntoResponse,
     },
-    routing::{get, patch, post},
+    routing::{delete, get, patch, post},
     Json, Router,
 };
 use chrono::Utc;
@@ -236,6 +236,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/metrics", get(get_metrics))
         .route("/api/plants", get(list_plants))
         .route("/api/plants/:plant_key/campaigns", get(list_plant_campaigns))
+        .route("/api/plants/:plant_key/campaigns/empty", delete(delete_empty_campaigns))
         .route("/api/plants/:plant_key/blocks_summary", get(get_blocks_summary))
         .route("/api/plants/:plant_key/sample_fault_mvt_ids", get(get_sample_fault_mvt_ids))
         .route("/api/tiles/:plant_key/:z/:x/:y_mvt", get(get_mvt_tile))
@@ -441,7 +442,7 @@ async fn trigger_mock_run_10pairs(
         let x_utm = 265429.0 + (idx as f64) * 4.5;
         let y_utm = 1263838.0;
 
-        let _ = sqlx::query(
+        if let Err(e) = sqlx::query(
             r#"
             INSERT INTO raw_image_pairs (
                 id, campaign_id, strip_id, strip_sequence_idx,
@@ -466,7 +467,14 @@ async fn trigger_mock_run_10pairs(
         .bind(x_utm)
         .bind(y_utm)
         .execute(&state.db_pool)
-        .await;
+        .await
+        {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": format!("Failed to insert raw_image_pairs: {}", e) })),
+            )
+                .into_response();
+        }
 
         image_pairs_json.push(json!({
             "image_pair_id": pair_id,
@@ -796,6 +804,43 @@ async fn get_campaign_fault_states(
         })),
     )
         .into_response()
+}
+
+/// DELETE /api/plants/{plant_key}/campaigns/empty — Dọn các đợt bay test trống (PENDING/PROCESSING, 0 lỗi)
+async fn delete_empty_campaigns(
+    State(state): State<AppState>,
+    Path(plant_key): Path<String>,
+) -> impl IntoResponse {
+    let Some(plant_id) = resolve_plant_id(&state, &plant_key).await else {
+        return (StatusCode::NOT_FOUND, Json(json!({ "error": "Plant not found" }))).into_response();
+    };
+
+    let res = sqlx::query(
+        r#"
+        DELETE FROM flight_campaigns fc
+        WHERE fc.plant_id = $1
+          AND fc.status IN ('PENDING', 'PROCESSING')
+          AND NOT EXISTS (
+              SELECT 1 FROM module_inspection_logs l WHERE l.campaign_id = fc.id
+          )
+        "#,
+    )
+    .bind(plant_id)
+    .execute(&state.db_pool)
+    .await;
+
+    match res {
+        Ok(done) => Json(json!({
+            "plant_key": plant_key,
+            "deleted_count": done.rows_affected()
+        }))
+        .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("Không thể dọn đợt bay rỗng: {}", e) })),
+        )
+            .into_response(),
+    }
 }
 
 /// GET /api/plants/{plant_key}/campaigns

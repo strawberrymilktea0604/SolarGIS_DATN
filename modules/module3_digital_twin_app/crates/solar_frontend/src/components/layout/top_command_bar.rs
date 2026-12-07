@@ -124,7 +124,16 @@ pub fn TopCommandBar() -> impl IntoView {
                     {move || {
                         signals.campaigns.get().into_iter().map(|c| {
                             let val = c.id.to_string();
-                            let label = format!("{} [{}]", c.campaign_name, c.status);
+                            // flight_date định dạng RFC3339: lấy phần MM-DD HH:MM để phân biệt các đợt
+                            let ts_short = if c.flight_date.len() >= 16 {
+                                format!("{} {}", &c.flight_date[5..10], &c.flight_date[11..16])
+                            } else {
+                                String::new()
+                            };
+                            let label = format!(
+                                "{} · {} · {} lỗi [{}]",
+                                c.campaign_name, ts_short, c.fault_count, c.status
+                            );
                             view! {
                                 <option value=val>{label}</option>
                             }
