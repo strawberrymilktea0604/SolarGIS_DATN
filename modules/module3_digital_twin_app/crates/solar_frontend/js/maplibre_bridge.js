@@ -6,6 +6,9 @@ let pmtilesProtocolRegistered = false;
 let currentIsLatestCampaign = true;
 let selectedModuleMvtId = null;
 
+// Tên source-layer phải khớp chính xác với ST_AsMVT(..., 'solar_modules_layer', ...) trong PostGIS
+const MVT_SOURCE_LAYER = 'solar_modules_layer';
+
 // Lưu tập các mvt_id đang giữ feature-state để gỡ sạch khi đổi đợt bay (tránh Ghost State)
 const activeFeatureStateIds = new Set();
 
@@ -82,7 +85,7 @@ function buildBaseStyle(pmtilesUrl, mvtUrlTemplate) {
     'solargis-mvt': {
       type: 'vector',
       tiles: [buildAbsoluteTileUrl(mvtUrlTemplate)],
-      minzoom: 12,
+      minzoom: 14,
       maxzoom: 22,
       // TUYỆT ĐỐI KHÔNG khai báo promoteId vì MVT đã gắn khóa nguyên `mvt_id` ở Feature.id
     },
@@ -108,6 +111,8 @@ function buildBaseStyle(pmtilesUrl, mvtUrlTemplate) {
       id: 'ortho-raster-layer',
       type: 'raster',
       source: 'solargis-ortho',
+      minzoom: 14,
+      maxzoom: 22,
       paint: {
         'raster-opacity': 0.88,
         'raster-fade-duration': 100,
@@ -120,7 +125,7 @@ function buildBaseStyle(pmtilesUrl, mvtUrlTemplate) {
       id: 'modules-coa-fill',
       type: 'fill',
       source: 'solargis-mvt',
-      'source-layer': 'modules',
+      'source-layer': MVT_SOURCE_LAYER,
       paint: {
         'fill-color': [
           'match',
@@ -146,12 +151,14 @@ function buildBaseStyle(pmtilesUrl, mvtUrlTemplate) {
       id: 'modules-outline',
       type: 'line',
       source: 'solargis-mvt',
-      'source-layer': 'modules',
-      minzoom: 17,
+      'source-layer': MVT_SOURCE_LAYER,
+      minzoom: 15,
       paint: {
         'line-color': [
           'case',
           ['boolean', ['feature-state', 'selected'], false],
+          '#38bdf8',
+          ['boolean', ['get', 'is_distorted_recovered'], false],
           '#38bdf8',
           '#1e293b',
         ],
@@ -159,7 +166,9 @@ function buildBaseStyle(pmtilesUrl, mvtUrlTemplate) {
           'case',
           ['boolean', ['feature-state', 'selected'], false],
           2.2,
-          0.6,
+          ['boolean', ['get', 'is_distorted_recovered'], false],
+          1.4,
+          0.7,
         ],
       },
     },
@@ -167,7 +176,7 @@ function buildBaseStyle(pmtilesUrl, mvtUrlTemplate) {
       id: 'modules-coa3-heatmap',
       type: 'heatmap',
       source: 'solargis-mvt',
-      'source-layer': 'modules',
+      'source-layer': MVT_SOURCE_LAYER,
       layout: {
         visibility: 'none',
       },
@@ -269,22 +278,22 @@ export function init_solargis_map(
   map.on('click', 'modules-coa-fill', (e) => {
     if (!e.features || e.features.length === 0) return;
     const feat = e.features[0];
-    const mvtId = Number(feat.id);
-    if (!Number.isFinite(mvtId)) return;
+    const props = feat.properties || {};
+    const mvtId = Number(feat.id ?? props.mvt_id_prop ?? 0);
+    if (!Number.isFinite(mvtId) || mvtId <= 0) return;
 
     if (selectedModuleMvtId !== null && selectedModuleMvtId !== mvtId) {
       map.setFeatureState(
-        { source: 'solargis-mvt', sourceLayer: 'modules', id: selectedModuleMvtId },
+        { source: 'solargis-mvt', sourceLayer: MVT_SOURCE_LAYER, id: selectedModuleMvtId },
         { selected: false }
       );
     }
     selectedModuleMvtId = mvtId;
     map.setFeatureState(
-      { source: 'solargis-mvt', sourceLayer: 'modules', id: mvtId },
+      { source: 'solargis-mvt', sourceLayer: MVT_SOURCE_LAYER, id: mvtId },
       { selected: true }
     );
 
-    const props = feat.properties || {};
     const state = feat.state || {};
     const payload = {
       mvt_id: mvtId,
@@ -325,7 +334,7 @@ export function apply_campaign_fault_states(isLatest, faults) {
     try {
       mapInstance.removeFeatureState({
         source: 'solargis-mvt',
-        sourceLayer: 'modules',
+        sourceLayer: MVT_SOURCE_LAYER,
         id: oldId,
       });
     } catch (_) {}
@@ -336,7 +345,7 @@ export function apply_campaign_fault_states(isLatest, faults) {
   if (selectedModuleMvtId !== null) {
     try {
       mapInstance.setFeatureState(
-        { source: 'solargis-mvt', sourceLayer: 'modules', id: selectedModuleMvtId },
+        { source: 'solargis-mvt', sourceLayer: MVT_SOURCE_LAYER, id: selectedModuleMvtId },
         { selected: true }
       );
     } catch (_) {}
@@ -353,7 +362,7 @@ export function apply_campaign_fault_states(isLatest, faults) {
       const id = Number(f.mvt_id);
       if (!Number.isFinite(id)) continue;
       mapInstance.setFeatureState(
-        { source: 'solargis-mvt', sourceLayer: 'modules', id },
+        { source: 'solargis-mvt', sourceLayer: MVT_SOURCE_LAYER, id },
         {
           coa_class: Number(f.iec_coa_class || 1),
           fault_class: String(f.fault_class || 'NORMAL'),
@@ -402,7 +411,7 @@ export function upsert_single_module_state(mvtId, coaClass, faultClass, omPriori
   if (!Number.isFinite(id)) return;
 
   mapInstance.setFeatureState(
-    { source: 'solargis-mvt', sourceLayer: 'modules', id },
+    { source: 'solargis-mvt', sourceLayer: MVT_SOURCE_LAYER, id },
     {
       coa_class: Number(coaClass),
       fault_class: String(faultClass || 'NORMAL'),
@@ -465,7 +474,7 @@ export function clear_selected_module_highlight() {
   if (!mapInstance || selectedModuleMvtId === null) return;
   try {
     mapInstance.setFeatureState(
-      { source: 'solargis-mvt', sourceLayer: 'modules', id: selectedModuleMvtId },
+      { source: 'solargis-mvt', sourceLayer: MVT_SOURCE_LAYER, id: selectedModuleMvtId },
       { selected: false }
     );
   } catch (_) {}
@@ -479,7 +488,7 @@ export function highlight_module_mvt(mvtId) {
   if (selectedModuleMvtId !== null && selectedModuleMvtId !== id) {
     try {
       mapInstance.setFeatureState(
-        { source: 'solargis-mvt', sourceLayer: 'modules', id: selectedModuleMvtId },
+        { source: 'solargis-mvt', sourceLayer: MVT_SOURCE_LAYER, id: selectedModuleMvtId },
         { selected: false }
       );
     } catch (_) {}
@@ -487,7 +496,7 @@ export function highlight_module_mvt(mvtId) {
   selectedModuleMvtId = id;
   try {
     mapInstance.setFeatureState(
-      { source: 'solargis-mvt', sourceLayer: 'modules', id },
+      { source: 'solargis-mvt', sourceLayer: MVT_SOURCE_LAYER, id },
       { selected: true }
     );
   } catch (_) {}

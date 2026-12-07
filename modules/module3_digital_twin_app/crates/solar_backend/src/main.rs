@@ -206,15 +206,25 @@ async fn main() -> anyhow::Result<()> {
         cache_hits: Arc::new(AtomicU64::new(0)),
     };
 
-    // Phục vụ trực tiếp các file tĩnh `.pmtiles` tại route `/tiles` (ưu tiên `TILES_DIR`, fallback `crates/solar_frontend/public/tiles` hoặc `data/artifacts`)
+    // Phục vụ trực tiếp các file tĩnh `.pmtiles` tại route `/tiles` (ưu tiên `TILES_DIR`,
+    // sau đó chọn thư mục thực sự có chứa ít nhất 1 file `.pmtiles` để tránh thư mục rỗng `.gitkeep`)
     let tiles_dir = std::env::var("TILES_DIR").unwrap_or_else(|_| {
         for candidate in &[
-            "crates/solar_frontend/public/tiles",
             "../../data/artifacts",
+            "crates/solar_frontend/public/tiles",
             "/app/data/artifacts",
         ] {
-            if std::path::Path::new(candidate).exists() {
-                return candidate.to_string();
+            if let Ok(entries) = std::fs::read_dir(candidate) {
+                let has_pmtiles = entries.flatten().any(|e| {
+                    e.path()
+                        .extension()
+                        .and_then(|ext| ext.to_str())
+                        .map(|ext| ext.eq_ignore_ascii_case("pmtiles"))
+                        .unwrap_or(false)
+                });
+                if has_pmtiles {
+                    return candidate.to_string();
+                }
             }
         }
         "../../data/artifacts".to_string()
