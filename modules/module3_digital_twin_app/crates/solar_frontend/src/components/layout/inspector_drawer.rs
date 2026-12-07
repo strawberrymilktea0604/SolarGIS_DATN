@@ -1,0 +1,456 @@
+//! Right Inspector Drawer (384px, Mặc định ẩn, mở khi chọn 1 tấm pin trên WebGL)
+
+use leptos::*;
+use solar_shared::{QcReviewRequest, QcStatus};
+use wasm_bindgen_futures::spawn_local;
+
+use crate::api;
+use crate::components::domain::coa_badge::{CoaBadge, QcStatusBadge};
+use crate::components::domain::dual_crop_viewer::DualCropViewer;
+use crate::components::icons::{IconCheck, IconCopy, IconCrosshair, IconX};
+use crate::components::primitives::{fault_class_vi, DataRow, EmptyState, KpiCell, SectionHeader, SkeletonPanel};
+use crate::map_bridge::{
+    clear_selected_module_highlight, copy_text_to_clipboard, fly_to_lng_lat,
+    upsert_single_module_state,
+};
+use crate::state::{fault_class_from_str, AppSignals};
+
+#[component]
+pub fn RightInspectorDrawer() -> impl IntoView {
+    let signals = expect_context::<AppSignals>();
+
+    let reviewer_note = create_rw_signal(String::new());
+    let show_reassign_input = create_rw_signal(false);
+    let corrected_module_id = create_rw_signal(String::new());
+    let qc_submitting = create_rw_signal(false);
+    let qc_feedback = create_rw_signal::<Option<String>>(None);
+    let copied_flash = create_rw_signal(false);
+
+    // Tự động nạp chi tiết 7 bảng từ PostGIS mỗi khi đổi tấm pin đang chọn
+    create_effect(move |_| {
+        let sel_opt = signals.selected_module.get();
+        let camp_opt = signals.selected_campaign_id.get();
+        qc_feedback.set(None);
+        show_reassign_input.set(false);
+        corrected_module_id.set(String::new());
+
+        let Some(sel) = sel_opt else {
+            signals.module_detail.set(None);
+            signals.module_detail_error.set(None);
+            return;
+        };
+
+        // Dùng module_id (hoặc fallback sang mvt_id nếu được click từ QC queue)
+        let lookup_key = if sel.module_id.trim().is_empty() {
+            sel.mvt_id.to_string()
+        } else {
+            sel.module_id.clone()
+        };
+
+        signals.module_detail_loading.set(true);
+        signals.module_detail_error.set(None);
+
+        spawn_local(async move {
+            match api::fetch_module_detail(&lookup_key, camp_opt).await {
+                Ok(detail) => {
+                    if let Some(ref insp) = detail.inspection {
+                        reviewer_note.set(insp.reviewer_note.clone().unwrap_or_default());
+                    } else {
+                        reviewer_note.set(String::new());
+                    }
+                    signals.module_detail.set(Some(detail));
+                }
+                Err(e) => {
+                    signals.module_detail_error.set(Some(e));
+                    signals.module_detail.set(None);
+                }
+            }
+            signals.module_detail_loading.set(false);
+        });
+    });
+
+    let close_drawer = move |_| {
+        signals.selected_module.set(None);
+        clear_selected_module_highlight();
+    };
+
+    let submit_qc = move |target_status: QcStatus| {
+        let Some(detail) = signals.module_detail.get_untracked() else {
+            return;
+        };
+        let Some(insp) = detail.inspection else {
+            return;
+        };
+        if matches!(target_status, QcStatus::HumanCorrected)
+            && corrected_module_id.get_untracked().trim().is_empty()
+        {
+            qc_feedback.set(Some("Vui lòng nhập module_id cần gán lại.".to_string()));
+            return;
+        }
+
+        qc_submitting.set(true);
+        qc_feedback.set(None);
+
+        let log_id = insp.log_id;
+        let payload = QcReviewRequest {
+            qc_status: target_status,
+            corrected_module_id: if matches!(target_status, QcStatus::HumanCorrected) {
+                Some(corrected_module_id.get_untracked().trim().to_string())
+            } else {
+                None
+            },
+            reviewer_note: {
+                let note = reviewer_note.get_untracked().trim().to_string();
+                if note.is_empty() { None } else { Some(note) }
+            },
+        };
+        let mod_id_now = detail.module.module_id.clone();
+        let camp_opt = signals.selected_campaign_id.get_untracked();
+
+        spawn_local(async move {
+            match api::patch_qc_review(log_id, &payload).await {
+                Ok(resp) => {
+                    // Đồng bộ tức thì mọi tấm pin bị ảnh hưởng lên WebGL không cần tải lại bản đồ
+                    for aff in &resp.affected_modules {
+                        upsert_single_module_state(
+                            aff.mvt_id as f64,
+                            aff.iec_coa_class,
+                            &aff.fault_class,
+                            &aff.om_priority,
+                        );
+                    }
+                    // Cập nhật fault_cache trong RAM WASM
+                    signals.fault_cache.update(|cache| {
+                        for aff in &resp.affected_modules {
+                            if let Some(entry) = cache.iter_mut().find(|x| x.mvt_id == aff.mvt_id) {
+                                entry.iec_coa_class = aff.iec_coa_class;
+                                entry.fault_class = fault_class_from_str(&aff.fault_class);
+                                entry.qc_status = resp.qc_status;
+                            }
+                        }
+                    });
+
+                    // Làm mới hồ sơ module
+                    if let Ok(fresh) = api::fetch_module_detail(&mod_id_now, camp_opt).await {
+                        signals.module_detail.set(Some(fresh));
+                    }
+                    show_reassign_input.set(false);
+                    qc_feedback.set(Some(format!(
+                        "Đã lưu QC & đồng bộ {} tấm pin lên WebGL.",
+                        resp.affected_modules.len()
+                    )));
+                }
+                Err(e) => {
+                    qc_feedback.set(Some(format!("Lỗi lưu QC: {}", e)));
+                }
+            }
+            qc_submitting.set(false);
+        });
+    };
+
+    view! {
+        <Show when=move || signals.selected_module.get().is_some()>
+            <aside class="right-inspector-drawer" aria-label="Hồ sơ chi tiết tấm pin">
+                // Header
+                <div class="panel-header">
+                    <div style="display: flex; align-items: center; gap: 8px; min-width: 0;">
+                        <span class="text-overline">"Hồ sơ Module"</span>
+                        <span class="text-mono-sm" style="color: var(--accent-info); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
+                            {move || {
+                                if let Some(d) = signals.module_detail.get() {
+                                    d.module.module_id
+                                } else if let Some(s) = signals.selected_module.get() {
+                                    s.module_id
+                                } else {
+                                    String::new()
+                                }
+                            }}
+                        </span>
+                    </div>
+
+                    <div style="display: flex; align-items: center; gap: 2px;">
+                        <button
+                            class="btn-ghost"
+                            title="Sao chép module_id"
+                            on:click=move |_| {
+                                let id = signals
+                                    .module_detail
+                                    .get_untracked()
+                                    .map(|d| d.module.module_id)
+                                    .or_else(|| signals.selected_module.get_untracked().map(|s| s.module_id))
+                                    .unwrap_or_default();
+                                copy_text_to_clipboard(&id);
+                                copied_flash.set(true);
+                            }
+                        >
+                            {move || if copied_flash.get() {
+                                view! { <IconCheck size=13 /> }.into_view()
+                            } else {
+                                view! { <IconCopy size=13 /> }.into_view()
+                            }}
+                        </button>
+                        <button
+                            class="btn-ghost"
+                            title="Phóng tới tấm pin"
+                            on:click=move |_| {
+                                if let Some(d) = signals.module_detail.get_untracked() {
+                                    fly_to_lng_lat(d.module.lon, d.module.lat, 20.2);
+                                } else if let Some(s) = signals.selected_module.get_untracked() {
+                                    fly_to_lng_lat(s.lng, s.lat, 20.2);
+                                }
+                            }
+                        >
+                            <IconCrosshair size=14 />
+                        </button>
+                        <button class="btn-ghost" title="Đóng Inspector (Esc)" on:click=close_drawer>
+                            <IconX size=15 />
+                        </button>
+                    </div>
+                </div>
+
+                <div class="panel-scroll">
+                    {move || {
+                        if signals.module_detail_loading.get() {
+                            return view! {
+                                <div class="panel-section">
+                                    <SkeletonPanel rows=6 />
+                                </div>
+                            }.into_view();
+                        }
+
+                        let detail_opt = signals.module_detail.get();
+                        let sel_opt = signals.selected_module.get();
+
+                        let (mod_id, mvt_id, block_code, string_code, row_id, pin_idx, coa_val, fault_val, recovered) =
+                            if let Some(ref d) = detail_opt {
+                                (
+                                    d.module.module_id.clone(),
+                                    d.module.mvt_id,
+                                    d.module.block_code.clone(),
+                                    d.module.string_code.clone(),
+                                    d.module.row_id,
+                                    d.module.pin_index,
+                                    d.inspection.as_ref().map(|i| i.iec_coa_class).unwrap_or(d.module.current_coa_class),
+                                    d.inspection.as_ref().map(|i| i.fault_class.clone()).unwrap_or_else(|| d.module.current_health_status.clone()),
+                                    d.module.is_distorted_recovered,
+                                )
+                            } else if let Some(ref s) = sel_opt {
+                                (
+                                    s.module_id.clone(),
+                                    s.mvt_id,
+                                    s.block_code.clone(),
+                                    s.string_code.clone(),
+                                    s.row_id,
+                                    s.pin_index,
+                                    s.coa_class,
+                                    s.fault_class.clone(),
+                                    false,
+                                )
+                            } else {
+                                return view! { <div></div> }.into_view();
+                            };
+
+                        let insp_opt = detail_opt.as_ref().and_then(|d| d.inspection.clone());
+                        let history = detail_opt.as_ref().map(|d| d.history.clone()).unwrap_or_default();
+
+                        view! {
+                            // Phần 1: Định vị & Phân hạng IEC CoA
+                            <div class="panel-section">
+                                <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px;">
+                                    <CoaBadge coa_class=Signal::derive(move || coa_val) />
+                                    {match &insp_opt {
+                                        Some(insp) => {
+                                            let st = insp.qc_status.clone();
+                                            view! { <QcStatusBadge qc_status=Signal::derive(move || st.clone()) /> }.into_view()
+                                        }
+                                        None => view! { <span class="qc-badge verified">"HEALTHY"</span> }.into_view(),
+                                    }}
+                                </div>
+
+                                <DataRow label="MVT Feature ID" value=format!("#{}", mvt_id) />
+                                <DataRow label="Block / String" value=format!("{} · {}", block_code, string_code) />
+                                <DataRow label="Vị trí bàn pin" value=format!("Hàng {} · Pin #{}", row_id, pin_idx) />
+                                <DataRow
+                                    label="Hình thái lỗi"
+                                    value=fault_class_vi(&fault_val)
+                                    tone_color=if coa_val == 3 { "var(--coa-3)" } else if coa_val == 2 { "var(--coa-2)" } else { "var(--coa-1)" }
+                                />
+                                {recovered.then(|| view! {
+                                    <DataRow label="Phục hồi méo hình" value="Đã nội suy PCA" tone_color="var(--accent-info)" />
+                                })}
+                            </div>
+
+                            // Phần 2: Dual-Crop Thermal IR vs RGB
+                            <div class="panel-section">
+                                <SectionHeader
+                                    title="Ảnh cắt song song (Dual-Crop)"
+                                    meta=insp_opt.as_ref().map(|i| format!("Conf {:.0}%", i.confidence * 100.0)).unwrap_or_default()
+                                />
+                                {
+                                    let t_url = insp_opt.as_ref().and_then(|i| i.crop_thermal_url.clone());
+                                    let r_url = insp_opt.as_ref().and_then(|i| i.crop_rgb_url.clone());
+                                    let bbox = insp_opt.as_ref().map(|i| i.bbox_thermal_px.clone());
+                                    let tmax = insp_opt.as_ref().map(|i| i.temp_max_c);
+                                    let m_id = mod_id.clone();
+                                    view! {
+                                        <DualCropViewer
+                                            thermal_url=Signal::derive(move || t_url.clone())
+                                            rgb_url=Signal::derive(move || r_url.clone())
+                                            bbox_thermal_px=Signal::derive(move || bbox.clone())
+                                            temp_max_c=Signal::derive(move || tmax)
+                                            module_id=Signal::derive(move || m_id.clone())
+                                        />
+                                    }
+                                }
+                            </div>
+
+                            // Phần 3 & 4 & 5: Thông số nhiệt học, Đối sánh hình học & QC (nếu có log kiểm tra)
+                            {match insp_opt {
+                                Some(insp) => view! {
+                                    <div class="panel-section">
+                                        <SectionHeader title="Đo lường Radiometric & IEC" meta=insp.campaign_name.clone() />
+                                        <div class="kpi-grid-2" style="margin-bottom: 8px;">
+                                            <KpiCell label="Tmax điểm nóng" value=format!("{:.1} C", insp.temp_max_c) accent="var(--coa-3)" />
+                                            <KpiCell label="Tref trung vị dãy" value=format!("{:.1} C", insp.temp_median_ref_c) />
+                                            <KpiCell label="ΔT đo thực tế" value=format!("+{:.1} C", insp.temp_delta_measured_c) accent="var(--coa-2)" />
+                                            <KpiCell
+                                                label="ΔT chuẩn 1.000 W/m2"
+                                                value=format!("+{:.1} C", insp.temp_delta_norm_1000wm2_c)
+                                                accent=if insp.iec_coa_class == 3 { "var(--coa-3)" } else { "var(--coa-2)" }
+                                            />
+                                        </div>
+                                        <DataRow
+                                            label="Điều kiện bay UAV"
+                                            value=format!("G {:.0} W/m2 · Wind {:.1} m/s · E={:.2}", insp.irradiance_wm2, insp.wind_speed_ms, insp.emissivity)
+                                        />
+                                    </div>
+
+                                    <div class="panel-section">
+                                        <SectionHeader title="Độ tin cậy & Neo Dải bay" meta=insp.anchoring_mode.clone() />
+                                        <DataRow
+                                            label="Spatial IoU"
+                                            value=insp.spatial_iou.map(|v| format!("{:.3}", v)).unwrap_or_else(|| "N/A".to_string())
+                                        />
+                                        <DataRow
+                                            label="Sai số tâm (Centroid Err)"
+                                            value=insp.centroid_error_cm.map(|v| format!("{:.1} cm", v)).unwrap_or_else(|| "N/A".to_string())
+                                        />
+                                        <DataRow
+                                            label="Hungarian Margin"
+                                            value=insp.hungarian_margin.map(|v| format!("{:.3}", v)).unwrap_or_else(|| "N/A".to_string())
+                                        />
+                                        <DataRow
+                                            label="Số ảnh quan sát"
+                                            value=format!("{} khung hình · O&M {}", insp.observation_count, insp.om_priority)
+                                        />
+                                    </div>
+
+                                    <div class="panel-section">
+                                        <SectionHeader title="Phê duyệt Hậu kiểm QC" meta="PATCH PostGIS" />
+                                        <div class="form-field" style="margin-bottom: 8px;">
+                                            <label class="form-label">"Ghi chú kỹ sư O&M"</label>
+                                            <input
+                                                type="text"
+                                                class="control-input"
+                                                placeholder="VD: Đã kiểm tra thực địa, xác nhận cháy diode..."
+                                                prop:value=move || reviewer_note.get()
+                                                on:input=move |ev| reviewer_note.set(event_target_value(&ev))
+                                            />
+                                        </div>
+
+                                        <Show when=move || show_reassign_input.get()>
+                                            <div class="form-field" style="margin-bottom: 8px;">
+                                                <label class="form-label">"Module ID đúng cần gán lại"</label>
+                                                <input
+                                                    type="text"
+                                                    class="control-input tabular-mono"
+                                                    placeholder="VD: TN19-B01-S02-R1-P05"
+                                                    prop:value=move || corrected_module_id.get()
+                                                    on:input=move |ev| corrected_module_id.set(event_target_value(&ev))
+                                                />
+                                            </div>
+                                        </Show>
+
+                                        <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px;">
+                                            <button
+                                                class="btn-qc-confirm"
+                                                disabled=move || qc_submitting.get()
+                                                on:click=move |_| submit_qc(QcStatus::HumanConfirmed)
+                                            >
+                                                "Xác nhận"
+                                            </button>
+
+                                            {move || if show_reassign_input.get() {
+                                                view! {
+                                                    <button
+                                                        class="btn-qc-correct"
+                                                        disabled=move || qc_submitting.get()
+                                                        on:click=move |_| submit_qc(QcStatus::HumanCorrected)
+                                                    >
+                                                        "Lưu gán lại"
+                                                    </button>
+                                                }.into_view()
+                                            } else {
+                                                view! {
+                                                    <button
+                                                        class="btn-qc-correct"
+                                                        disabled=move || qc_submitting.get()
+                                                        on:click=move |_| show_reassign_input.set(true)
+                                                    >
+                                                        "Gán lại ID"
+                                                    </button>
+                                                }.into_view()
+                                            }}
+
+                                            <button
+                                                class="btn-qc-reject"
+                                                disabled=move || qc_submitting.get()
+                                                on:click=move |_| submit_qc(QcStatus::QcRejected)
+                                            >
+                                                "Bác bỏ"
+                                            </button>
+                                        </div>
+
+                                        {move || qc_feedback.get().map(|msg| view! {
+                                            <div class="alert-banner info" style="margin-top: 8px;">{msg}</div>
+                                        })}
+                                    </div>
+                                }.into_view(),
+                                None => view! {
+                                    <div class="panel-section">
+                                        <EmptyState
+                                            title="Tấm pin bình thường (CoA 1)"
+                                            description="Không có bản ghi bất thường nhiệt trong module_inspection_logs cho đợt bay đang chọn."
+                                        />
+                                    </div>
+                                }.into_view(),
+                            }}
+
+                            // Lịch sử qua các đợt bay
+                            {(!history.is_empty()).then(|| view! {
+                                <div class="panel-section">
+                                    <SectionHeader title="Lịch sử kiểm tra nhiệt" meta=format!("{} đợt", history.len()) />
+                                    {history.into_iter().map(|h| {
+                                        view! {
+                                            <div class="kv-row" style="border-bottom: 1px solid var(--border-subtle); padding: 4px 0;">
+                                                <div>
+                                                    <div style="font-size: 12px; color: var(--text-primary);">{h.campaign_name}</div>
+                                                    <div style="font-size: 10px; color: var(--text-muted);">
+                                                        {format!("{} · {}", fault_class_vi(&h.fault_class), h.qc_status)}
+                                                    </div>
+                                                </div>
+                                                <span class="text-mono-sm" style=if h.iec_coa_class == 3 { "color: var(--coa-3);" } else { "color: var(--coa-2);" }>
+                                                    {format!("CoA {} (+{:.1}C)", h.iec_coa_class, h.temp_delta_norm_1000wm2_c)}
+                                                </span>
+                                            </div>
+                                        }
+                                    }).collect_view()}
+                                </div>
+                            })}
+                        }.into_view()
+                    }}
+                </div>
+            </aside>
+        </Show>
+    }
+}
