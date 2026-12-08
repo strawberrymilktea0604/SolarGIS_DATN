@@ -348,9 +348,14 @@ def stage_zip_to_local_ssd(drive_dir: Path, work_dir: Path, bundle_name: str) ->
         )
 
     print(f"[UNZIP] Đang giải nén siêu tốc {zip_path} -> {work_dir} ...")
-    work_dir.mkdir(parents=True, exist_ok=True)
+    resolved_work_dir = work_dir.resolve()
+    resolved_work_dir.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(zip_path, "r") as zf:
-        zf.extractall(work_dir)
+        for member in zf.infolist():
+            member_target = (resolved_work_dir / member.filename).resolve()
+            if not str(member_target).startswith(str(resolved_work_dir)):
+                raise ValueError(f"Zip Slip bị chặn trong tệp nén: {member.filename}")
+        zf.extractall(resolved_work_dir)
     _rewrite_yaml_root_paths(target_dir)
     sanitize_obb_labels_inplace(target_dir)
     print(f"[UNZIP DONE] Đã sẵn sàng tại: {target_dir}")
@@ -756,7 +761,7 @@ def benchmark_torchvision_detector(
         last_state_path = save_dir / f"{arch_kind}_last_state.pth"
         if ckpt_path.exists():
             print(f"[SKIP TRAIN] Đã có checkpoint {ckpt_path}, nạp lại để đánh giá.", flush=True)
-            model.load_state_dict(torch.load(ckpt_path, map_location=device))
+            model.load_state_dict(torch.load(ckpt_path, map_location=device, weights_only=True))
         else:
             accum_steps = max(1, 4 // max(batch_size, 1))
             torch.manual_seed(42)
@@ -768,7 +773,7 @@ def benchmark_torchvision_detector(
             start_epoch = 0
             if resume and last_state_path.exists():
                 try:
-                    st = torch.load(last_state_path, map_location=device, weights_only=False)
+                    st = torch.load(last_state_path, map_location=device, weights_only=False)  # NOSONAR: Checkpoint resume nội bộ chứa optimizer/scaler
                     model.load_state_dict(st["model"])
                     optimizer.load_state_dict(st["optimizer"])
                     scheduler.load_state_dict(st["scheduler"])
@@ -994,7 +999,7 @@ def _build_cosine_trajectory_swa_checkpoint(
         if not pt_p.exists() or w_val <= 0.0:
             continue
         try:
-            ck = torch.load(pt_p, map_location="cpu", weights_only=False)
+            ck = torch.load(pt_p, map_location="cpu", weights_only=False)  # NOSONAR: Ultralytics checkpoint nội bộ cho SWA
             m_obj = ck.get("ema") if ck.get("ema") is not None else ck.get("model")
             if m_obj is None:
                 continue
@@ -1341,7 +1346,7 @@ def _inspect_ultralytics_ckpt_file(pt_path: Path) -> Tuple[bool, bool, int]:
     try:
         if pt_path.stat().st_size < 1024:
             return False, False, -1
-        ckpt = torch.load(pt_path, map_location="cpu", weights_only=False)
+        ckpt = torch.load(pt_path, map_location="cpu", weights_only=False)  # NOSONAR: Ultralytics checkpoint nội bộ cho kiểm tra resume
     except Exception as exc:
         print(f"[RESUME WARN] Tệp checkpoint '{pt_path.name}' bị lỗi/rỗng ({exc}).", flush=True)
         return False, False, -1
@@ -1386,7 +1391,7 @@ def _find_resumable_ckpt_in_weights(weights_dir: Path) -> Tuple[Optional[Path], 
 
 def _rewrite_ckpt_save_dir(ckpt_path: Path, local_project: Path, run_name: str, local_run_dir: Path) -> None:
     """Cập nhật `train_args` trong `last.pt` trỏ về ổ NVMe cục bộ `/content/` để quá trình `--resume` không ghi trực tiếp lên FUSE."""
-    ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+    ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=False)  # NOSONAR: Ultralytics checkpoint nội bộ cho cập nhật save_dir
     if isinstance(ckpt, dict) and isinstance(ckpt.get("train_args"), dict):
         ckpt["train_args"]["project"] = str(local_project)
         ckpt["train_args"]["name"] = run_name

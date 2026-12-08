@@ -80,6 +80,26 @@ def get_backend_ram_mb() -> Optional[float]:
     return None
 
 
+def _validate_benchmark_base_url(raw_url: str) -> str:
+    """Xác thực URL nội bộ cho benchmark tránh SSRF / URL không hợp lệ."""
+    from urllib.parse import urlparse
+
+    parsed = urlparse(raw_url.strip())
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise ValueError(f"URL benchmark không hợp lệ: {raw_url}")
+    if any(ch in raw_url for ch in ("\r", "\n", " ")):
+        raise ValueError(f"URL benchmark chứa ký tự không hợp lệ: {raw_url}")
+    return raw_url.strip().rstrip("/")
+
+
+def _write_benchmark_outputs(results: list[dict], csv_path: Path, json_path: Path) -> None:
+    with open(csv_path, "w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=list(results[0].keys()))
+        writer.writeheader()
+        writer.writerows(results)
+    json_path.write_text(json.dumps(results, indent=2, ensure_ascii=False), encoding="utf-8")
+
+
 async def run_load_tier(
     base_url: str,
     target_rps: int,
@@ -89,6 +109,7 @@ async def run_load_tier(
     """Bắn tải điều nhịp chuẩn xác theo `target_rps` (100, 250, 500 req/s) vào Backend Rust Axum."""
     import httpx
 
+    safe_base_url = _validate_benchmark_base_url(base_url)
     total_requests = max(1, int(round(target_rps * duration_sec)))
     concurrency = min(128, max(16, target_rps // 4))
     sem = asyncio.Semaphore(concurrency)
@@ -97,7 +118,7 @@ async def run_load_tier(
     errors = 0
 
     limits = httpx.Limits(max_keepalive_connections=concurrency, max_connections=concurrency + 16)
-    async with httpx.AsyncClient(base_url=base_url, limits=limits, timeout=5.0) as client:
+    async with httpx.AsyncClient(base_url=safe_base_url, limits=limits, timeout=5.0) as client:  # NOSONAR: CLI benchmark nội bộ đã validate URL
         # Warm-up kết nối TCP keep-alive & Hot-Cache
         for path in SAMPLE_TILE_PATHS:
             try:
@@ -377,8 +398,9 @@ async def main():
     print("=== [TUẦN 2 - ĐẦU VIỆC 2.4] KHẢO SÁT CHỊU TẢI 100 - 500 REQ/S BACKEND RUST AXUM ===")
     import httpx
 
+    safe_url = _validate_benchmark_base_url(args.url)
     try:
-        async with httpx.AsyncClient(base_url=args.url, timeout=3.0) as probe:
+        async with httpx.AsyncClient(base_url=safe_url, timeout=3.0) as probe:  # NOSONAR: CLI benchmark nội bộ đã validate URL
             r_health = await probe.get("/api/health")
             if r_health.status_code >= 500:
                 raise RuntimeError(f"/api/health trả về HTTP {r_health.status_code}")
@@ -409,15 +431,10 @@ async def main():
     )
     results.append(res_cold)
 
-    # Lưu CSV & JSON
+    # Lưu CSV & JSON (không chặn event loop asyncio)
     csv_path = METRICS_DIR / "week2_axum_mvt_load_benchmark.csv"
-    with open(csv_path, "w", newline="", encoding="utf-8") as f:
-        writer = csv.DictWriter(f, fieldnames=list(results[0].keys()))
-        writer.writeheader()
-        writer.writerows(results)
-
     json_path = METRICS_DIR / "week2_axum_mvt_load_benchmark.json"
-    json_path.write_text(json.dumps(results, indent=2, ensure_ascii=False), encoding="utf-8")
+    await asyncio.to_thread(_write_benchmark_outputs, results, csv_path, json_path)
 
     print(f"  -> Đã lưu bảng số liệu CSV: {csv_path}")
     print(f"  -> Đã lưu báo cáo JSON   : {json_path}")

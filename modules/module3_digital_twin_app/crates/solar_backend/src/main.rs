@@ -209,27 +209,38 @@ async fn main() -> anyhow::Result<()> {
 
     // Phục vụ trực tiếp các file tĩnh `.pmtiles` tại route `/tiles` (ưu tiên `TILES_DIR`,
     // sau đó chọn thư mục thực sự có chứa ít nhất 1 file `.pmtiles` để tránh thư mục rỗng `.gitkeep`)
-    let tiles_dir = std::env::var("TILES_DIR").unwrap_or_else(|_| {
-        for candidate in &[
-            "../../data/artifacts",
-            "crates/solar_frontend/public/tiles",
-            "/app/data/artifacts",
-        ] {
-            if let Ok(entries) = std::fs::read_dir(candidate) {
-                let has_pmtiles = entries.flatten().any(|e| {
-                    e.path()
-                        .extension()
-                        .and_then(|ext| ext.to_str())
-                        .map(|ext| ext.eq_ignore_ascii_case("pmtiles"))
-                        .unwrap_or(false)
-                });
-                if has_pmtiles {
-                    return candidate.to_string();
+    let tiles_dir = match std::env::var("TILES_DIR") {
+        Ok(val) => val,
+        Err(_) => {
+            let mut chosen = "../../data/artifacts".to_string();
+            for candidate in &[
+                "../../data/artifacts",
+                "crates/solar_frontend/public/tiles",
+                "/app/data/artifacts",
+            ] {
+                if let Ok(mut entries) = tokio::fs::read_dir(candidate).await {
+                    let mut has_pmtiles = false;
+                    while let Ok(Some(entry)) = entries.next_entry().await {
+                        let is_pm = entry
+                            .path()
+                            .extension()
+                            .and_then(|ext| ext.to_str())
+                            .map(|ext| ext.eq_ignore_ascii_case("pmtiles"))
+                            .unwrap_or(false);
+                        if is_pm {
+                            has_pmtiles = true;
+                            break;
+                        }
+                    }
+                    if has_pmtiles {
+                        chosen = (*candidate).to_string();
+                        break;
+                    }
                 }
             }
+            chosen
         }
-        "../../data/artifacts".to_string()
-    });
+    };
     tracing::info!("Serving static PMTiles/Raster tiles from '{}' at /tiles", tiles_dir);
 
     let app = Router::new()

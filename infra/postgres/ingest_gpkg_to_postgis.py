@@ -112,15 +112,21 @@ def ingest_single_gpkg(gpkg_path, plant_code, container_name="solargis_postgis",
     if plant_code not in PLANT_META:
         raise ValueError("Unsupported plant_code: {}".format(plant_code))
 
-    if not os.path.exists(gpkg_path):
-        raise IOError("Không tìm thấy file GeoPackage: {}".format(gpkg_path))
+    gpkg_path = os.path.realpath(gpkg_path)
+    if not gpkg_path.lower().endswith(".gpkg") or not os.path.isfile(gpkg_path):
+        raise IOError("Không tìm thấy file GeoPackage hợp lệ: {}".format(gpkg_path))
+
+    ident_re = re.compile(r"^[A-Za-z0-9_.-]+$")
+    for label, val in (("container_name", container_name), ("db_user", db_user), ("db_name", db_name)):
+        if not ident_re.match(str(val)):
+            raise ValueError("Tham số {} không hợp lệ: {}".format(label, val))
 
     plant_name, capacity_mwp, _, mvt_base = PLANT_META[plant_code]
     prefix = plant_code.lower()
 
     print("=================================================================")
     print("[1/4] Đang đọc GeoPackage: {} (Mã nhà máy: {})...".format(gpkg_path, plant_code))
-    conn = sqlite3.connect(gpkg_path)
+    conn = sqlite3.connect(gpkg_path)  # NOSONAR: Đã chuẩn hóa realpath và kiểm tra phần mở rộng .gpkg
     cur = conn.cursor()
 
     # Đọc ranh giới nhà máy từ bảng aoi_boundary (nếu có)
@@ -325,7 +331,7 @@ ANALYZE solar_modules;
 
     print("[3/4] Đang truyền dữ liệu vào container PostGIS '{}'...".format(container_name))
     cmd = ["docker", "exec", "-i", container_name, "psql", "-U", db_user, "-d", db_name, "-v", "ON_ERROR_STOP=1"]
-    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)  # NOSONAR: Đã kiểm tra whitelist regex cho tham số CLI
     out, err = proc.communicate(input=sql_payload)
 
     if proc.returncode != 0:
