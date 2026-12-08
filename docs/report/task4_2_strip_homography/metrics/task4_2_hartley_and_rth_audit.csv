@@ -1,0 +1,7 @@
+scenario_id,plant_code,n_frames,n_anchors,anchoring_mode,cond_raw_median,cond_hartley_median,cond_improvement_ratio,raw_dlt_rmse_cm,hartley_dlt_rmse_cm,step2_4dof_openloop_rmse_cm,step2_6dof_openloop_rmse_cm,uni_rth_rmse_cm,uni_rth_qc_pending_frames,uni_rth_rtk_clamped_frames,mean_aisle_intrusion_pct,mean_gpkg_hole_pct,cross_frame_id_agreement_pct,strip_closure_error_m,neg_space_corrected_frames,bidir_qc_pending_frames,ms_per_frame
+TN19_31M,TN19,23,5,BIDIRECTIONAL,4.4752e+11,3.484,1.2846e+11,117.76,13.134,67.581,70.509,144.281,23,22,5.19,12.3,88.79,16.273,8,4,234.51
+TN19_35M,TN19,22,3,BIDIRECTIONAL,3.9709e+11,3.678,1.0797e+11,48.57,22.36,59.01,72.525,709.723,21,21,12.55,16.54,81.07,15.073,2,11,265.7
+TN19_42M,TN19,18,5,BIDIRECTIONAL,3.5878e+11,3.262,1.0999e+11,76.516,12.937,89.054,107.809,215.864,17,17,1.02,1.82,77.46,10.185,5,0,395.09
+TNDL_34M,TNDL,20,3,BIDIRECTIONAL,8.1707e+11,3.371,2.4235e+11,379.349,15.265,67.794,102.495,35.054,19,19,7.02,10.96,55.94,26.006,0,3,225.68
+TT12_39M,TT12,15,4,BIDIRECTIONAL,5.4623e+11,3.951,1.3824e+11,140.08,42.114,111.8,112.294,350.116,15,13,16.19,16.22,53.67,5.748,3,9,328.5
+BIM2_30M,BIM2,22,5,BIDIRECTIONAL,3.9446e+11,2.951,1.3367e+11,132.211,44.627,110.13,140.297,439.237,22,0,0.33,0.3,65.02,2.497,9,0,195.0

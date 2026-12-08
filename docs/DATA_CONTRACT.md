@@ -166,7 +166,7 @@ class SpatialGridIndex:
 ```
 
 ### 3.2. Quy tắc Chống đứt gãy Dải bay trong `Bidirectional Strip Anchoring` (Bản vá kỹ thuật #2)
-- **Chế độ chuẩn (`BIDIRECTIONAL`):** Khi dải ảnh có $\ge 2$ điểm neo biên (`start_anchor` và `end_anchor`, hoặc `mid_strip_anchor` khi bay qua đường nội bộ giữa 2 Block `AISLE_GAP_EDGE`) $\rightarrow$ thực hiện nội suy song phương biến đổi cứng `4-DoF Similarity / 6-DoF Affine` liên khung kết hợp kẹp tâm RTK ($\pm 10\text{ cm}$).
+- **Chế độ chuẩn (`BIDIRECTIONAL`):** Khi dải ảnh có $\ge 2$ điểm neo biên (`start_anchor` và `end_anchor`, hoặc `mid_strip_anchor` khi bay qua đường nội bộ giữa 2 Block `AISLE_GAP_EDGE`) $\rightarrow$ thực hiện nội suy song phương biến đổi cứng `4-DoF Similarity / 6-DoF Affine` liên khung kết hợp hàng rào an toàn RTK ($\pm 45\text{ cm}$ để bảo toàn độ mượt nội suy hai đầu mà không ghì lệch cục bộ khi bay nghiêng/chênh cao độ mặt đất).
 - **Chế độ suy giảm an toàn (`UNIDIRECTIONAL_RTK_CLAMPED`):** Khi drone ngắt dải về thay pin (RTH) khiến chỉ 1 đầu thấy biên lối đi $\rightarrow$ lan truyền `4-DoF Similarity` từ đầu có biên kết hợp kẹp cứng bán kính sai số RTK (`rtk_fix_flag == 50`, $\pm 10\text{ cm}$). Nếu `rtk_fix_flag != 50` (Float/Single) hoặc độ lệch tích lũy $> 35\text{ cm}$, tự động ép trạng thái `qc_status = 'PENDING_QC'`.
 
 ---
@@ -189,6 +189,7 @@ class SpatialGridIndex:
   "plant_code": "TN19",
   "uav_camera_model": "DJI_ZH20T",
   "strip_id": "TN19_20260411_31M_STRIP_04",
+  "is_final_strip": true,
   "env_params": {
     "irradiance_wm2": 845.0,
     "wind_speed_ms": 3.2,
@@ -226,6 +227,7 @@ class SpatialGridIndex:
   ]
 }
 ```
+*(Ghi chú bổ sung Tuần 5: Trường tùy chọn `"is_final_strip"` mặc định `false`; khi `true` trên dải bay cuối cùng của đợt bay, Python Worker tự động gọi `reconcile_latest_campaign_solar_modules()` để đối soát reset các tấm đã sửa chữa lành từ đợt bay cũ về `NORMAL / CoA 1` và cập nhật `flight_campaigns.status = 'COMPLETED'`. Ảnh cắt lỗi RGB/Nhiệt được Worker lưu theo quy ước `/data/crops/{campaign_id}/{module_id}_{fault_class}_{rgb|thermal}.jpg` để `solar_backend` phục vụ tĩnh cho Inspector Drawer.)*
 
 ### 4.3. JSON Schema Sự kiện trả về: `pubsub:solargis:campaign_events`
 Sau khi Python Worker UPSERT kết quả vào `module_inspection_logs` (kích hoạt Trigger PostGIS), Worker `PUBLISH` gói tin siêu nhẹ sau để Rust Axum chuyển tiếp ngay qua SSE lên trình duyệt gọi `map.setFeatureState`:
