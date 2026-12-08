@@ -94,7 +94,6 @@ env/
 **/.stage/
 **/dist/
 **/*.rs.bk
-Cargo.lock
 
 # Node.js / Next.js & UI Prototypes (Google AI Studio scratch/duplicate assets)
 **/node_modules/

@@ -755,7 +755,7 @@ def main() -> None:
         "m4_beats_m3_match_rate": m4_all["match_rate_pct"] >= m3_all["match_rate_pct"],
         "m4_beats_m3_on_31m": lookup[("M4_MultiAltH_Dewarp_PK", "31M")]["match_rate_pct"]
         > lookup[("M3_FixedH_Dewarp_PK", "31M")]["match_rate_pct"],
-        "m2_no_pk_collapses_as_expected": m2_all["match_rate_pct"] == 0.0,
+        "m2_no_pk_collapses_as_expected": math.isclose(m2_all["match_rate_pct"], 0.0, abs_tol=1e-9),
         "dist_to_image_center_valid": all(
             0.0 <= m.dist_to_image_center_px <= 2600.0 for m in all_m4_matches
         ),
