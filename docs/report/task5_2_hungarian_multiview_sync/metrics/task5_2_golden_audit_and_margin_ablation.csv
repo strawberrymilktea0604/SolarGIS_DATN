@@ -1,0 +1,6 @@
+method,n_golden,margin_threshold,overall_top1_acc_pct,auto_verified_count,auto_verified_top1_acc_pct,pending_qc_count,pending_qc_rate_pct,aliasing_rate_pct,global_duplicate_conflict_rate_pct,aliasing_rate_auto_pct,aliasing_rate_all_pct,errors_caught_by_qc
+Greedy_Nearest_Neighbor,40,0.0,60.0,37,64.86,3,7.5,32.5,5.706,32.5,32.5,0
+Pruned_Hungarian_margin_0.05,40,0.05,60.0,27,81.48,13,32.5,18.52,0.0,18.52,32.5,11
+Pruned_Hungarian_margin_0.10,40,0.1,60.0,27,81.48,13,32.5,18.52,0.0,18.52,32.5,11
+Pruned_Hungarian_margin_0.15,40,0.15,60.0,27,81.48,13,32.5,18.52,0.0,18.52,32.5,11
+Pruned_Hungarian_margin_0.20,40,0.2,60.0,27,81.48,13,32.5,18.52,0.0,18.52,32.5,11

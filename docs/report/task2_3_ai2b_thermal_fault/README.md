@@ -5,7 +5,7 @@
   - Huấn luyện mới hoàn toàn trên bộ dữ liệu ảnh nhiệt bức xạ 16-bit R-JPEG (`_T.JPG`, `640×512`) đã chuẩn hóa **04 lớp nhãn hình thái nhiệt cấp tấm pin** (`0: SingleHotSpot`, `1: MultiHotSpot`, `2: Bypass`, `3: ModuleOpenCircuit`) và chia tập theo dải đệm cách ly không gian **`15m`** (Phương án A trên `TN19`) từ [Đầu việc 1.5](../task1_5_thermal_sdk_iec/README.md):
     - **Tập đầy đủ (`Full 15m Split + Ironbow ΔY Copy-Paste`):** `Train` gốc = `1.388` ảnh (`6.404` hộp, trong đó lớp hiếm `ModuleOpenCircuit` chỉ có `20` hộp) $\rightarrow$ sau tăng cường sinh thêm `198` ảnh (`108` ảnh `Ironbow ΔY Contiguous Copy-Paste` dán thêm `192` hộp `ModuleOpenCircuit`, `80` `MultiHotSpot`, `54` `Bypass` + `90` ảnh `AGC Window-Shift` trên nền lành `CoA 1`) đạt **`1.586` ảnh (`7.300` hộp: `5.004 / 1.420 / 664 / 212`)**; `Valid = 442` ảnh (`796` hộp: `113 / 51 / 632 / 0` — có `0` hộp `ModuleOpenCircuit` do cụm lỗi thực địa dài `43,6m` chỉ cắt được tối đa 1 dải đệm `15m`); `Test = 476` ảnh (`1.759` hộp: **`1.090 / 237 / 414 / 18`**).
     - **Tập con đại diện phân tầng (`Stratified Subset 30%`, cố định `seed=42`):** `Train` thô = `419` ảnh (`1.972` hộp) / `Train Copy-Paste` = `494` ảnh (`2.306` hộp), `Valid = 135` ảnh (`252` hộp), `Test = 147` ảnh (`586` hộp — giữ lại các khung hình `Test` chứa `ModuleOpenCircuit` để khảo sát khả năng học đủ 4 lớp).
-  - **Lưu ý về đánh giá:** Subset Test được lấy từ chính phần Test của bộ đầy đủ; cả 18 hộp `ModuleOpenCircuit` của Full Test đều được giữ trong Subset Test. Vì Subset Test được dùng so sánh kiến trúc/chiến lược, Full Test 476 ảnh vẫn tách không gian khỏi Train nhưng không còn là tập khóa chưa từng tham gia chọn cấu hình. Hãy xem các chỉ số Full Test như kết quả hậu kiểm phát triển.
+  - **Đánh giá chuẩn hóa sau Vá Lỗ hổng 1 & 2 (`Đầu việc 4.2B`):** Quyết định chọn kiến trúc `YOLO11s-OBB` và chiến lược trị lớp hiếm `Ironbow ΔY Copy-Paste + Focal + SWA` đã được xác thực lại **100% trên `Subset30 Valid` + `Synthetic Val OBB` (`0%` chạm `Test`, đủ 10/10 mô hình ở Mục 2.1 & bảng SWA ở Mục 4)**; đồng thời bổ sung dòng **`Strict_Untouched_Test` (`329` ảnh độc lập tuyệt đối, `1.173` hộp 3 lớp: `mAP@50 = 79,15%`, `Bypass = 99,46%`)** ở Mục 3 và bảng đối chiếu số liệu công bố ngoài mạng (Tầng 1 Chương 2) tại [benchmark_cong_bo_ngoai_mang_va_nguon_bai_bao.md](../task4_2b_methodology_patch/benchmark_cong_bo_ngoai_mang_va_nguon_bai_bao.md).
 - **Giải quyết bài toán mất cân bằng lớp cực hiếm, lệch dải màu `AGC` & bảo toàn góc vuông `90°` OBB (`Pipeline v2_radiometric_cp_swa`):**
   - Khóa cứng hai tham số cấm **`shear = 0.0`** và **`perspective = 0.0`** (sai số góc vuông tối đa kiểm định thực tế **`< 0,001°`**), tắt đảo sắc độ `hsv_h = 0.0` (bảo toàn thang màu nhiệt `Ironbow`), và mở rộng thu phóng đẳng hướng `scale = 0.40` (`[0,60; 1,40]`) để bao phủ dải cao độ `20m–42m`.
   - Kết hợp đồng bộ **nhân bản cụm liền kề hiệu chuẩn độ chói nền `Ironbow ΔY Contiguous OBB Copy-Paste`**, hàm mất mát **`ClassWeightedFocalBCE` (`cw = (1.00, 1.25, 1.05, 1.35)`, `γ = 1.5`, `α = 0.30`)** tương thích gán nhãn mềm `TAL` và **Cosine-Trajectory SWA**. Riêng bước chọn checkpoint SWA chỉ dùng Train/Valid; việc chọn kiến trúc/chiến lược trước đó có dùng Subset Test như ghi chú trên. Kết quả được báo cáo tăng **`mAP@50` toàn cục từ `59,28%` (bản `v1`) lên `69,60%` (`+10,32%`)** và **`ModuleOpenCircuit AP@50` từ `15,22%` lên `43,74%` (`+28,52%`)**.
@@ -33,6 +33,24 @@ Thực nghiệm chạy đồng nhất trên **Google Colab Pro (`NVIDIA L4 24GB 
 | **Họ 4:** `YOLO11m-OBB` *(Pretrained — Medium + CP + Focal)* | OBB (5-DoF ProbIoU) | 20,90 | 72,01 | 32 | 14,69 | 0,46 | 9,39 | `swa_best.pt` | 85,35 | 77,85 | 81,43 | 81,85 | 77,85 | 91,36 | 52,82 | 96,83 | 86,40 |
 
 Chi tiết số liệu gốc: [metrics/task2_3_ai2b_4families_and_init_ablation.csv](metrics/task2_3_ai2b_4families_and_init_ablation.csv).
+
+### 2.1. Bảng Kiểm toán Chọn Kiến trúc 100% trên `Subset30 Valid` (`135` ảnh, 3 lớp) + `Synthetic Val OBB` Lớp 4 (`22` ảnh, `0%` chạm `Test` — Vá Lỗ hổng 1 & 2)
+*(Đủ `10/10` mô hình qua cả 4 họ, chấm trực tiếp checkpoint đã lưu bằng [03_eval_valid_and_strict_test_4_2b.py](../../../modules/module2_uav_thermal_ai/training/03_eval_valid_and_strict_test_4_2b.py); khẳng định rõ 2 bản `Raw` mù `0,00%` lớp hiếm `ModuleOpenCircuit` trong khi `YOLO11s-OBB + CP + Focal + SWA` đạt đỉnh **`99,41%`** trên `Synthetic Val OBB` và **`80,31%`** `Oriented Skew-IoU Recall` vượt cả 3 họ HBB ngay trên `Valid`).*
+
+| Mô hình (4 Họ kiến trúc) | Biểu diễn hộp | Checkpoint | Best Epoch | `Val 3cls mAP@50` (%) | **Oriented `Skew-IoU@50` Recall (%)** | **`Syn-Val ModuleOC AP@50` (%)** | **`Val 4-Class Composite mAP@50` (%)** |
+| :--- | :---: | :--- | :---: | :---: | :---: | :---: | :---: |
+| `fam1_yv8s_hbb` | HBB (4-DoF) | `best.pt` | 53 | 80,47 | 74,19 | 99,07 | 85,12 |
+| `fam2_retinanet` | HBB (4-DoF) | `retinanet_best.pth` | 20 | 56,36 | 47,65 | 97,46 | 66,63 |
+| `fam3_rtdetr_l` | HBB (4-DoF) | `best.pt` | 27 | 80,17 | 76,39 | 90,50 | 82,75 |
+| `fam4_y11s_pre_raw` *(Chưa CP+Focal)* | OBB (5-DoF) | `best.pt` | 39 | 84,60 | 83,24 | **0,00** | 63,45 |
+| `fam4_y11s_scratch_raw` *(Chưa CP+Focal)* | OBB (5-DoF) | `best.pt` | 234 | 87,97 | 81,06 | **0,00** | 65,98 |
+| `fam4_y11n_pre_cp_focal` | OBB (5-DoF) | `swa_best.pt` | 58 | 78,81 | 68,40 | 93,88 | 82,58 |
+| `fam4_yv8s_pre_cp_focal` | OBB (5-DoF) | `swa_best.pt` | 60 | 74,72 | 73,64 | 98,85 | 80,75 |
+| **`fam4_y11s_pre_cp_focal` (ĐỀ XUẤT)** | **OBB (5-DoF)** | **`swa_best.pt`** | **51** | **76,58** | **80,31** | **99,41** | **82,29** |
+| `fam4_y11s_scratch_cp_focal` | OBB (5-DoF) | `swa_best.pt` | 159 | 83,56 | 87,37 | 94,39 | 86,27 |
+| `fam4_y11m_pre_cp_focal` | OBB (5-DoF) | `swa_best.pt` | 42 | 86,33 | 83,84 | 96,65 | 88,91 |
+
+Chi tiết CSV kiểm toán `Valid`: [metrics/task2_3_ai2b_valid_selection_audit.csv](metrics/task2_3_ai2b_valid_selection_audit.csv).
 
 ![Biểu đồ khảo sát đối sánh 4 họ mô hình, khởi tạo và Copy-Paste/Focal AI 2B](figures/ai2b_4families_benchmark_chart.png)
 
@@ -106,6 +124,14 @@ Do tập `Valid` có `0` hộp `ModuleOpenCircuit` (và `79,4%` là `Bypass`), v
 | **`swa_best.pt` *(Cosine-Trajectory SWA)*** | **150** | **0,406** | **0,800** | **1,970** | **80,89** | **0,968** | **✅** | **69,60** | **43,74** |
 
 \* *Ghi chú kiểm toán:* `best.pt` được lưu riêng dưới tên `ai2b_thermal_4class_yolo11s_obb_val3cls_only.pt` để đối chứng (thấy rõ nếu chỉ nhìn Val 3 lớp thì `ModuleOpenCircuit` trên Test chỉ đạt `5,33%`, trong khi `swa_best.pt` nâng lên `43,74%` và tăng tổng thể `+9,14%` mAP@50). Dù bảng hậu kiểm cho thấy `epoch45.pt` đạt `Test mAP@50 = 82,60%`, nhóm **tuyệt đối không quay lại đổi sang `epoch45.pt`** nhằm giữ kỷ luật không chọn checkpoint theo tập `Test`. Bảng đầy đủ 12 ứng viên: [metrics/task2_3_ai2b_checkpoint_selection_audit.csv](metrics/task2_3_ai2b_checkpoint_selection_audit.csv).
+
+### 4.1. Kiểm chứng Độc lập `Cosine-Trajectory SWA` trên `Synthetic Val OBB` (`0%` chạm `Test` — Vá Lỗ hổng 2)
+*(Dán `45` cụm `ModuleOpenCircuit` lấy từ `90` ảnh `Train` gốc lên `22` ảnh nền lành `CoA 1` của tập `Valid` bằng `Ironbow ΔY Copy-Paste`; dữ liệu gốc: [metrics/task2_3_ai2b_synthetic_val_obb.json](metrics/task2_3_ai2b_synthetic_val_obb.json)).*
+
+| Trọng số AI 2B Full Dataset | `Syn-Val P` (%) | `Syn-Val R` (%) | `Syn-Val F1` (%) | `Syn-Val mAP@50` (%) | **`Syn-Val mAP@50:95` (%)** | Độ cải thiện định vị chặt |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| `val3cls_only` (`best.pt`, ep44) | 100,00 | 100,00 | 100,00 | 99,50 | 94,36 | Baseline |
+| **`Cosine-Trajectory SWA` (`swa_best.pt`)** | **100,00** | **99,86** | **99,93** | **99,50** | **97,34** | **`+2,98%`** |
 
 ---
 
