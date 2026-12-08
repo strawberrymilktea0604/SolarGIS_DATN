@@ -370,6 +370,16 @@ fn ExplorerPanelBody() -> impl IntoView {
                             <span class="text-mono-sm" style="color: var(--coa-2);">{coa2}</span>
                         </button>
                         <button
+                            class=move || if signals.active_filter.get() == "COA_1" { "filter-row active" } else { "filter-row" }
+                            on:click=move |_| apply_filter("COA_1")
+                        >
+                            <span style="display: inline-flex; align-items: center; gap: 6px;">
+                                <span class="swatch" style="background: var(--coa-1);"></span>
+                                "CoA 1 · Bình thường"
+                            </span>
+                            <span class="text-mono-sm" style="color: var(--coa-1);">"Normal"</span>
+                        </button>
+                        <button
                             class=move || if signals.active_filter.get() == "PENDING_QC" { "filter-row active" } else { "filter-row" }
                             on:click=move |_| apply_filter("PENDING_QC")
                         >
@@ -536,6 +546,68 @@ fn PipelinePanelBody() -> impl IntoView {
     let dispatching = create_rw_signal(false);
     let cleaning = create_rw_signal(false);
 
+    // Upload đa luồng cặp ảnh _W.JPG & _T.JPG vào đợt bay đã chọn
+    let file_input_ref = create_node_ref::<leptos::html::Input>();
+    let strip_id_input = create_rw_signal(String::new());
+    let dispatch_after_upload = create_rw_signal(true);
+    let selected_file_count = create_rw_signal(0u32);
+    let uploading_files = create_rw_signal(false);
+    let upload_summary = create_rw_signal::<Option<String>>(None);
+
+    let on_upload_submit = move |_| {
+        let Some(cid) = signals.selected_campaign_id.get_untracked() else {
+            upload_summary.set(Some(
+                "Hãy chọn hoặc tạo 1 đợt bay ở thanh trên cùng trước khi upload ảnh.".to_string(),
+            ));
+            return;
+        };
+        let Some(el) = file_input_ref.get_untracked() else {
+            return;
+        };
+        let Some(files) = el.files() else {
+            upload_summary.set(Some("Chưa chọn tệp ảnh _W.JPG / _T.JPG nào.".to_string()));
+            return;
+        };
+        if files.length() == 0 {
+            upload_summary.set(Some("Chưa chọn tệp ảnh _W.JPG / _T.JPG nào.".to_string()));
+            return;
+        }
+
+        uploading_files.set(true);
+        upload_summary.set(None);
+        let strip_s = strip_id_input.get_untracked();
+        let do_dispatch = dispatch_after_upload.get_untracked();
+        let plant = signals.selected_plant_code.get_untracked();
+
+        spawn_local(async move {
+            match api::upload_campaign_images(cid, &strip_s, do_dispatch, files).await {
+                Ok(res) => {
+                    if let Ok(list) = api::fetch_campaigns(&plant).await {
+                        signals.campaigns.set(list);
+                    }
+                    signals.pipeline_processed_pairs.set(0);
+                    signals.pipeline_total_pairs.set(res.paired_count as i32);
+                    let msg = format!(
+                        "Upload {} tệp ({} cặp) trong {:.1}ms ({:.1} cặp/s) · Dewarp={} · RTK Fix={}",
+                        res.uploaded_files,
+                        res.paired_count,
+                        res.elapsed_ms,
+                        res.throughput_pairs_per_sec,
+                        res.dewarp_applied_count,
+                        res.rtk_fixed_count
+                    );
+                    upload_summary.set(Some(msg.clone()));
+                    signals.status_notice.set(Some(msg));
+                }
+                Err(e) => {
+                    upload_summary.set(Some(e.clone()));
+                    signals.status_notice.set(Some(e));
+                }
+            }
+            uploading_files.set(false);
+        });
+    };
+
     let trigger_run = move |_| {
         dispatching.set(true);
         let plant = signals.selected_plant_code.get_untracked();
@@ -655,6 +727,63 @@ fn PipelinePanelBody() -> impl IntoView {
         </div>
 
         <div class="panel-section">
+            <SectionHeader title="Upload Đa luồng (_W.JPG & _T.JPG)" meta="Tokio XMP" />
+            <div class="form-field" style="margin-bottom: 8px;">
+                <label class="form-label">"Mã dải bay (strip_id — để trống tự sinh)"</label>
+                <input
+                    type="text"
+                    class="control-input tabular-mono"
+                    placeholder="VD: TN19_31M_STRIP_01"
+                    prop:value=move || strip_id_input.get()
+                    on:input=move |ev| strip_id_input.set(event_target_value(&ev))
+                />
+            </div>
+
+            <div class="form-field" style="margin-bottom: 8px;">
+                <label class="form-label">
+                    {move || format!("Chọn cặp ảnh UAV ({} tệp đã chọn)", selected_file_count.get())}
+                </label>
+                <input
+                    node_ref=file_input_ref
+                    type="file"
+                    multiple=true
+                    accept=".jpg,.jpeg,.JPG,.JPEG"
+                    style="font-size: 11px; color: var(--text-secondary);"
+                    on:change=move |_| {
+                        let cnt = file_input_ref
+                            .get_untracked()
+                            .and_then(|el| el.files())
+                            .map(|fl| fl.length())
+                            .unwrap_or(0);
+                        selected_file_count.set(cnt);
+                    }
+                />
+            </div>
+
+            <label class="kv-row" style="cursor: pointer; margin-bottom: 8px;">
+                <span class="kv-key">"Đẩy ngay vào Redis Queue Worker"</span>
+                <input
+                    type="checkbox"
+                    prop:checked=move || dispatch_after_upload.get()
+                    on:change=move |ev| dispatch_after_upload.set(event_target_checked(&ev))
+                />
+            </label>
+
+            <button
+                class="btn-secondary"
+                style="width: 100%;"
+                disabled=move || uploading_files.get()
+                on:click=on_upload_submit
+            >
+                {move || if uploading_files.get() { "Đang upload & bóc tách XMP..." } else { "Tải lên & Ghép cặp dải bay" }}
+            </button>
+
+            {move || upload_summary.get().map(|msg| view! {
+                <div class="alert-banner info" style="margin-top: 8px; font-size: 11px;">{msg}</div>
+            })}
+        </div>
+
+        <div class="panel-section">
             <SectionHeader title="Tiến độ nhận SSE (/api/events/stream)" />
             {move || {
                 let proc_cnt = signals.pipeline_processed_pairs.get();
@@ -732,6 +861,28 @@ fn QcQueuePanelBody() -> impl IntoView {
     };
 
     view! {
+        <div class="panel-section">
+            <SectionHeader title="Đánh giá AI Thực địa (Online QC)" meta="HITL" />
+            {move || {
+                let all = signals.fault_cache.get();
+                let confirmed = all.iter().filter(|f| matches!(f.qc_status, QcStatus::HumanConfirmed)).count();
+                let corrected = all.iter().filter(|f| matches!(f.qc_status, QcStatus::HumanCorrected)).count();
+                let rejected = all.iter().filter(|f| matches!(f.qc_status, QcStatus::QcRejected)).count();
+                let auto_v = all.iter().filter(|f| matches!(f.qc_status, QcStatus::AutoVerified)).count();
+                let tp = confirmed + auto_v;
+                let denom = tp + rejected;
+                let prec = if denom > 0 { (tp as f64 / denom as f64) * 100.0 } else { 100.0 };
+                view! {
+                    <div class="kpi-grid-2">
+                        <KpiCell label="Đã duyệt / Auto" value=tp.to_string() accent="var(--coa-1)" />
+                        <KpiCell label="Precision thực địa" value=format!("{:.1}%", prec) accent="var(--accent-info)" />
+                        <KpiCell label="Gán lại vị trí" value=corrected.to_string() accent="var(--coa-2)" />
+                        <KpiCell label="Bác bỏ (False Pos)" value=rejected.to_string() accent="var(--coa-3)" />
+                    </div>
+                }
+            }}
+        </div>
+
         <div class="panel-section">
             {move || {
                 let rows = sorted_items();

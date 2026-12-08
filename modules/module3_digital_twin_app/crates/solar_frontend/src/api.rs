@@ -8,6 +8,7 @@ use uuid::Uuid;
 use crate::state::{
     BlockSummary, CampaignSummary, CreateCampaignPayload, CreateCampaignResponse, HealthResponse,
     MockRunResponse, ModuleDetailResponse, ModuleSearchItem, PlantApiItem, QcPatchResponse,
+    UploadCampaignResponse,
 };
 
 #[derive(Deserialize)]
@@ -235,4 +236,40 @@ pub async fn delete_empty_campaigns(plant_code: &str) -> Result<u64, String> {
         .await
         .map_err(|e| e.to_string())?;
     Ok(parsed.deleted_count)
+}
+
+pub async fn upload_campaign_images(
+    campaign_id: Uuid,
+    strip_id: &str,
+    dispatch_redis: bool,
+    files: web_sys::FileList,
+) -> Result<UploadCampaignResponse, String> {
+    let form = web_sys::FormData::new().map_err(|e| format!("FormData error: {:?}", e))?;
+    if !strip_id.trim().is_empty() {
+        let _ = form.append_with_str("strip_id", strip_id.trim());
+    }
+    let _ = form.append_with_str(
+        "dispatch_redis",
+        if dispatch_redis { "true" } else { "false" },
+    );
+
+    for i in 0..files.length() {
+        if let Some(file) = files.get(i) {
+            let _ = form.append_with_blob_and_filename("files", &file, &file.name());
+        }
+    }
+
+    let url = format!("/api/campaigns/{}/upload", campaign_id);
+    let resp = Request::post(&url)
+        .body(form)
+        .map_err(|e| e.to_string())?
+        .send()
+        .await
+        .map_err(|e| format!("Upload lỗi: {}", e))?;
+    if !resp.ok() {
+        return Err(format!("Upload ảnh thất bại (HTTP {})", resp.status()));
+    }
+    resp.json::<UploadCampaignResponse>()
+        .await
+        .map_err(|e| e.to_string())
 }

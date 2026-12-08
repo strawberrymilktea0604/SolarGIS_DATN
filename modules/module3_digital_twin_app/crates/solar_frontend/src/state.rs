@@ -271,6 +271,23 @@ pub struct MockRunResponse {
     pub status: Option<String>,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[allow(dead_code)]
+pub struct UploadCampaignResponse {
+    pub campaign_id: Uuid,
+    pub plant_code: String,
+    pub strip_id: String,
+    pub uploaded_files: usize,
+    pub paired_count: usize,
+    pub strips_dispatched: usize,
+    pub dewarp_applied_count: usize,
+    pub rtk_fixed_count: usize,
+    pub low_irradiance_warning: bool,
+    pub elapsed_ms: f64,
+    pub throughput_pairs_per_sec: f64,
+    pub status: String,
+}
+
 #[allow(dead_code)]
 #[derive(Debug, Clone, Deserialize)]
 pub struct AffectedModuleState {
