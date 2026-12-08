@@ -1,0 +1,7 @@
+model,format,size_mb,latency_ms_per_img,fps_cpu,speedup_vs_pt_x,eval_images,map50_pct,delta_map50_pct,f1_pct
+AI_2A_RGB_Panel,PyTorch_FP32,18.91,847.85,1.18,1.0,12,77.22,0.0,87.55
+AI_2A_RGB_Panel,ONNX_Runtime_FP32,37.11,705.02,1.42,1.2,12,77.22,0.0,87.55
+AI_2A_RGB_Panel,ONNX_Runtime_INT8,9.59,739.9,1.35,1.15,12,77.22,0.0,87.57
+AI_2B_Thermal_4Class,PyTorch_FP32,18.88,116.38,8.59,1.0,30,54.07,0.0,43.08
+AI_2B_Thermal_4Class,ONNX_Runtime_FP32,37.11,100.37,9.96,1.16,30,54.07,0.0,43.08
+AI_2B_Thermal_4Class,ONNX_Runtime_INT8,9.59,115.18,8.68,1.01,30,56.52,2.45,42.42

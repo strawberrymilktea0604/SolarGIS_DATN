@@ -1,0 +1,7 @@
+n_detections_M,n_plant_modules_N,n_dense_subset_cols,pruned_hungarian_ms,dense_hungarian_ms,greedy_nearest_ms,speedup_vs_dense_x,n_components,max_component_size
+10,36739,5000,2.38,9.79,1.63,4.12,10,1
+50,36739,5000,14.34,48.85,7.17,3.41,50,1
+150,36739,5000,37.75,143.18,20.04,3.79,141,2
+300,36739,5000,74.15,281.94,41.66,3.8,274,2
+500,36739,5000,266.5,559.51,72.33,2.1,459,2
+1000,36739,5000,330.32,1249.14,178.05,3.78,934,2
