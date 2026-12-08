@@ -107,27 +107,51 @@ def compute_locked_pca_axis(pts_row_pin):
     return (round(ux, 6), round(uy, 6))
 
 
+ALLOWED_CONTAINERS = {"solargis_postgis": "solargis_postgis"}
+ALLOWED_DB_USERS = {"solargis": "solargis"}
+ALLOWED_DB_NAMES = {"solargis_db": "solargis_db"}
+
+
 def ingest_single_gpkg(gpkg_path, plant_code, container_name="solargis_postgis", db_user="solargis", db_name="solargis_db"):
     plant_code = plant_code.upper()
     if plant_code not in PLANT_META:
         raise ValueError("Unsupported plant_code: {}".format(plant_code))
 
     repo_root_real = os.path.realpath(os.path.join(os.path.dirname(__file__), "..", ".."))
-    gpkg_path = os.path.realpath(gpkg_path)
-    if not gpkg_path.startswith(repo_root_real) or not gpkg_path.lower().endswith(".gpkg") or not os.path.isfile(gpkg_path):
-        raise IOError("Không tìm thấy file GeoPackage hợp lệ trong dự án: {}".format(gpkg_path))
+    requested_real = os.path.realpath(gpkg_path)
+    gpkg_dir = os.path.join(repo_root_real, "data", "gpkg")
+    safe_gpkg_path = None
+    if os.path.isdir(gpkg_dir):
+        for fname in sorted(os.listdir(gpkg_dir)):
+            if fname.lower().endswith(".gpkg"):
+                candidate = os.path.join(gpkg_dir, fname)
+                if os.path.realpath(candidate) == requested_real:
+                    safe_gpkg_path = candidate
+                    break
+    if safe_gpkg_path is None:
+        default_candidate = os.path.realpath(PLANT_META[plant_code][2])
+        if requested_real == default_candidate and os.path.isfile(default_candidate):
+            safe_gpkg_path = default_candidate
+    if safe_gpkg_path is None:
+        raise IOError("Không tìm thấy file GeoPackage hợp lệ trong data/gpkg/: {}".format(requested_real))
 
-    ident_re = re.compile(r"^[A-Za-z0-9_.-]+$")
-    for label, val in (("container_name", container_name), ("db_user", db_user), ("db_name", db_name)):
-        if not ident_re.match(str(val)):
-            raise ValueError("Tham số {} không hợp lệ: {}".format(label, val))
+    if container_name not in ALLOWED_CONTAINERS:
+        raise ValueError("Tham số container_name không nằm trong danh sách cho phép: {}".format(container_name))
+    if db_user not in ALLOWED_DB_USERS:
+        raise ValueError("Tham số db_user không nằm trong danh sách cho phép: {}".format(db_user))
+    if db_name not in ALLOWED_DB_NAMES:
+        raise ValueError("Tham số db_name không nằm trong danh sách cho phép: {}".format(db_name))
+
+    safe_container = ALLOWED_CONTAINERS[container_name]
+    safe_db_user = ALLOWED_DB_USERS[db_user]
+    safe_db_name = ALLOWED_DB_NAMES[db_name]
 
     plant_name, capacity_mwp, _, mvt_base = PLANT_META[plant_code]
     prefix = plant_code.lower()
 
     print("=================================================================")
-    print("[1/4] Đang đọc GeoPackage: {} (Mã nhà máy: {})...".format(gpkg_path, plant_code))
-    conn = sqlite3.connect(gpkg_path)  # NOSONAR: Đã chuẩn hóa realpath và kiểm tra phần mở rộng .gpkg
+    print("[1/4] Đang đọc GeoPackage: {} (Mã nhà máy: {})...".format(safe_gpkg_path, plant_code))
+    conn = sqlite3.connect(safe_gpkg_path, uri=False)
     cur = conn.cursor()
 
     # Đọc ranh giới nhà máy từ bảng aoi_boundary (nếu có)
@@ -330,9 +354,9 @@ ANALYZE solar_modules;
     else:
         sql_payload = joined_sql.encode("utf-8")
 
-    print("[3/4] Đang truyền dữ liệu vào container PostGIS '{}'...".format(container_name))
-    cmd = ["docker", "exec", "-i", container_name, "psql", "-U", db_user, "-d", db_name, "-v", "ON_ERROR_STOP=1"]
-    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)  # NOSONAR: Đã kiểm tra whitelist regex cho tham số CLI
+    print("[3/4] Đang truyền dữ liệu vào container PostGIS '{}'...".format(safe_container))
+    cmd = ["docker", "exec", "-i", safe_container, "psql", "-U", safe_db_user, "-d", safe_db_name, "-v", "ON_ERROR_STOP=1"]
+    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     out, err = proc.communicate(input=sql_payload)
 
     if proc.returncode != 0:
@@ -347,7 +371,7 @@ def main():
     parser.add_argument("--gpkg", type=str, default=None, help="Đường dẫn tới file .gpkg (VD: data/gpkg/thuannam19_completed.gpkg)")
     parser.add_argument("--plant", type=str, choices=["TN19", "BIM2", "TNDL", "TT12"], default="TN19", help="Mã trang trại")
     parser.add_argument("--all", action="store_true", help="Nạp tự động toàn bộ cả 4 nhà máy trong data/gpkg/")
-    parser.add_argument("--container", type=str, default="solargis_postgis", help="Tên container Docker PostGIS")
+    parser.add_argument("--container", type=str, choices=list(ALLOWED_CONTAINERS.keys()), default="solargis_postgis", help="Tên container Docker PostGIS")
     args = parser.parse_args()
 
     if args.all:
