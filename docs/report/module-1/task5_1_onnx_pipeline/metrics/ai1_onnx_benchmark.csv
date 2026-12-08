@@ -1,0 +1,6 @@
+﻿config,status,backend,device,providers,weights,size_mb,n_timed_images,mean_latency_ms,p95_latency_ms,fps,peak_ram_mb,gpu_vram_mb,torch_peak_alloc_mb,eval_split,precision_pct,recall_pct,map50_pct,map50_95_pct,delta_map50_pct
+PyTorch GPU FP32,OK,pt,cuda,PyTorch-0,data\artifacts\weights\module1\ai1_ortho_obb_best.pt,18.936,40,107.43,156.13,9.31,1262.89,1247.0,412.95,test,87.7527,97.896,97.3115,86.7796,0.0
+ONNX GPU FP32,OK,onnx,cuda,"CUDAExecutionProvider,CPUExecutionProvider",data\artifacts\weights\module1\ai1_ortho_obb_fp32.onnx,37.359,40,150.88,231.74,6.63,1014.17,573.0,0.0,test,87.7527,97.896,97.3115,86.7796,0.0
+ONNX GPU FP16,OK,onnx,cuda,"CUDAExecutionProvider,CPUExecutionProvider",data\artifacts\weights\module1\ai1_ortho_obb_fp16.onnx,18.736,40,279.33,369.31,3.58,1021.82,317.0,0.0,test,87.7536,97.9038,97.3065,86.6888,-0.005
+ONNX CPU FP32 (Laptop),OK,onnx,cpu,CPUExecutionProvider,data\artifacts\weights\module1\ai1_ortho_obb_fp32.onnx,37.359,40,482.59,624.39,2.07,700.84,0.0,0.0,test,87.7527,97.896,97.3115,86.7796,0.0
+PyTorch CPU FP32 (Laptop),OK,pt,cpu,PyTorch-cpu,data\artifacts\weights\module1\ai1_ortho_obb_best.pt,18.936,40,466.51,745.95,2.14,1276.32,0.0,0.0,test,87.7527,97.896,97.3115,86.7796,0.0
