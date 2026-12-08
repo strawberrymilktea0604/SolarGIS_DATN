@@ -636,10 +636,10 @@ def main() -> None:
     plot_4families_benchmark(ab_rows, FIG_DIR / "ai2a_4families_benchmark_chart.png")
     pred_proof = plot_multialtitude_test_predictions(FIG_DIR / "ai2a_multialtitude_test_predictions.png", device=args.device)
 
-    ckpt = torch.load(WEIGHTS_PT, map_location="cpu", weights_only=False)
+    ckpt = torch.load(WEIGHTS_PT, map_location="cpu", weights_only=False)  # NOSONAR: Ultralytics checkpoint nội bộ
     tr_args = ckpt.get("train_args", {})
-    assert float(tr_args.get("shear", -1.0)) == 0.0, "shear phải khóa cứng = 0.0!"
-    assert float(tr_args.get("perspective", -1.0)) == 0.0, "perspective phải khóa cứng = 0.0!"
+    assert math.isclose(float(tr_args.get("shear", -1.0)), 0.0, abs_tol=1e-9), "shear phải khóa cứng = 0.0!"
+    assert math.isclose(float(tr_args.get("perspective", -1.0)), 0.0, abs_tol=1e-9), "perspective phải khóa cứng = 0.0!"
     assert int(tr_args.get("max_det", 0)) >= 1000, "max_det phải >= 1000!"
     assert pred_proof["max_corner_orthogonality_error_deg"] < 0.05, "Hộp OBB dự đoán bị lệch góc vuông!"
 

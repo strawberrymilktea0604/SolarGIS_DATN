@@ -1192,7 +1192,11 @@ def anchor_frame_to_boundary_landmarks(
     pb_minx, pb_miny, pb_maxx, pb_maxy = plant_bounds
 
     for s_mult in (0.95, 1.00, 1.05):
-        H_try = _apply_scale_around_image_center(H_scaled, frame.rgb_size, s_mult) if s_mult != 1.0 else H_scaled
+        H_try = (
+            _apply_scale_around_image_center(H_scaled, frame.rgb_size, s_mult)
+            if not math.isclose(s_mult, 1.0, abs_tol=1e-9)
+            else H_scaled
+        )
         proj_base = project_points_homography(centers_px, H_try)
         fov_base = project_points_homography(img_corners, H_try)
         b_proj = proj_base[boundary_det_idx]

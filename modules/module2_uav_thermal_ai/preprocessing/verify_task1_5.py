@@ -8,6 +8,7 @@ và kiểm chuẩn ngưỡng GSD nhiệt 5x5 px/cell (Phụ lục A.1 IEC TS 624
 import csv
 import ctypes
 import json
+import math
 import os
 import tempfile
 from typing import Dict, List
@@ -42,7 +43,7 @@ def run_unit_tests() -> dict:
     assert ctypes.sizeof(DirpResolution) == 8  # 2 x int32
 
     env_31m = ThermalEnvParams(recorded_agl_m=30.9, emissivity=0.85, relative_humidity_pct=70.0, reflected_temp_c=5.0)
-    assert env_31m.clamped_distance_m == 25.0, "Phải kẹp trần distance ở 25.0m"
+    assert math.isclose(env_31m.clamped_distance_m, 25.0, abs_tol=1e-6), "Phải kẹp trần distance ở 25.0m"
     env_20m = ThermalEnvParams(recorded_agl_m=20.1, emissivity=0.85, relative_humidity_pct=65.0, reflected_temp_c=5.0)
     assert abs(env_20m.clamped_distance_m - 20.1) < 1e-6
 
@@ -109,8 +110,8 @@ def run_unit_tests() -> dict:
             txt = fh.read()
         m_sh = _re.search(r"^\s*shear:\s*([0-9.\-]+)", txt, _re.M)
         m_pe = _re.search(r"^\s*perspective:\s*([0-9.\-]+)", txt, _re.M)
-        assert m_sh and float(m_sh.group(1)) == 0.0, f"shear != 0.0 trong {rel_cfg}"
-        assert m_pe and float(m_pe.group(1)) == 0.0, f"perspective != 0.0 trong {rel_cfg}"
+        assert m_sh and math.isclose(float(m_sh.group(1)), 0.0, abs_tol=1e-9), f"shear != 0.0 trong {rel_cfg}"
+        assert m_pe and math.isclose(float(m_pe.group(1)), 0.0, abs_tol=1e-9), f"perspective != 0.0 trong {rel_cfg}"
 
     print("  [PASS] Toàn bộ 5 nhóm Unit Tests Đầu việc 1.5 đều đạt 100%!")
     return {

@@ -13,7 +13,7 @@ DECLARE
     v_plant_id INT;
     v_camp_date TIMESTAMPTZ;
     v_max_date TIMESTAMPTZ;
-    v_top_fault VARCHAR;
+    v_top_fault VARCHAR(64);
     v_top_coa SMALLINT;
 BEGIN
     IF p_module_id IS NULL THEN

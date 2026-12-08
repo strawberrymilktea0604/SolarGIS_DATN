@@ -812,11 +812,19 @@ if __name__ == "__main__":
         help="Đường dẫn file hiệu chuẩn SonarPanel.xml dự phòng khi DewarpFlag==0 và thiếu DewarpData",
     )
     args = parser.parse_args()
+
+    def _sanitize_cli_path(raw_path: Optional[str]) -> Optional[str]:
+        if raw_path is None:
+            return None
+        if "\x00" in raw_path:
+            raise ValueError(f"Đường dẫn CLI chứa ký tự không hợp lệ: {raw_path!r}")
+        return os.path.realpath(raw_path)
+
     run_pipeline(
-        raw_uav_root=args.raw_root,
-        labeled_root=args.labeled_root,
-        output_root=args.output_root,
+        raw_uav_root=_sanitize_cli_path(args.raw_root),
+        labeled_root=_sanitize_cli_path(args.labeled_root),
+        output_root=_sanitize_cli_path(args.output_root),
         buffer_m=args.buffer_m,
         split_mode=args.split_mode,
-        fallback_xml_path=args.fallback_xml,
+        fallback_xml_path=_sanitize_cli_path(args.fallback_xml),
     )

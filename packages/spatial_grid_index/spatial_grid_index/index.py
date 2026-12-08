@@ -1,5 +1,6 @@
 from sklearn.cluster import DBSCAN
 from dataclasses import dataclass
+import math
 from pathlib import Path
 from typing import Dict, List, Literal, Tuple
 
@@ -171,7 +172,7 @@ class _PlantIndexData:
                     cov_sub += float(np.sum((ru - ru.mean()) * (rpin - rpin.mean())))
                 if cov_sub < 0.0:
                     u = -u
-                elif cov_sub == 0.0:
+                elif math.isclose(cov_sub, 0.0, abs_tol=1e-12):
                     locked_u = string_axis_u.get((str(blk), str(sid)))
                     if locked_u is not None and float(np.dot(u, locked_u)) < 0.0:
                         u = -u

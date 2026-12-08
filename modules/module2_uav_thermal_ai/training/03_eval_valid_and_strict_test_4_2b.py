@@ -354,7 +354,7 @@ def eval_torchvision_pth_on_split(
         num_anchors = model.head.classification_head.num_anchors
         model.head.classification_head = RetinaNetClassificationHead(in_ch, num_anchors, num_classes_with_bg)
 
-    state = torch.load(ckpt_path, map_location=device, weights_only=False)
+    state = torch.load(ckpt_path, map_location=device, weights_only=True)
     model.load_state_dict(state)
     model.to(device)
     model.eval()
