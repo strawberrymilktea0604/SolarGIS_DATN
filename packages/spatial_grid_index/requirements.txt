@@ -1,0 +1,7 @@
+# Pinned runtime & test dependencies for spatial_grid_index (reproducible builds)
+geopandas==1.1.4
+shapely==2.1.1
+numpy==2.3.4
+scipy==1.16.0
+scikit-learn==1.7.0
+pytest==9.1.1

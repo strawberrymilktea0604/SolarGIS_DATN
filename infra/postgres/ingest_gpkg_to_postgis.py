@@ -112,9 +112,10 @@ def ingest_single_gpkg(gpkg_path, plant_code, container_name="solargis_postgis",
     if plant_code not in PLANT_META:
         raise ValueError("Unsupported plant_code: {}".format(plant_code))
 
+    repo_root_real = os.path.realpath(os.path.join(os.path.dirname(__file__), "..", ".."))
     gpkg_path = os.path.realpath(gpkg_path)
-    if not gpkg_path.lower().endswith(".gpkg") or not os.path.isfile(gpkg_path):
-        raise IOError("Không tìm thấy file GeoPackage hợp lệ: {}".format(gpkg_path))
+    if not gpkg_path.startswith(repo_root_real) or not gpkg_path.lower().endswith(".gpkg") or not os.path.isfile(gpkg_path):
+        raise IOError("Không tìm thấy file GeoPackage hợp lệ trong dự án: {}".format(gpkg_path))
 
     ident_re = re.compile(r"^[A-Za-z0-9_.-]+$")
     for label, val in (("container_name", container_name), ("db_user", db_user), ("db_name", db_name)):
