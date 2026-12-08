@@ -1,0 +1,30 @@
+{
+  "task": "5.1_ai1_onnx_pipeline",
+  "status": "PASS",
+  "onnx_variants_exported": [
+    "onnx_fp32",
+    "onnx_fp16",
+    "onnx_int8_dynamic"
+  ],
+  "benchmark_configs_ok": [
+    "PyTorch GPU FP32",
+    "ONNX GPU FP32",
+    "ONNX GPU FP16",
+    "ONNX CPU FP32 (Laptop)",
+    "PyTorch CPU FP32 (Laptop)",
+    "ONNX CPU INT8 (QDQ)"
+  ],
+  "autocomplete_plants_verified": [
+    "TN19",
+    "BIM2",
+    "TNDL",
+    "TT12"
+  ],
+  "total_recovered_modules": 6216,
+  "max_snapped_collinearity_rms_cm": 0.0,
+  "figures": [
+    "docs\\report\\module-1\\task5_1_onnx_pipeline\\figures\\ai1_onnx_benchmark_comparison.png",
+    "docs\\report\\module-1\\task5_1_onnx_pipeline\\figures\\ai1_onnx_autocomplete_pipeline.png"
+  ],
+  "report_readme": "docs\\report\\module-1\\task5_1_onnx_pipeline\\README.md"
+}

@@ -60,16 +60,66 @@ def export_variant(
     return out_path
 
 
-def quantize_int8_dynamic(fp32_onnx: Path, int8_onnx: Path) -> Path:
-    """Lượng tử hóa động FP32 -> INT8 (QInt8) phục vụ benchmark trên CPU trạm mặt đất."""
-    from onnxruntime.quantization import QuantType, quantize_dynamic
+def quantize_int8_dynamic(
+    fp32_onnx: Path,
+    int8_onnx: Path,
+    calib_dir: Path = Path("data/artifacts/dataset_ai1_full/images/val"),
+    imgsz: int = 1024,
+    max_calib_imgs: int = 24,
+) -> Path:
+    """Lượng tử hóa tĩnh QDQ (QUInt8 activation + QInt8 weight) chạy ổn định trên CPU x86_64."""
+    import cv2
+    import tempfile
+    from onnxruntime.quantization import CalibrationDataReader, QuantFormat, QuantType, quantize_static
+    from onnxruntime.quantization.shape_inference import quant_pre_process
+
+    class _OrthoCalibReader(CalibrationDataReader):
+        def __init__(self, input_name: str, img_paths: list[Path], size: int) -> None:
+            self.input_name = input_name
+            self.size = size
+            self._iter = iter(img_paths)
+
+        def get_next(self):
+            for p in self._iter:
+                im = cv2.imread(str(p))
+                if im is None:
+                    continue
+                im = cv2.resize(im, (self.size, self.size), interpolation=cv2.INTER_LINEAR)
+                rgb = cv2.cvtColor(im, cv2.COLOR_BGR2RGB)
+                tensor = np.ascontiguousarray(np.transpose(rgb, (2, 0, 1))[None, ...], dtype=np.float32) / 255.0
+                return {self.input_name: tensor}
+            return None
+
+    exts = {".jpg", ".jpeg", ".png", ".bmp"}
+    calib_imgs = sorted([p for p in calib_dir.iterdir() if p.is_file() and p.suffix.lower() in exts])[:max_calib_imgs]
+    if not calib_imgs:
+        raise FileNotFoundError(f"Không tìm thấy ảnh hiệu chuẩn INT8 tại: {calib_dir}")
+
+    sess = ort.InferenceSession(str(fp32_onnx), providers=["CPUExecutionProvider"])
+    input_name = sess.get_inputs()[0].name
+    del sess
 
     int8_onnx.parent.mkdir(parents=True, exist_ok=True)
-    quantize_dynamic(
-        model_input=str(fp32_onnx),
-        model_output=str(int8_onnx),
-        weight_type=QuantType.QInt8,
-    )
+    with tempfile.TemporaryDirectory() as tmp:
+        prep_onnx = Path(tmp) / "fp32_prep.onnx"
+        quant_pre_process(str(fp32_onnx), str(prep_onnx), skip_symbolic_shape=False)
+        prep_model = onnx.load(str(prep_onnx))
+        # Giữ nguyên FP32 cho OBB Detection Head (/model.23/) để không làm vỡ góc xoay và Sigmoid score
+               # Mixed-Precision QDQ INT8: giữ FP32 cho stem, C2PSA (/model.10/), 3 nhánh FPN và OBB Head (/model.23/)
+        sensitive_blocks = ("/model.0/", "/model.10/", "/model.16/", "/model.19/", "/model.22/", "/model.23/")
+        head_nodes = [n.name for n in prep_model.graph.node if any(b in n.name for b in sensitive_blocks)]
+        reader = _OrthoCalibReader(input_name, calib_imgs, imgsz)
+        quantize_static(
+            model_input=str(prep_onnx),
+            model_output=str(int8_onnx),
+            calibration_data_reader=reader,
+            quant_format=QuantFormat.QDQ,
+            activation_type=QuantType.QUInt8,
+            weight_type=QuantType.QInt8,
+            per_channel=True,
+            nodes_to_exclude=head_nodes,
+            op_types_to_quantize=["Conv", "MatMul"],
+        )
     return int8_onnx
 
 

@@ -55,6 +55,31 @@
       "output_type": "tensor(float16)",
       "max_abs_diff_vs_pt_fp32": 0.30517578125,
       "mean_abs_diff_vs_pt_fp32": 0.031836602836847305
+    },
+    {
+      "variant": "onnx_int8_dynamic",
+      "onnx_file": "data\\artifacts\\weights\\module1\\ai1_ortho_obb_int8.onnx",
+      "size_mb": 21.415,
+      "providers_used": [
+        "CPUExecutionProvider"
+      ],
+      "input_name": "images",
+      "input_shape": [
+        1,
+        3,
+        1024,
+        1024
+      ],
+      "input_type": "tensor(float)",
+      "output_name": "output0",
+      "output_shape": [
+        1,
+        6,
+        21504
+      ],
+      "output_type": "tensor(float)",
+      "max_abs_diff_vs_pt_fp32": 4.451940536499023,
+      "mean_abs_diff_vs_pt_fp32": 0.17357821762561798
     }
   ]
 }

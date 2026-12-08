@@ -313,7 +313,7 @@ def main() -> None:
     ]
     if args.include_int8:
         configs.append(
-            {"name": "ONNX CPU INT8 Dynamic", "backend": "onnx", "weights": "data/artifacts/weights/module1/ai1_ortho_obb_int8.onnx", "device": "cpu"}
+            {"name": "ONNX CPU INT8 (QDQ)", "backend": "onnx", "weights": "data/artifacts/weights/module1/ai1_ortho_obb_int8.onnx", "device": "cpu"}
         )
 
     rows: List[Dict[str, Any]] = []
