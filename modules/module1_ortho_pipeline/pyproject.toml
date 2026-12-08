@@ -26,6 +26,11 @@ onnx-gpu = [
     "onnxslim>=0.1.31",
 ]
 
+worker = [
+    "psycopg[binary]>=3.1.0",
+    "redis>=5.0.0",
+]
+
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["inference*", "training*", "scripts*"]
+include = ["inference*", "training*", "scripts*", "worker*"]

@@ -501,7 +501,7 @@ class SpatialGridIndex:
         return self._source.startswith(("postgres://", "postgresql://"))
 
     def _load_plant_from_postgis(self, plant_code: str) -> gpd.GeoDataFrame:
-        sql = """
+        sql_wkb = """
             SELECT
                 m.module_id,
                 m.mvt_id,
@@ -511,7 +511,7 @@ class SpatialGridIndex:
                 m.pin_index AS "ID_Pin",
                 ST_X(m.centroid_geom) AS "Tam_X",
                 ST_Y(m.centroid_geom) AS "Tam_Y",
-                m.geom AS geometry
+                ST_AsBinary(m.geom) AS geom_wkb
             FROM solar_modules m
             JOIN solar_plants p ON p.id = m.plant_id
             JOIN solar_blocks b ON b.id = m.block_id
@@ -519,6 +519,38 @@ class SpatialGridIndex:
             WHERE p.plant_code = %s
             ORDER BY m.mvt_id
         """
+        try:
+            import psycopg
+
+            with psycopg.connect(self._source) as conn:
+                with conn.cursor() as cur:
+                    cur.execute(sql_wkb, (plant_code,))
+                    rows = cur.fetchall()
+            if not rows:
+                return gpd.GeoDataFrame(
+                    columns=["module_id", "mvt_id", "layer", "String_ID", "Row_ID", "ID_Pin", "Tam_X", "Tam_Y", "geometry"],
+                    geometry="geometry",
+                    crs="EPSG:32649",
+                )
+            geoms = shapely.from_wkb([bytes(r[8]) for r in rows])
+            return gpd.GeoDataFrame(
+                {
+                    "module_id": [r[0] for r in rows],
+                    "mvt_id": [int(r[1]) for r in rows],
+                    "layer": [r[2] for r in rows],
+                    "String_ID": [r[3] for r in rows],
+                    "Row_ID": [int(r[4]) for r in rows],
+                    "ID_Pin": [int(r[5]) for r in rows],
+                    "Tam_X": [float(r[6]) for r in rows],
+                    "Tam_Y": [float(r[7]) for r in rows],
+                },
+                geometry=geoms,
+                crs="EPSG:32649",
+            )
+        except ImportError:
+            pass
+
+        sql = sql_wkb.replace("ST_AsBinary(m.geom) AS geom_wkb", "m.geom AS geometry")
         conn = None
         try:
             try:

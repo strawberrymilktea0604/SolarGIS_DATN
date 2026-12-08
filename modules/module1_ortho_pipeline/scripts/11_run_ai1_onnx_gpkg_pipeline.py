@@ -24,7 +24,8 @@ ROOT = Path(__file__).resolve().parents[3]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from modules.module1_ortho_pipeline.inference.ortho_gpkg_pipeline import OrthoAutoCompletePipeline  # noqa: E402
+from modules.module1_ortho_pipeline.inference.ortho_gpkg_pipeline import OrthoAutoCompletePipeline  # noqa: 
+from modules.module1_ortho_pipeline.inference.postgis_sync import sync_gpkg_to_postgis  # noqa: E402
 
 DEFAULT_ONNX = Path("data/artifacts/weights/module1/ai1_ortho_obb_fp32.onnx")
 DEFAULT_OUT_GPKG_DIR = Path("data/artifacts/ai1_onnx_completed")
@@ -53,6 +54,10 @@ def main() -> None:
     parser.add_argument("--max-gap-ext-m", type=float, default=20.0)
     parser.add_argument("--use-cached-preds", action="store_true", help="Dùng cache prediction GPKG nếu đã suy luận trước đó")
     parser.add_argument("--metrics-dir", type=Path, default=DEFAULT_REPORT_METRICS_DIR)
+    parser.add_argument("--sync-postgis", action="store_true", help="Tự động đồng bộ .gpkg hoàn thiện vào PostGIS solar_modules")
+    parser.add_argument("--dsn", type=str, default=None, help="PostgreSQL DSN (mặc định đọc DATABASE_URL hoặc .env)")
+    parser.add_argument("--replace-existing", action="store_true", help="Xóa và nạp lại toàn bộ solar_modules của nhà máy")
+    parser.add_argument("--dry-run-postgis", action="store_true", help="Chạy thử SQL PostGIS rồi ROLLBACK để kiểm chứng")
     args = parser.parse_args()
 
     pipeline = OrthoAutoCompletePipeline(
@@ -92,7 +97,32 @@ def main() -> None:
             max_gap_extension_m=args.max_gap_ext_m,
             min_conf_for_recovery=args.min_recovery_conf,
         )
-        rows.append(stats.to_dict())
+        row_dict = stats.to_dict()
+        if args.sync_postgis:
+            pg_stats = sync_gpkg_to_postgis(
+                gpkg_path=out_p,
+                plant_code=code,
+                dsn=args.dsn,
+                replace_existing=args.replace_existing,
+                dry_run=args.dry_run_postgis,
+            )
+            row_dict.update(
+                {
+                    "postgis_synced": True,
+                    "postgis_dry_run": pg_stats.dry_run,
+                    "postgis_updated_existing": pg_stats.updated_existing,
+                    "postgis_inserted_new": pg_stats.inserted_new,
+                    "postgis_db_total_after": pg_stats.db_total_after,
+                    "postgis_db_recovered_after": pg_stats.db_recovered_after,
+                    "postgis_sync_ms": pg_stats.elapsed_ms,
+                }
+            )
+            print(
+                f"  -> [PostGIS dry_run={pg_stats.dry_run}] updated={pg_stats.updated_existing:,} | "
+                f"inserted={pg_stats.inserted_new:,} | DB total={pg_stats.db_total_after:,} "
+                f"(recovered={pg_stats.db_recovered_after:,}) | {pg_stats.elapsed_ms:.1f} ms"
+            )
+        rows.append(row_dict)
         print(
             f"  -> Tiles={stats.valid_tiles} | ONNX inside AOI={stats.inside_aoi:,} | "
             f"Input={stats.input_modules:,} -> Output={stats.output_total_modules:,} "

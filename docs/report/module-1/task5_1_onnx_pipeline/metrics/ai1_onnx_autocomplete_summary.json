@@ -4,11 +4,10 @@
     "onnx_weights": "data\\artifacts\\weights\\module1\\ai1_ortho_obb_fp32.onnx",
     "device": "cuda",
     "providers": [
-      "CUDAExecutionProvider",
-      "CPUExecutionProvider"
+      "CACHED_GPKG"
     ],
-    "valid_tiles": 261,
-    "raw_detections": 59464,
+    "valid_tiles": 0,
+    "raw_detections": 37160,
     "after_nms_total": 37160,
     "inside_aoi": 36644,
     "outside_aoi": 516,
@@ -22,10 +21,17 @@
     "snapped_collinearity_rms_cm": 0.0,
     "raw_pitch_u_std_cm": 2.108,
     "snapped_pitch_u_std_cm": 0.227,
-    "infer_sec": 65.06,
-    "nms_sec": 5.54,
-    "snap_sec": 5.32,
-    "total_sec": 77.79,
-    "output_gpkg": "data\\artifacts\\ai1_onnx_completed\\tn19_onnx_completed.gpkg"
+    "infer_sec": 0.0,
+    "nms_sec": 0.0,
+    "snap_sec": 5.74,
+    "total_sec": 6.6,
+    "output_gpkg": "data\\artifacts\\ai1_onnx_completed\\tn19_onnx_completed.gpkg",
+    "postgis_synced": true,
+    "postgis_dry_run": true,
+    "postgis_updated_existing": 36700,
+    "postgis_inserted_new": 2,
+    "postgis_db_total_after": 36741,
+    "postgis_db_recovered_after": 197,
+    "postgis_sync_ms": 2841.73
   }
 ]
