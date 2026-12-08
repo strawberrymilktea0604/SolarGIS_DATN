@@ -1,0 +1,192 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+09_export_ai1_onnx.py — Bước 1 (Tuần 5 - Module 1):
+Xuất trọng số AI 1 (Ortho-OBB, 1024x1024) từ PyTorch (.pt) sang ONNX (FP32 / FP16 / tùy chọn INT8)
+và kiểm chứng đồ thị + đối chiếu sai số đầu ra giữa PyTorch và ONNX Runtime.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+from pathlib import Path
+
+import numpy as np
+import onnx
+import torch
+
+_torch_lib = Path(torch.__file__).parent / "lib"
+if hasattr(os, "add_dll_directory") and _torch_lib.exists():
+    os.add_dll_directory(str(_torch_lib))
+    
+import onnxruntime as ort
+from ultralytics import YOLO
+
+DEFAULT_WEIGHTS = Path("data/artifacts/weights/module1/ai1_ortho_obb_best.pt")
+DEFAULT_OUT_DIR = Path("data/artifacts/weights/module1")
+DEFAULT_MANIFEST = Path("docs/report/module-1/task5_1_onnx_pipeline/metrics/ai1_onnx_export_manifest.json")
+
+
+def export_variant(
+    weights_path: Path,
+    out_path: Path,
+    imgsz: int,
+    opset: int,
+    half: bool,
+    device: str,
+    simplify: bool = True,
+) -> Path:
+    """Xuất một biến thể ONNX (FP32 hoặc FP16) và lưu về đúng đường dẫn đích."""
+    model = YOLO(str(weights_path))
+    exported_raw = Path(
+        model.export(
+            format="onnx",
+            imgsz=imgsz,
+            opset=opset,
+            simplify=simplify,
+            half=half,
+            dynamic=False,
+            batch=1,
+            device=device,
+        )
+    )
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    if exported_raw.resolve() != out_path.resolve():
+        if out_path.exists():
+            out_path.unlink()
+        shutil.move(str(exported_raw), str(out_path))
+    return out_path
+
+
+def quantize_int8_dynamic(fp32_onnx: Path, int8_onnx: Path) -> Path:
+    """Lượng tử hóa động FP32 -> INT8 (QInt8) phục vụ benchmark trên CPU trạm mặt đất."""
+    from onnxruntime.quantization import QuantType, quantize_dynamic
+
+    int8_onnx.parent.mkdir(parents=True, exist_ok=True)
+    quantize_dynamic(
+        model_input=str(fp32_onnx),
+        model_output=str(int8_onnx),
+        weight_type=QuantType.QInt8,
+    )
+    return int8_onnx
+
+
+def verify_onnx_against_pytorch(
+    pt_weights: Path,
+    onnx_path: Path,
+    imgsz: int,
+    prefer_cuda: bool,
+) -> dict:
+    """Kiểm tra đồ thị ONNX, chạy inference thử bằng ORT và đo độ lệch với PyTorch FP32."""
+    onnx_model = onnx.load(str(onnx_path))
+    onnx.checker.check_model(onnx_model)
+
+    available = ort.get_available_providers()
+    providers = (
+        ["CUDAExecutionProvider", "CPUExecutionProvider"]
+        if prefer_cuda and "CUDAExecutionProvider" in available
+        else ["CPUExecutionProvider"]
+    )
+    sess = ort.InferenceSession(str(onnx_path), providers=providers)
+    inp_meta = sess.get_inputs()[0]
+    out_meta = sess.get_outputs()[0]
+
+    rng = np.random.default_rng(42)
+    sample_fp32 = rng.random((1, 3, imgsz, imgsz), dtype=np.float32)
+
+    # Khớp đúng dtype mà ONNX yêu cầu (float16 nếu export half=True, ngược lại float32)
+    ort_dtype = np.float16 if "float16" in inp_meta.type else np.float32
+    ort_input = sample_fp32.astype(ort_dtype)
+    ort_outputs = sess.run(None, {inp_meta.name: ort_input})
+    ort_out_fp32 = np.asarray(ort_outputs[0], dtype=np.float32)
+
+    # Lấy raw tensor output từ PyTorch backbone+head để đối chiếu trực tiếp
+    yolo_pt = YOLO(str(pt_weights))
+    pt_model = yolo_pt.model.eval().cpu()
+    with torch.no_grad():
+        pt_raw = pt_model(torch.from_numpy(sample_fp32))
+        if isinstance(pt_raw, (list, tuple)):
+            pt_raw = pt_raw[0]
+        pt_out_fp32 = pt_raw.detach().cpu().numpy().astype(np.float32)
+
+    abs_diff = np.abs(pt_out_fp32 - ort_out_fp32)
+    return {
+        "onnx_file": str(onnx_path),
+        "size_mb": round(onnx_path.stat().st_size / (1024 * 1024), 3),
+        "providers_used": sess.get_providers(),
+        "input_name": inp_meta.name,
+        "input_shape": inp_meta.shape,
+        "input_type": inp_meta.type,
+        "output_name": out_meta.name,
+        "output_shape": list(ort_out_fp32.shape),
+        "output_type": out_meta.type,
+        "max_abs_diff_vs_pt_fp32": float(abs_diff.max()),
+        "mean_abs_diff_vs_pt_fp32": float(abs_diff.mean()),
+    }
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Export AI 1 Ortho-OBB (.pt) sang ONNX và verify.")
+    parser.add_argument("--weights", type=Path, default=DEFAULT_WEIGHTS)
+    parser.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR)
+    parser.add_argument("--imgsz", type=int, default=1024)
+    parser.add_argument("--opset", type=int, default=17)
+    parser.add_argument("--skip-fp16", action="store_true", help="Bỏ qua xuất FP16 nếu không có CUDA")
+    parser.add_argument("--int8", action="store_true", help="Xuất thêm bản INT8 dynamic quantization cho CPU")
+    parser.add_argument("--manifest", type=Path, default=DEFAULT_MANIFEST)
+    args = parser.parse_args()
+
+    if not args.weights.exists():
+        raise FileNotFoundError(f"Không tìm thấy trọng số gốc: {args.weights}")
+
+    pt_size_mb = round(args.weights.stat().st_size / (1024 * 1024), 3)
+    has_cuda = torch.cuda.is_available()
+    print(f"[INFO] Weights gốc: {args.weights} ({pt_size_mb} MB) | CUDA available: {has_cuda}")
+
+    results = []
+
+    # 1. Xuất ONNX FP32 (luôn chạy trên CPU để ổn định số học)
+    fp32_path = args.out_dir / "ai1_ortho_obb_fp32.onnx"
+    print("\n[1/3] Đang xuất ONNX FP32...")
+    export_variant(args.weights, fp32_path, args.imgsz, args.opset, half=False, device="cpu")
+    res_fp32 = verify_onnx_against_pytorch(args.weights, fp32_path, args.imgsz, prefer_cuda=has_cuda)
+    results.append({"variant": "onnx_fp32", **res_fp32})
+    print(f"  -> OK: {fp32_path.name} | {res_fp32['size_mb']} MB | max_diff={res_fp32['max_abs_diff_vs_pt_fp32']:.6f}")
+
+    # 2. Xuất ONNX FP16 (cần GPU CUDA)
+    if not args.skip_fp16:
+        if has_cuda:
+            fp16_path = args.out_dir / "ai1_ortho_obb_fp16.onnx"
+            print("\n[2/3] Đang xuất ONNX FP16 trên CUDA...")
+            export_variant(args.weights, fp16_path, args.imgsz, args.opset, half=True, device="0")
+            res_fp16 = verify_onnx_against_pytorch(args.weights, fp16_path, args.imgsz, prefer_cuda=True)
+            results.append({"variant": "onnx_fp16", **res_fp16})
+            print(f"  -> OK: {fp16_path.name} | {res_fp16['size_mb']} MB | max_diff={res_fp16['max_abs_diff_vs_pt_fp32']:.6f}")
+        else:
+            print("\n[2/3] Bỏ qua ONNX FP16 vì không có CUDA GPU.")
+
+    # 3. Tùy chọn xuất INT8 Dynamic Quantization cho CPU
+    if args.int8:
+        int8_path = args.out_dir / "ai1_ortho_obb_int8.onnx"
+        print("\n[3/3] Đang lượng tử hóa động ONNX INT8 cho CPU...")
+        quantize_int8_dynamic(fp32_path, int8_path)
+        res_int8 = verify_onnx_against_pytorch(args.weights, int8_path, args.imgsz, prefer_cuda=False)
+        results.append({"variant": "onnx_int8_dynamic", **res_int8})
+        print(f"  -> OK: {int8_path.name} | {res_int8['size_mb']} MB | max_diff={res_int8['max_abs_diff_vs_pt_fp32']:.6f}")
+
+    manifest_data = {
+        "source_weights": str(args.weights),
+        "source_size_mb": pt_size_mb,
+        "imgsz": args.imgsz,
+        "opset": args.opset,
+        "exports": results,
+    }
+    args.manifest.parent.mkdir(parents=True, exist_ok=True)
+    args.manifest.write_text(json.dumps(manifest_data, indent=2, ensure_ascii=False), encoding="utf-8")
+    print(f"\n[DONE] Đã lưu export manifest tại: {args.manifest}")
+
+
+if __name__ == "__main__":
+    main()
