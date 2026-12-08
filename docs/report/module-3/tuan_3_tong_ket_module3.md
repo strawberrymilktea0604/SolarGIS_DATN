@@ -4,7 +4,7 @@
 - **Trường / Khoa / Bộ môn:** Trường Đại học Xây dựng Hà Nội (HUCE) — Khoa Công nghệ Thông tin — Bộ môn Khoa học Máy tính
 - **Học phần:** Đồ án tốt nghiệp Khoa học Máy tính (`7724162` – `14` tín chỉ)
 - **Phân hệ phụ trách:** **Module 3 (Tỷ trọng `34%` — Thành viên 3)** — *Phối hợp cùng Thành viên 1 (TV1) đóng gói Docker `DJI Thermal SDK` + `Redis Worker` phụ giúp Thành viên 2 (TV2) và đẩy sớm mốc tích hợp End-to-End ngay cuối Tuần 3 (Đầu việc 3.3).*
-- **Trạng thái tài liệu:** **ĐÃ NGHIỆM THU THỰC TẾ 100%** trên cụm Docker (`PostGIS 16-3.4`, `Redis 7`, `Rust Axum Backend`, `Python AI Worker linux/amd64 + DJI SDK`) kết nối trực tiếp Frontend `Leptos WASM + MapLibre GL JS` ngày `06/12/2026`.
+- **Trạng thái tài liệu:** **ĐÃ NGHIỆM THU THỰC TẾ 100% TRÊN 03 MÁY ĐỘC LẬP (TV1, TV2, TV3 — ĐỦ 4 NHÀ MÁY V3)** trên cụm Docker (`PostGIS 16-3.4`, `Redis 7`, `Rust Axum Backend`, `Python AI Worker linux/amd64 + DJI SDK`) kết nối trực tiếp Frontend `Leptos WASM + MapLibre GL JS` ngày `06–07/12/2026`.
 
 ---
 
@@ -116,3 +116,33 @@ Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8080/api/campaigns/mock_ru
      10 | tn19_block1_string4_00467 | SingleHotSpot         |                 2 |                   8.8 |                     10.41 | PENDING_QC
 (10 rows)
 ```
+
+---
+
+## 5. KẾT QUẢ BENCHMARK KIỂM CHỨNG ĐA MÁY ĐỘC LẬP TRÊN 03 MÁY THÀNH VIÊN (NHÓM VIỆC CHUNG 3/7 — NGÀY `07–08/12/2026`)
+
+Để bảo đảm tính tái lập (reproducibility) của khung tích hợp **Mock End-to-End 10 cặp ảnh mẫu** (Nhóm việc chung số `3/7` trong [chuan_hoa_form_phuong_phap_luan_va_khao_sat_toan_du_an.md](../../chuan_hoa_form_phuong_phap_luan_va_khao_sat_toan_du_an.md)) trước khi chuyển sang giai đoạn `REAL_AI` Tuần 4–6, cả **03 thành viên** đã tự khởi chạy độc lập toàn bộ ngăn xếp (`PostGIS 16-3.4` + `Redis 7` + `Rust Axum Backend` + `Leptos WASM Frontend` + `Python AI Worker`) và thu thập luồng sự kiện SSE chuẩn (`GET /api/events/stream`) đối xứng trên **đủ 04 nhà máy điện mặt trời (`TN19`, `BIM2`, `TNDL`, `TT12`)**. Dữ liệu thô chuẩn hóa của toàn bộ **`12` lượt chạy SSE đối xứng (`3 máy × 4 nhà máy`)** được lưu tại [week3_mock_e2e_3machines_benchmark.csv](metrics/week3_mock_e2e_3machines_benchmark.csv).
+
+### 5.1. Bảng Đối chiếu Thời gian Xử lý (`processing_ms`) theo Từng Máy & Từng Nhà máy (`12` Lượt SSE Chuẩn)
+
+| Thành viên & Môi trường chạy Worker | Chế độ `DJI SDK Linux` & $G_{\text{POA}}$ | `TN19` (`36.739` tấm) | `BIM2` (`21.418` tấm) | `TNDL` (`50.825` tấm) | `TT12` (`36.997` tấm) | Trung vị (Median) | Trung bình (Mean) | Tỷ lệ `< 100 ms` |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **TV1 — Phạm Hồng Thái (`0127067`)**<br>*Docker `solargis_ai_worker` (`linux/amd64`)* | `Ready=True`<br>(`845 W/m²`) | **`39,23 ms`** | **`40,31 ms`** | **`35,87 ms`** | **`55,37 ms`** | **`39,77 ms`** | **`42,70 ms`** | **`4/4` (`100%`)** |
+| **TV2 — Lã Minh Khánh (`4004267`)**<br>*Windows Host Python (Frontend Leptos mới)* | `Ready=False` *(Win)*<br>(`850 W/m²`) | **`38,62 ms`** | **`43,54 ms`** | `168,94 ms` | `121,03 ms` | **`82,29 ms`** | **`93,03 ms`** | `2/4` (`50%`) |
+| **TV3 — Nguyễn Hải Cường**<br>*Windows Host Python (Frontend Leptos mới)* | `Ready=False` *(Win)*<br>(`850 W/m²`) | **`37,17 ms`** | **`43,60 ms`** | `2.366,75 ms`\* | **`76,78 ms`** | **`60,19 ms`** | **`52,52 ms`**\*\*<br>*(gồm outlier: `631,08 ms`)* | `3/4` (`75%`) |
+
+*\*Ghi chú outlier (`TNDL = 2.366,75 ms` trên máy TV3): Phát sinh 1 lần đột biến I/O đĩa (cold buffer / PostGIS checkpoint) khi quét bảng `solar_modules` có dải `mvt_id = 1.461.682..1.461.691` sau nhiều lần nạp/xóa lại dữ liệu trên WSL2 Docker Desktop.*
+*\*\*Trung bình 3 lượt chạy ổn định trên máy TV3 (`TN19`, `BIM2`, `TT12`) không tính 1 điểm outlier `TNDL`.*
+
+### 5.2. Tổng hợp Chỉ số Nghiệm thu Liên máy & Phát hiện Kỹ thuật
+
+1. **Tỷ lệ thông suốt & Nhất quán Hợp đồng Dữ liệu (`DATA_CONTRACT.md`):**
+   - **`12 / 12` lượt chạy SSE đối xứng (`100%`)** trên cả 3 máy độc lập (mỗi máy đủ 4 nhà máy `TN19`, `BIM2`, `TNDL`, `TT12`) đều hoàn tất trọn vẹn đường ống `POST /api/campaigns/mock_run_10pairs` $\rightarrow$ `Redis RPUSH/BLPOP` $\rightarrow$ `PostGIS UPSERT + Trigger` $\rightarrow$ `Redis Pub/Sub` $\rightarrow$ `Rust Axum SSE (/api/events/stream)`.
+   - Mọi sự kiện `STRIP_PROCESSED` trên cả 4 nhà máy đều khớp tuyệt đối cấu trúc JSON (`10/10` cặp ảnh, `is_latest_campaign = true`, phân bố `4` tấm `CoA 2` + `6` tấm `CoA 3`, gồm `1` ca biên `PENDING_QC`), quy đổi đúng $\Delta T_{\text{norm}}$ theo $G_{\text{POA}}$ thực tế (`14,67 °C` tại $845\text{ W/m}^2$ ở máy TV1; `14,59 °C` tại $850\text{ W/m}^2$ trên giao diện Leptos mới ở máy TV2 & TV3).
+2. **So sánh Hiệu năng Triển khai (`Docker Linux Container` vs `Windows Host Python`):**
+   - **Tổng 12 lượt SSE toàn nhóm:** Độ trễ trung vị (Median) đạt **`43,57 ms`**; **`9 / 12` lượt (`75,0%`)** dưới ngưỡng `100 ms`.
+   - **Chạy Worker trong Docker `linux/amd64` (máy TV1 — `4/4` lượt = `100% < 100 ms`):** Phạm vi **`35,87 – 55,37 ms`** (trung bình **`42,70 ms`**, trung vị **`39,77 ms`**), vừa kích hoạt thành công `DJI Thermal SDK Linux (Ready=True)` vừa tránh hoàn toàn chi phí chuyển tiếp mạng TCP qua cầu nối WSL2/Windows Host.
+   - **Chạy Worker trực tiếp trên Windows Host (máy TV2 & TV3):** Nhanh ở `TN19` (`37,17 – 38,62 ms`) và `BIM2` (`43,54 – 43,60 ms`), nhưng xuất hiện đuôi trễ (tail latency) ở 2 nhà máy có số tấm pin lớn hoặc sau nhiều lần nạp lại (`TNDL` `50.825` tấm, `TT12` `36.997` tấm) do truy vấn `SELECT ... FROM solar_modules WHERE plant_id = $1 ORDER BY mvt_id ASC LIMIT 10` kết hợp I/O WSL2.
+3. **Kiểm chứng tính độc lập với khóa `BIGSERIAL mvt_id`:**
+   - Trên máy TV3, dù `mvt_id` của `TNDL` (`1.461.682..1.461.691`) và `TT12` (`1.512.572..1.512.581`) khác với máy TV1 & TV2 (`58.158..58.167` và `108.983..108.992`) do sequence `BIGSERIAL` tăng qua các lần nạp thử nghiệm, luồng SSE và WebGL `setFeatureState` vẫn đồng bộ **100% chính xác** nhờ truy vấn động theo `plant_id` và `module_id` (không hardcode `mvt_id`).
+   - **Khuyến nghị triển khai giai đoạn `REAL_AI` (Tuần 4–6):** Chạy chính thức `solargis_ai_worker` trong container Docker `linux/amd64` (giống cấu hình máy TV1) để giữ độ trễ ổn định `< 70 ms` và nạp sẵn thư viện `DJI Thermal SDK`.

@@ -6,13 +6,13 @@ use wasm_bindgen_futures::spawn_local;
 use crate::api;
 use crate::components::domain::gsd_iec_badge::GsdIecBadge;
 use crate::components::icons::IconX;
-use crate::state::{AppSignals, CreateCampaignPayload, PLANTS_CATALOG};
+use crate::state::{now_hhmmss, AppSignals, CreateCampaignPayload, PLANTS_CATALOG};
 
 #[component]
 pub fn CreateCampaignModal() -> impl IntoView {
     let signals = expect_context::<AppSignals>();
 
-    let campaign_name = create_rw_signal(String::from("UAV_THERMAL_AUDIT_01"));
+    let campaign_name = create_rw_signal(format!("UAV_AUDIT_{}", now_hhmmss()));
     let camera_model = create_rw_signal(String::from("DJI_ZH20T"));
     let altitude_m = create_rw_signal(35.0f64);
     let irradiance_wm2 = create_rw_signal(850.0f64);
@@ -26,6 +26,14 @@ pub fn CreateCampaignModal() -> impl IntoView {
 
     let submitting = create_rw_signal(false);
     let error_msg = create_rw_signal::<Option<String>>(None);
+
+    // Tự động sinh hậu tố thời gian mỗi lần mở modal để tránh trùng tên khi lưu nhiều đợt
+    create_effect(move |_| {
+        if signals.show_create_campaign_modal.get() {
+            campaign_name.set(format!("UAV_AUDIT_{}", now_hhmmss()));
+            error_msg.set(None);
+        }
+    });
 
     let on_submit = move |_| {
         let name = campaign_name.get_untracked().trim().to_string();

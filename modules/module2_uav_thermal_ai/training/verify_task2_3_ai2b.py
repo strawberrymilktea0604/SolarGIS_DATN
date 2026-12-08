@@ -237,7 +237,7 @@ def eval_non_obb_skew_recalls(device: str) -> Dict[str, float]:
     in_ch = ret_model.head.classification_head.conv[0][0].in_channels
     num_anchors = ret_model.head.classification_head.num_anchors
     ret_model.head.classification_head = RetinaNetClassificationHead(in_ch, num_anchors, 5)
-    ret_model.load_state_dict(torch.load(ret_pth, map_location=t_dev, weights_only=False))
+    ret_model.load_state_dict(torch.load(ret_pth, map_location=t_dev, weights_only=True))
     ret_model.to(t_dev).eval()
 
     preds_ret: Dict[int, List[Tuple[str, float, np.ndarray]]] = defaultdict(list)
@@ -570,16 +570,18 @@ def main() -> None:
     assert WEIGHTS_PT.exists(), f"Không tìm thấy trọng số AI 2B: {WEIGHTS_PT}"
     assert SWA_RUN_PT.exists(), f"Không tìm thấy swa_best.pt: {SWA_RUN_PT}"
 
-    ckpt_prod = torch.load(WEIGHTS_PT, map_location="cpu", weights_only=False)
-    ckpt_swa = torch.load(SWA_RUN_PT, map_location="cpu", weights_only=False)
+    from ultralytics.nn.tasks import torch_safe_load
+
+    ckpt_prod, _ = torch_safe_load(str(WEIGHTS_PT))
+    ckpt_swa, _ = torch_safe_load(str(SWA_RUN_PT))
     sd_prod = ckpt_prod["model"].state_dict()
     sd_swa = ckpt_swa["model"].state_dict()
     max_tensor_diff = max((sd_prod[k].float() - sd_swa[k].float()).abs().max().item() for k in sd_prod)
-    assert max_tensor_diff == 0.0, f"Trọng số Production lệch so với swa_best.pt ({max_tensor_diff})!"
+    assert math.isclose(max_tensor_diff, 0.0, abs_tol=1e-9), f"Trọng số Production lệch so với swa_best.pt ({max_tensor_diff})!"
 
     tr_args = ckpt_prod.get("train_args", {})
-    assert float(tr_args.get("shear", -1.0)) == 0.0, "shear phải khóa cứng = 0.0!"
-    assert float(tr_args.get("perspective", -1.0)) == 0.0, "perspective phải khóa cứng = 0.0!"
+    assert math.isclose(float(tr_args.get("shear", -1.0)), 0.0, abs_tol=1e-9), "shear phải khóa cứng = 0.0!"
+    assert math.isclose(float(tr_args.get("perspective", -1.0)), 0.0, abs_tol=1e-9), "perspective phải khóa cứng = 0.0!"
 
     m_info = YOLO(str(WEIGHTS_PT))
     params_m = round(sum(p.numel() for p in m_info.model.parameters()) / 1e6, 2)

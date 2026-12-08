@@ -426,26 +426,58 @@ pub fn RightInspectorDrawer() -> impl IntoView {
                                 }.into_view(),
                             }}
 
-                            // Lịch sử qua các đợt bay
-                            {(!history.is_empty()).then(|| view! {
-                                <div class="panel-section">
-                                    <SectionHeader title="Lịch sử kiểm tra nhiệt" meta=format!("{} đợt", history.len()) />
-                                    {history.into_iter().map(|h| {
-                                        view! {
-                                            <div class="kv-row" style="border-bottom: 1px solid var(--border-subtle); padding: 4px 0;">
-                                                <div>
-                                                    <div style="font-size: 12px; color: var(--text-primary);">{h.campaign_name}</div>
-                                                    <div style="font-size: 10px; color: var(--text-muted);">
-                                                        {format!("{} · {}", fault_class_vi(&h.fault_class), h.qc_status)}
+                            // Lịch sử qua các đợt bay & Theo dõi diễn tiến suy thoái (Temporal Tracking)
+                            {(!history.is_empty()).then(|| {
+                                let trend_row = (history.len() >= 2).then(|| {
+                                    let diff = history[0].temp_delta_norm_1000wm2_c - history[1].temp_delta_norm_1000wm2_c;
+                                    let (label, color) = if diff >= 2.0 {
+                                        (format!("+{:.1} C (Leo thang)", diff), "var(--coa-3)")
+                                    } else if diff <= -2.0 {
+                                        (format!("{:.1} C (Giảm nhiệt)", diff), "var(--coa-1)")
+                                    } else {
+                                        (format!("{:+.1} C (Ổn định)", diff), "var(--text-secondary)")
+                                    };
+                                    view! {
+                                        <DataRow label="Diễn tiến ΔT_norm (2 đợt)" value=label tone_color=color />
+                                    }
+                                });
+
+                                view! {
+                                    <div class="panel-section">
+                                        <SectionHeader title="Lịch sử kiểm tra nhiệt" meta=format!("{} đợt", history.len()) />
+                                        {trend_row}
+                                        {history.into_iter().map(|h| {
+                                            let cid = h.campaign_id;
+                                            view! {
+                                                <button
+                                                    class="filter-row"
+                                                    style="margin-top: 4px; text-align: left;"
+                                                    title="Chuyển sang xem bản đồ đợt bay này (không Ghost State)"
+                                                    on:click=move |_| {
+                                                        let is_top = signals
+                                                            .campaigns
+                                                            .get_untracked()
+                                                            .first()
+                                                            .map(|c| c.id == cid)
+                                                            .unwrap_or(false);
+                                                        signals.selected_campaign_id.set(Some(cid));
+                                                        signals.is_latest_campaign.set(is_top);
+                                                    }
+                                                >
+                                                    <div>
+                                                        <div style="font-size: 12px; color: var(--text-primary);">{h.campaign_name}</div>
+                                                        <div style="font-size: 10px; color: var(--text-muted);">
+                                                            {format!("{} · {}", fault_class_vi(&h.fault_class), h.qc_status)}
+                                                        </div>
                                                     </div>
-                                                </div>
-                                                <span class="text-mono-sm" style=if h.iec_coa_class == 3 { "color: var(--coa-3);" } else { "color: var(--coa-2);" }>
-                                                    {format!("CoA {} (+{:.1}C)", h.iec_coa_class, h.temp_delta_norm_1000wm2_c)}
-                                                </span>
-                                            </div>
-                                        }
-                                    }).collect_view()}
-                                </div>
+                                                    <span class="text-mono-sm" style=if h.iec_coa_class == 3 { "color: var(--coa-3);" } else { "color: var(--coa-2);" }>
+                                                        {format!("CoA {} (+{:.1}C)", h.iec_coa_class, h.temp_delta_norm_1000wm2_c)}
+                                                    </span>
+                                                </button>
+                                            }
+                                        }).collect_view()}
+                                    </div>
+                                }
                             })}
                         }.into_view()
                     }}

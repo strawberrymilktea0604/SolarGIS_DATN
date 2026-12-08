@@ -5,7 +5,7 @@
   - Huấn luyện mới hoàn toàn trên bộ dữ liệu ảnh lẻ RGB đã kiểm chuẩn khử méo ống kính `DewarpData` (`(W/2, H/2)` + `cv2.undistortPoints(..., P=K)`) và chia tập theo dải đệm cách ly không gian **`15m`** từ [Đầu việc 1.4](../task1_4_rgb_split_dewarp/README.md):
     - **Tập đầy đủ (`Full 15m Split` — `966` ảnh):** `Train = 577` ảnh (`222.395` tấm pin hợp lệ sau lọc hộp suy biến `< 0,004`), `Valid = 145` ảnh (`66.654` tấm pin), `Test = 244` ảnh (`93.799` tấm pin trên 3 nhà máy `TN19`, `TNDL`, `BIM2`).
     - **Tập con đại diện phân tầng (`Stratified Subset 30%`, cố định `seed=42` — `290` ảnh):** `Train = 173` ảnh (`66.452` tấm pin hợp lệ), `Valid = 44` ảnh (`20.160` tấm pin), `Test = 73` ảnh (`28.082` tấm pin).
-  - **Lưu ý về đánh giá:** Subset 30% được lấy bên trong từng phần Train/Valid/Test của bộ đầy đủ. Vì 73 ảnh Subset Test đã được dùng trong ablation, chúng cũng nằm trong Full Test 244 ảnh; Full Test vẫn tách không gian khỏi Train theo split 15m nhưng không còn là tập khóa chưa từng tham gia chọn mô hình. Hãy đọc các chỉ số Full Test như kết quả hậu kiểm phát triển, không phải ước lượng cuối cùng hoàn toàn độc lập.
+  - **Đánh giá chuẩn hóa sau Vá Lỗ hổng 1 (`Đầu việc 4.2B`):** Quyết định chọn kiến trúc `YOLO11s-OBB` đã được xác thực lại **100% trên tập `Subset30 Valid` (`44` ảnh, `20.160` tấm — đủ 9/9 mô hình ở Mục 2.2)** không chạm `Test`, đồng thời bổ sung dòng **`Strict_Untouched_Test` (`171` ảnh độc lập tuyệt đối, `65.717` tấm)** ở Mục 3 (`F1 = 98,66%`, `mAP@50 = 99,46%`, `mAP@50:95 = 98,05%`) và bảng đối chiếu số liệu công bố ngoài mạng (Tầng 1 Chương 2) tại [benchmark_cong_bo_ngoai_mang_va_nguon_bai_bao.md](../task4_2b_methodology_patch/benchmark_cong_bo_ngoai_mang_va_nguon_bai_bao.md).
 - **Giải quyết triệt để bài toán vật thể dày đặc (`~385–642` tấm pin/ảnh) & bảo toàn góc vuông `90°` OBB:**
   - Nâng trần hậu xử lý **`max_det = 1000`** (vì `100%` ảnh Valid Subset30 và `93,8%` ảnh Valid Full vượt ngưỡng mặc định `300` của YOLO; khi ghép `Mosaic` số hộp lên tới `~1.800` hộp/ảnh).
   - Khóa cứng hai tham số cấm **`shear = 0.0`** và **`perspective = 0.0`**, đảm bảo toàn bộ hộp dự đoán OBB giữ góc vuông chuẩn xác (sai số góc vuông tối đa kiểm định thực tế **`< 0,001°`**).
@@ -32,6 +32,23 @@ Thực nghiệm chạy đồng nhất trên **Google Colab Pro (`NVIDIA L4 24GB 
 | **Họ 4:** `YOLO11m-OBB` *(Pretrained — Medium)* | OBB (5-DoF ProbIoU) | 20,90 | 71,88 / 184,02 | 8 | 14,69 | 1,84 | 21,86 | 98,54 | 99,47 | 99,00 | 98,98 | 99,47 |
 
 Chi tiết số liệu gốc: [metrics/task2_2_ai2a_4families_and_init_ablation.csv](metrics/task2_2_ai2a_4families_and_init_ablation.csv).
+
+### 2.1. Bảng Kiểm toán Chọn Kiến trúc 100% trên Tập `Subset30 Valid` (`44` ảnh, `20.160` tấm — Vá Lỗ hổng 1)
+*(Đủ `9/9` mô hình qua cả 4 họ, trích xuất/chấm trực tiếp từ các trọng số `.pt`/`.pth` đã lưu bằng [03_eval_valid_and_strict_test_4_2b.py](../../../modules/module2_uav_thermal_ai/training/03_eval_valid_and_strict_test_4_2b.py) — tuyệt đối không dùng tập `Test` để chọn mô hình).*
+
+| Mô hình (4 Họ kiến trúc) | Biểu diễn hộp | Checkpoint | Best Epoch | `Val P` (%) | `Val R` (%) | `Val F1` (%) | **`Val mAP@50` (%)** | **`Val mAP@50:95` (%)** | **Oriented `Skew-IoU@50` Recall (%)** |
+| :--- | :---: | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `fam1_yolov8s_hbb` | HBB (4-DoF) | `best.pt` | 67 | 99,22 | 99,16 | 99,19 | 98,98 | 93,28 | 99,31 |
+| `fam2_faster_rcnn` | HBB (4-DoF) | `faster_rcnn_best.pth` | 20 | 99,90 | 92,45 | 96,03 | 92,06 | — | 92,34 |
+| `fam2_retinanet` | HBB (4-DoF) | `retinanet_best.pth` | 20 | 99,96 | 69,89 | 82,26 | 69,29 | — | 69,86 |
+| `fam3_rtdetr_l` *(Trần 300 queries)* | HBB (4-DoF) | `best.pt` | 11 | 98,11 | 64,05 | 77,50 | 64,00 | 58,68 | 63,93 |
+| `fam4_y11n_obb_pretrained` | OBB (5-DoF) | `best.pt` | 58 | 98,65 | 99,44 | 99,05 | 98,99 | 94,70 | 99,44 |
+| **`fam4_y11s_obb_pretrained` (ĐỀ XUẤT)** | **OBB (5-DoF)** | **`best.pt`** | **53** | **98,61** | **99,56** | **99,08** | **98,98** | **95,39** | **99,56** |
+| `fam4_y11s_obb_scratch300` | OBB (5-DoF) | `best.pt` | 213 | 98,85 | 99,23 | 99,04 | 98,98 | 95,87 | 99,23 |
+| `fam4_yv8s_obb_pretrained` | OBB (5-DoF) | `best.pt` | 80 | 98,81 | 99,36 | 99,08 | 98,99 | 94,17 | 99,36 |
+| `fam4_y11m_obb_pretrained` | OBB (5-DoF) | `best.pt` | 58 | 98,94 | 99,35 | 99,15 | 98,99 | 95,67 | 99,35 |
+
+Chi tiết CSV kiểm toán `Valid`: [metrics/task2_2_ai2a_valid_selection_audit.csv](metrics/task2_2_ai2a_valid_selection_audit.csv).
 
 ![Biểu đồ khảo sát đối sánh 4 họ mô hình và 2 chế độ khởi tạo AI 2A](figures/ai2a_4families_benchmark_chart.png)
 

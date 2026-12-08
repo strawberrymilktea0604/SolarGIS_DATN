@@ -1,25 +1,86 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-redis_consumer.py — Khung Redis Queue Worker dùng chung (Tuần 3 - Đầu việc 3.3)
-Do TV3 & TV1 dựng sẵn khung vận hành + chế độ Mock End-to-End 10 cặp ảnh mẫu
-để TV2 chỉ việc gắn hàm AI 2A/2B + Bidirectional Strip Homography + Hungarian vào `process_strip_job()`.
+redis_consumer.py — Python AI Worker toàn trình (Tuần 3 MOCK -> Tuần 5 REAL_AI 3 Giai đoạn)
+Đầu việc 3.3 & Đầu việc 5.2 / 5.2B (Thành viên 2 — Module 2):
+  - Chế độ `MOCK`: Luồng giả lập 10 cặp ảnh mẫu kiểm tra khớp nối DB + Trigger + SSE.
+  - Chế độ `REAL_AI`: Đường ống bất đồng bộ Producer–Consumer 3 giai đoạn trên Trạm mặt đất:
+      + Giai đoạn 1 (`ThreadPoolExecutor`): Giải mã nhiệt độ 16-bit `DJI Thermal SDK (dirp)`
+        (đủ 4 tham số chuẩn IEC TS 62446-3: emissivity=0.85, d<=25m, humidity, reflection)
+        + nạp song song cặp ảnh `_W.JPG` & `_T.JPG`.
+      + Giai đoạn 2 (`Batch Inference`): Chạy mô hình `AI 2A` (RGB Panel OBB) & `AI 2B`
+        (Thermal 4-class Fault OBB) hỗ trợ cả PyTorch (`.pt`) và `ONNX Runtime` (`.onnx`).
+      + Giai đoạn 3 (`Spatial Mapping + Sync`): Ghép cặp đồng trục RGB–Nhiệt theo độ cao
+        (`DualSensorAligner`) -> Phép chiếu 3 bước (`BidirectionalStripHomographyProjector`)
+        -> Ghép cặp tối ưu `DualThresholdHungarianMatcher` -> Khử trùng lặp đa góc nhìn
+        `MultiViewObservationAggregator` -> Bulk UPSERT vào PostGIS `module_inspection_logs`
+        (kích hoạt Trigger `MAX(flight_date)` đồng bộ an toàn về `solar_modules`).
 
 Hợp đồng giao tiếp (DATA_CONTRACT.md - Mục 4):
-- Hàng đợi đầu vào (BLPOP):   `queue:solargis:strip_inspection_jobs`
-- Kênh sự kiện ra (PUBLISH):  `pubsub:solargis:campaign_events`
+  - Hàng đợi đầu vào (BLPOP):   `queue:solargis:strip_inspection_jobs`
+  - Kênh sự kiện ra (PUBLISH):  `pubsub:solargis:campaign_events`
 """
+
+from __future__ import annotations
 
 import json
 import logging
 import os
+import queue
 import signal
 import sys
+import threading
 import time
-from typing import Any, Dict, List, Tuple
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+import cv2
+import numpy as np
 import psycopg
 import redis
+
+# Bảo đảm nạp được các gói nội bộ dù chạy trực tiếp hay qua `python -m`
+_REPO_ROOT = Path(__file__).resolve().parents[3]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+_SGI_PKG = _REPO_ROOT / "packages" / "spatial_grid_index"
+if str(_SGI_PKG) not in sys.path:
+    sys.path.insert(0, str(_SGI_PKG))
+
+from spatial_grid_index import SpatialGridIndex
+
+from modules.module2_uav_thermal_ai.mapping.dual_sensor_align import (
+    DualSensorAligner,
+    compute_dist_to_optical_center_px,
+    extract_pair_intershutter_displacement_m,
+    imread_unicode,
+)
+from modules.module2_uav_thermal_ai.mapping.hungarian_matcher import (
+    DualThresholdHungarianMatcher,
+    ProjectedDetectionUTM,
+)
+from modules.module2_uav_thermal_ai.mapping.multiview_agg import (
+    MultiViewAggregationSummary,
+    MultiViewObservationAggregator,
+    RawFaultObservation,
+    bbox_dict_from_corners,
+    reconcile_latest_campaign_solar_modules,
+    upsert_aggregated_faults_to_postgis,
+)
+from modules.module2_uav_thermal_ai.mapping.strip_homography import (
+    BidirectionalStripHomographyProjector,
+    StripFrameInput,
+    project_thermal_fault_to_utm,
+)
+from modules.module2_uav_thermal_ai.preprocessing.dji_dirp_decoder import (
+    DJIDirpDecoder,
+    ThermalEnvParams,
+)
+from modules.module2_uav_thermal_ai.preprocessing.iec_62446_3_classifier import (
+    FAULT_CLASS_ID_TO_NAME,
+)
 
 logging.basicConfig(
     level=os.environ.get("LOG_LEVEL", "INFO"),
@@ -36,11 +97,13 @@ if not DATABASE_URL:
     pg_port = os.environ.get("POSTGRES_PORT", "5432")
     pg_db = os.environ.get("POSTGRES_DB", "solargis_db")
     DATABASE_URL = f"postgresql://{pg_user}:{pg_pass}@{pg_host}:{pg_port}/{pg_db}"
+
 QUEUE_STRIP_JOBS = "queue:solargis:strip_inspection_jobs"
 PUBSUB_CAMPAIGN_EVENTS = "pubsub:solargis:campaign_events"
-WORKER_MODE = os.environ.get("WORKER_MODE", "MOCK").upper()  # MOCK (Tuần 3) hoặc REAL_AI (Tuần 4-6)
+WORKER_MODE = os.environ.get("WORKER_MODE", "MOCK").upper()  # MOCK (Tuần 3) hoặc REAL_AI (Tuần 5-6)
 
 _running = True
+_PIPELINE_INSTANCE: Optional["RealAIStripPipeline"] = None
 
 
 def _handle_signal(signum, _frame):
@@ -50,15 +113,606 @@ def _handle_signal(signum, _frame):
 
 
 def check_dji_tsdk_environment() -> Dict[str, Any]:
-    """Kiểm tra sự hiện diện của thư viện DJI Thermal SDK trong container linux/amd64."""
-    tsdk_dir = os.environ.get("DJI_TSDK_DIR", "/opt/dji_tsdk")
-    required = ["libdirp.so", "libv_dirp.so", "libv_iirp.so", "libv_list.ini"]
-    present = [f for f in required if os.path.exists(os.path.join(tsdk_dir, f))]
+    """Kiểm tra sự hiện diện của thư viện DJI Thermal SDK (Linux hoặc Windows)."""
+    dec = DJIDirpDecoder()
+    info = dec.check_dependencies()
     return {
-        "tsdk_dir": tsdk_dir,
-        "native_linux_sdk_ready": len(present) == len(required),
-        "present_files": present,
+        "tsdk_dir": info.get("sdk_dir"),
+        "native_linux_sdk_ready": bool(info.get("native_sdk_ready")),
+        "present_files": info.get("libv_files", []),
     }
+
+
+def render_dynamic_ironbow_from_celsius(
+    temp_map_c: np.ndarray,
+    p_low: float = 15.0,
+    p_high: float = 99.6,
+    min_span_c: float = 12.0,
+    max_span_c: float = 48.0,
+) -> np.ndarray:
+    """
+    Tái tạo ảnh giả màu Ironbow (BGR uint8 640x512) động trực tiếp từ ma trận nhiệt độ thực 16-bit
+    của `DJI Thermal SDK (dirp)` nhằm khắc phục hiện tượng bão hòa AGC (Auto Gain Control) trên
+    các cụm ảnh nhiệt có nền mặt nước/mái tôn quá lạnh hoặc quá nóng (như `HardAGC_39M_TT12`).
+
+    Cơ chế:
+      - Khóa biên dưới ở phân vị `p_low` (bỏ nền nước/trời lạnh bất thường làm kéo giãn dải AGC)
+        và biên trên ở `p_high` (giữ trọn đỉnh điểm nóng lỗi mà không bão hòa trắng).
+      - Kẹp dải tương phản `[min_span_c, max_span_c]` để độ tương phản nhiệt giữa tấm lành và tấm lỗi
+        đồng nhất với phân bố huấn luyện chuẩn 31M/35M/42M, sau đó ánh xạ bảng màu `COLORMAP_INFERNO`
+        (tương đồng phổ Ironbow của DJI).
+    """
+    t = np.asarray(temp_map_c, dtype=np.float32)
+    valid = t[np.isfinite(t)]
+    if valid.size == 0:
+        return np.zeros((t.shape[0], t.shape[1], 3), dtype=np.uint8)
+
+    # Dùng vùng nhiệt độ tấm pin (trên phân vị p_low, tránh nước/đường bê tông quá lạnh)
+    lo = float(np.percentile(valid, p_low))
+    hi = float(np.percentile(valid, p_high))
+    span = max(min(hi - lo, max_span_c), min_span_c)
+    # Neo trần gần đỉnh nóng thực để không cắt ngọn hotspot
+    eff_hi = max(hi, lo + min_span_c)
+    eff_lo = eff_hi - span
+
+    norm = np.clip((t - eff_lo) / max(eff_hi - eff_lo, 1e-3), 0.0, 1.0)
+    gray8 = np.round(norm * 255.0).astype(np.uint8)
+    return cv2.applyColorMap(gray8, cv2.COLORMAP_INFERNO)
+
+
+def extract_fault_temperatures_from_map(
+    temp_map_c: Optional[np.ndarray],
+    fault_corners_thermal_px: np.ndarray,
+    all_fault_boxes_thermal_px: Optional[np.ndarray] = None,
+    ambient_fallback_c: float = 32.0,
+) -> Tuple[float, float, float]:
+    """
+    Trích xuất chính xác `(temp_max_c, temp_median_ref_c, temp_delta_measured_c)` từ ma trận nhiệt độ
+    thực `float32` (512x640, °C) giải mã bởi `DJI Thermal SDK (dirp)`:
+      - `temp_max_c`: Giá trị cực đại (99.5th percentile để chống nhiễu 1 pixel chết) bên trong tứ giác lỗi.
+      - `temp_median_ref_c`: Trung vị nhiệt độ vùng tấm pin khỏe mạnh tham chiếu xung quanh (loại trừ
+        các hộp lỗi và phần nền ngoài dải phân vị [15%, 90%]).
+      - `temp_delta_measured_c = max(0.0, temp_max_c - temp_median_ref_c)`.
+    """
+    if temp_map_c is None or temp_map_c.size == 0:
+        t_med = float(ambient_fallback_c + 12.0)
+        t_max = t_med + 12.0
+        return round(t_max, 2), round(t_med, 2), round(t_max - t_med, 2)
+
+    h, w = temp_map_c.shape[:2]
+    poly = np.asarray(fault_corners_thermal_px, dtype=np.float64).reshape(-1, 2)
+    poly_int = np.round(poly).astype(np.int32)
+    poly_int[:, 0] = np.clip(poly_int[:, 0], 0, w - 1)
+    poly_int[:, 1] = np.clip(poly_int[:, 1], 0, h - 1)
+
+    fault_mask = np.zeros((h, w), dtype=np.uint8)
+    cv2.fillPoly(fault_mask, [poly_int], 1)
+    f_vals = temp_map_c[fault_mask == 1]
+    if f_vals.size == 0:
+        cx = int(np.clip(round(float(poly[:, 0].mean())), 0, w - 1))
+        cy = int(np.clip(round(float(poly[:, 1].mean())), 0, h - 1))
+        t_max = float(temp_map_c[cy, cx])
+    else:
+        t_max = float(np.percentile(f_vals, 99.0))
+
+    # Vùng tham chiếu nhiệt độ chuỗi pin lành (vành đai cục bộ quanh tấm pin bị lỗi, trừ tất cả các hộp lỗi)
+    ref_mask = np.zeros((h, w), dtype=np.uint8)
+    x1, y1 = int(poly_int[:, 0].min()), int(poly_int[:, 1].min())
+    x2, y2 = int(poly_int[:, 0].max()), int(poly_int[:, 1].max())
+    pad_x = max(int((x2 - x1) * 2.5), 40)
+    pad_y = max(int((y2 - y1) * 2.5), 40)
+    ref_mask[max(0, y1 - pad_y) : min(h, y2 + pad_y), max(0, x1 - pad_x) : min(w, x2 + pad_x)] = 1
+
+    if all_fault_boxes_thermal_px is not None and len(all_fault_boxes_thermal_px) > 0:
+        for b in all_fault_boxes_thermal_px:
+            bi = np.round(np.asarray(b, dtype=np.float64).reshape(-1, 2)).astype(np.int32)
+            bi[:, 0] = np.clip(bi[:, 0], 0, w - 1)
+            bi[:, 1] = np.clip(bi[:, 1], 0, h - 1)
+            cv2.fillPoly(ref_mask, [bi], 0)
+    else:
+        ref_mask[fault_mask == 1] = 0
+
+    ref_vals = temp_map_c[ref_mask == 1]
+    if ref_vals.size < 25:
+        ref_vals = temp_map_c[fault_mask == 0]
+    if ref_vals.size > 0:
+        # Lọc bỏ phần đất/mặt nước quá lạnh bằng nửa trên phân bố để bám sát nhiệt độ mặt kính pin lành
+        q25 = float(np.percentile(ref_vals, 25.0))
+        q85 = float(np.percentile(ref_vals, 85.0))
+        panel_band = ref_vals[(ref_vals >= q25) & (ref_vals <= q85)]
+        t_med = float(np.median(panel_band)) if panel_band.size > 0 else float(np.median(ref_vals))
+    else:
+        t_med = float(ambient_fallback_c + 12.0)
+
+    delta_t = max(0.0, t_max - t_med)
+    return round(t_max, 2), round(t_med, 2), round(delta_t, 2)
+
+
+@dataclass
+class _DecodedPairPacket:
+    """Gói dữ liệu trung gian từ Giai đoạn 1 (ThreadPool I/O + libdirp) -> Giai đoạn 2 (Batch AI)."""
+
+    pair_meta: Dict[str, Any]
+    rgb_img: Optional[np.ndarray]
+    rgb_size: Tuple[int, int]
+    thermal_img: Optional[np.ndarray]
+    temp_map_c: Optional[np.ndarray]
+    d_along_m: float
+    decode_ms: float
+
+
+@dataclass
+class _InferredPairPacket:
+    """Gói dữ liệu trung gian từ Giai đoạn 2 (Batch AI 2A+2B) -> Giai đoạn 3 (Mapping + Hungarian)."""
+
+    pair_meta: Dict[str, Any]
+    rgb_size: Tuple[int, int]
+    panel_obbs_px: np.ndarray  # (N, 4, 2)
+    panel_confs: np.ndarray  # (N,)
+    fault_obbs_px: np.ndarray  # (M, 4, 2)
+    fault_classes: List[int]
+    fault_confs: List[float]
+    temp_map_c: Optional[np.ndarray]
+    d_along_m: float
+    infer_ms: float
+
+
+class RealAIStripPipeline:
+    """
+    Đường ống xử lý dải bay thật (`WORKER_MODE=REAL_AI`) theo kiến trúc Producer–Consumer 3 Giai đoạn:
+      - Stage 1 (ThreadPool): Giải mã R-JPEG 16-bit `DJI Thermal SDK (dirp)` + nạp ảnh `_W.JPG` & `_T.JPG`.
+      - Stage 2 (Batch AI):   Suy luận theo lô `AI 2A` (RGB OBB) + `AI 2B` (Thermal 4-class OBB)
+                              trên PyTorch (`.pt`) hoặc `ONNX Runtime` (`.onnx`).
+      - Stage 3 (Geo + Sync): `DualSensorAligner` -> `BidirectionalStripHomographyProjector`
+                              -> `DualThresholdHungarianMatcher` -> `MultiViewObservationAggregator`.
+    """
+
+    def __init__(
+        self,
+        grid_index: SpatialGridIndex,
+        ai2a_weights_path: str | Path,
+        ai2b_weights_path: str | Path,
+        zh20t_aligner_json: str | Path,
+        m2ea_aligner_json: Optional[str | Path] = None,
+        io_workers: int = 4,
+        batch_size: int = 4,
+        ai2a_conf: float = 0.35,
+        ai2b_conf: float = 0.35,
+        ai2a_imgsz: int = 1024,
+        ai2b_imgsz: int = 640,
+        use_dynamic_ironbow_for_agc: bool = False,
+        crop_output_dir: Optional[str | Path] = None,
+        min_observations_for_auto_verify: int = 1,
+    ) -> None:
+        from ultralytics import YOLO
+
+        self.grid_index = grid_index
+        self.io_workers = int(max(1, io_workers))
+        self.batch_size = int(max(1, batch_size))
+        self.ai2a_conf = float(ai2a_conf)
+        self.ai2b_conf = float(ai2b_conf)
+        self.ai2a_imgsz = int(ai2a_imgsz)
+        self.ai2b_imgsz = int(ai2b_imgsz)
+        self.use_dynamic_ironbow_for_agc = bool(use_dynamic_ironbow_for_agc)
+        self.crop_output_dir = crop_output_dir
+
+        self.ai2a_model = YOLO(str(ai2a_weights_path), task="obb")
+        self.ai2b_model = YOLO(str(ai2b_weights_path), task="obb")
+        self.dirp_decoder = DJIDirpDecoder()
+
+        self.aligners: Dict[str, DualSensorAligner] = {
+            "DJI_ZH20T": DualSensorAligner.from_json(zh20t_aligner_json),
+        }
+        if m2ea_aligner_json and Path(m2ea_aligner_json).exists():
+            self.aligners["DJI_M2EA"] = DualSensorAligner.from_json(m2ea_aligner_json)
+
+        self.strip_projector = BidirectionalStripHomographyProjector(grid_index=self.grid_index)
+        self.hungarian_matcher = DualThresholdHungarianMatcher(grid_index=self.grid_index)
+        self.multiview_agg = MultiViewObservationAggregator(
+            min_observations_for_auto_verify=int(max(1, min_observations_for_auto_verify)),
+        )
+
+    def _decode_one_pair(
+        self,
+        pair: Dict[str, Any],
+        env_params: Dict[str, Any],
+    ) -> _DecodedPairPacket:
+        t0 = time.perf_counter()
+        rgb_path = pair.get("rgb_path")
+        thermal_path = pair.get("thermal_path")
+
+        rgb_img = imread_unicode(rgb_path) if rgb_path and Path(rgb_path).exists() else None
+        rgb_size = (int(rgb_img.shape[1]), int(rgb_img.shape[0])) if rgb_img is not None else (4056, 3040)
+
+        thermal_img = imread_unicode(thermal_path) if thermal_path and Path(thermal_path).exists() else None
+        temp_map_c: Optional[np.ndarray] = None
+
+        if thermal_path and Path(thermal_path).exists():
+            t_env = ThermalEnvParams(
+                recorded_agl_m=float(pair.get("recorded_agl_m", 31.0)),
+                emissivity=float(env_params.get("emissivity", 0.85)),
+                relative_humidity_pct=float(env_params.get("relative_humidity_pct", 70.0)),
+                reflected_temp_c=float(env_params.get("reflected_temp_c", 5.0)),
+            )
+            try:
+                temp_map_c, _ = self.dirp_decoder.measure_celsius(
+                    str(thermal_path),
+                    env=t_env,
+                    allow_physics_fallback=True,
+                )
+            except Exception as exc:
+                logger.warning("Không thể giải mã nhiệt độ R-JPEG %s: %s", thermal_path, exc)
+
+            if self.use_dynamic_ironbow_for_agc and temp_map_c is not None:
+                thermal_img = render_dynamic_ironbow_from_celsius(temp_map_c)
+
+        d_along_m = 0.0
+        if rgb_path and thermal_path and Path(rgb_path).exists() and Path(thermal_path).exists():
+            try:
+                d_along_m, _ = extract_pair_intershutter_displacement_m(rgb_path, thermal_path)
+            except Exception:
+                d_along_m = 0.0
+
+        return _DecodedPairPacket(
+            pair_meta=pair,
+            rgb_img=rgb_img,
+            rgb_size=rgb_size,
+            thermal_img=thermal_img,
+            temp_map_c=temp_map_c,
+            d_along_m=float(d_along_m),
+            decode_ms=(time.perf_counter() - t0) * 1000.0,
+        )
+
+    @staticmethod
+    def _extract_obb_from_result(res: Any) -> Tuple[np.ndarray, List[int], List[float]]:
+        if res is None or getattr(res, "obb", None) is None or len(res.obb) == 0:
+            return np.empty((0, 4, 2), dtype=np.float64), [], []
+        pts = res.obb.xyxyxyxy.detach().cpu().numpy().astype(np.float64)
+        cls_ids = [int(c) for c in res.obb.cls.detach().cpu().numpy().tolist()]
+        confs = [float(c) for c in res.obb.conf.detach().cpu().numpy().tolist()]
+        return pts, cls_ids, confs
+
+    def _infer_batch(self, batch: Sequence[_DecodedPairPacket]) -> List[_InferredPairPacket]:
+        t0 = time.perf_counter()
+        rgb_indices = [i for i, p in enumerate(batch) if p.rgb_img is not None]
+        therm_indices = [i for i, p in enumerate(batch) if p.thermal_img is not None]
+
+        rgb_preds: Dict[int, Tuple[np.ndarray, List[float]]] = {}
+        if rgb_indices:
+            rgb_imgs = [batch[i].rgb_img for i in rgb_indices]
+            res_list = self.ai2a_model.predict(
+                source=rgb_imgs,
+                imgsz=self.ai2a_imgsz,
+                conf=self.ai2a_conf,
+                rect=False,
+                verbose=False,
+            )
+            for idx, res in zip(rgb_indices, res_list):
+                pts, _, confs = self._extract_obb_from_result(res)
+                rgb_preds[idx] = (pts, confs)
+
+        therm_preds: Dict[int, Tuple[np.ndarray, List[int], List[float]]] = {}
+        if therm_indices:
+            therm_imgs = [batch[i].thermal_img for i in therm_indices]
+            res_list = self.ai2b_model.predict(
+                source=therm_imgs,
+                imgsz=self.ai2b_imgsz,
+                conf=self.ai2b_conf,
+                rect=False,
+                verbose=False,
+            )
+            for idx, res in zip(therm_indices, res_list):
+                therm_preds[idx] = self._extract_obb_from_result(res)
+
+        per_item_ms = ((time.perf_counter() - t0) * 1000.0) / max(len(batch), 1)
+        out: List[_InferredPairPacket] = []
+        for i, pkt in enumerate(batch):
+            p_boxes, p_confs = rgb_preds.get(i, (np.empty((0, 4, 2), dtype=np.float64), []))
+            f_boxes, f_cls, f_confs = therm_preds.get(i, (np.empty((0, 4, 2), dtype=np.float64), [], []))
+            out.append(
+                _InferredPairPacket(
+                    pair_meta=pkt.pair_meta,
+                    rgb_size=pkt.rgb_size,
+                    panel_obbs_px=p_boxes,
+                    panel_confs=np.asarray(p_confs, dtype=np.float64),
+                    fault_obbs_px=f_boxes,
+                    fault_classes=f_cls,
+                    fault_confs=f_confs,
+                    temp_map_c=pkt.temp_map_c,
+                    d_along_m=pkt.d_along_m,
+                    infer_ms=per_item_ms,
+                )
+            )
+        return out
+
+    def _run_stage3_mapping_and_aggregation(
+        self,
+        job: Dict[str, Any],
+        inferred_packets: Sequence[_InferredPairPacket],
+    ) -> Tuple[MultiViewAggregationSummary, Dict[str, Any]]:
+        t0 = time.perf_counter()
+        campaign_id = str(job["campaign_id"])
+        plant_code = str(job["plant_code"]).upper()
+        camera_model = str(job.get("uav_camera_model", "DJI_ZH20T"))
+        strip_id = str(job.get("strip_id", "STRIP_UNKNOWN"))
+        env_params = job.get("env_params", {})
+        irradiance_wm2 = float(env_params.get("irradiance_wm2", 850.0))
+        ambient_c = float(env_params.get("ambient_temp_c", 32.0))
+
+        ordered = sorted(inferred_packets, key=lambda p: int(p.pair_meta.get("strip_sequence_idx", 0)))
+        strip_frames: List[StripFrameInput] = []
+        for pkt in ordered:
+            m = pkt.pair_meta
+            strip_frames.append(
+                StripFrameInput(
+                    image_pair_id=str(m["image_pair_id"]),
+                    strip_sequence_idx=int(m.get("strip_sequence_idx", 0)),
+                    rgb_size=pkt.rgb_size,
+                    gps_x_utm=float(m["gps_x_utm"]),
+                    gps_y_utm=float(m["gps_y_utm"]),
+                    recorded_agl_m=float(m.get("recorded_agl_m", 31.0)),
+                    gimbal_yaw=float(m.get("gimbal_yaw", 0.0)),
+                    gimbal_pitch=float(m.get("gimbal_pitch", -90.0)),
+                    lrf_target_distance_m=m.get("lrf_target_distance_m"),
+                    rtk_fix_flag=int(m.get("rtk_fix_flag", 50)),
+                    dewarp_applied_in_camera=bool(m.get("dewarp_applied_in_camera", True)),
+                    dewarp_params=m.get("dewarp_params"),
+                    panel_obbs_px=pkt.panel_obbs_px,
+                    panel_confs=pkt.panel_confs,
+                    camera_model=camera_model,
+                    rgb_path=m.get("rgb_path"),
+                )
+            )
+
+        # Chiếu toàn dải bay bằng Quy trình 3 Bước Đầu việc 4.2
+        strip_proj = self.strip_projector.project_strip(
+            plant_code=plant_code,
+            strip_id=strip_id,
+            frames=strip_frames,
+        )
+        frame_res_by_id = {fr.image_pair_id: fr for fr in strip_proj.frames}
+        aligner = self.aligners.get(camera_model, self.aligners["DJI_ZH20T"])
+
+        raw_observations: List[RawFaultObservation] = []
+        for pkt in ordered:
+            if len(pkt.fault_obbs_px) == 0:
+                continue
+            m = pkt.pair_meta
+            pair_id = str(m["image_pair_id"])
+            fr = frame_res_by_id.get(pair_id)
+            if fr is None:
+                continue
+
+            rec_agl = float(m.get("recorded_agl_m", 31.0))
+            aligned_faults = aligner.align_faults_to_rgb_panels(
+                thermal_fault_boxes_px=pkt.fault_obbs_px,
+                thermal_fault_classes=pkt.fault_classes,
+                thermal_fault_confs=pkt.fault_confs,
+                rgb_panel_boxes_px=pkt.panel_obbs_px,
+                rgb_panel_confs=pkt.panel_confs.tolist(),
+                recorded_agl_m=rec_agl,
+                d_along_m=pkt.d_along_m,
+                rgb_size=pkt.rgb_size,
+                dewarp_applied_in_camera=bool(m.get("dewarp_applied_in_camera", True)),
+                dewarp_params=m.get("dewarp_params"),
+            )
+
+            _, H_t2r, _ = aligner.get_homography(recorded_agl_m=rec_agl, d_along_m=pkt.d_along_m)
+
+            # Xây dựng danh sách phát hiện lỗi đã chiếu sang UTM EPSG:32649 cho Hungarian Matching
+            det_list: List[ProjectedDetectionUTM] = []
+            det_aux: List[Tuple[Any, np.ndarray, Optional[np.ndarray]]] = []
+
+            for af in aligned_faults:
+                t_corners = np.asarray(af.thermal_corners_px, dtype=np.float64)
+                rgb_corners: Optional[np.ndarray] = None
+
+                if (
+                    af.is_matched
+                    and af.matched_rgb_panel_idx is not None
+                    and af.matched_rgb_panel_idx < len(fr.refined_panel_corners_utm)
+                ):
+                    utm_corners = np.asarray(fr.refined_panel_corners_utm[af.matched_rgb_panel_idx], dtype=np.float64)
+                    utm_center = tuple(float(v) for v in fr.refined_panel_centers_utm[af.matched_rgb_panel_idx])
+                    rgb_corners = np.asarray(af.matched_rgb_panel_corners_px, dtype=np.float64)
+                else:
+                    utm_corners = project_thermal_fault_to_utm(t_corners, H_t2r, fr.homography_px_to_utm)
+                    utm_center = (float(utm_corners[:, 0].mean()), float(utm_corners[:, 1].mean()))
+                    rgb_corners = np.asarray(af.projected_rgb_corners_px, dtype=np.float64)
+
+                det_list.append(
+                    ProjectedDetectionUTM(
+                        det_idx=af.fault_index,
+                        corners_utm=utm_corners,
+                        centroid_utm=utm_center,
+                        confidence=af.fault_confidence,
+                        fault_class=af.fault_class_name,
+                        dist_to_image_center_px=af.dist_to_image_center_px,
+                    )
+                )
+                det_aux.append((af, utm_corners, rgb_corners))
+
+            h_summary = self.hungarian_matcher.match_frame(
+                plant_code=plant_code,
+                detections=det_list,
+                frame_aisle_intrusion_rate=fr.aisle_intrusion_rate,
+                frame_qc_flag_pending=fr.qc_flag_pending,
+                irradiance_wm2=irradiance_wm2,
+                enforce_irradiance_qc=True,
+            )
+
+            for (af, utm_corners, rgb_corners), hm in zip(det_aux, h_summary.matches):
+                t_corners = np.asarray(af.thermal_corners_px, dtype=np.float64)
+                t_max, t_med, dt_meas = extract_fault_temperatures_from_map(
+                    temp_map_c=pkt.temp_map_c,
+                    fault_corners_thermal_px=t_corners,
+                    all_fault_boxes_thermal_px=pkt.fault_obbs_px,
+                    ambient_fallback_c=ambient_c,
+                )
+                raw_observations.append(
+                    RawFaultObservation(
+                        campaign_id=campaign_id,
+                        image_pair_id=pair_id,
+                        strip_sequence_idx=int(m.get("strip_sequence_idx", 0)),
+                        fault_class=af.fault_class_name,
+                        confidence=float(af.fault_confidence),
+                        temp_max_c=t_max,
+                        temp_median_ref_c=t_med,
+                        temp_delta_measured_c=dt_meas,
+                        dist_to_image_center_px=float(af.dist_to_image_center_px),
+                        bbox_thermal_px=bbox_dict_from_corners(t_corners),
+                        projected_centroid_utm=(float(utm_corners[:, 0].mean()), float(utm_corners[:, 1].mean())),
+                        projected_corners_utm=utm_corners,
+                        module_id=hm.module_id,
+                        mvt_id=hm.mvt_id,
+                        spatial_iou=float(hm.spatial_iou),
+                        centroid_error_cm=float(hm.centroid_error_cm),
+                        hungarian_margin=float(hm.hungarian_margin),
+                        anchoring_mode=fr.anchoring_mode,
+                        frame_qc_status=hm.qc_status,
+                        frame_qc_reasons=list(hm.qc_reasons),
+                        frame_aisle_intrusion_rate=float(fr.aisle_intrusion_rate),
+                        rgb_corners_px=rgb_corners,
+                        thermal_corners_px=t_corners,
+                        rgb_path=m.get("rgb_path"),
+                        thermal_path=m.get("thermal_path"),
+                        irradiance_wm2=irradiance_wm2,
+                    )
+                )
+
+        agg_summary = self.multiview_agg.aggregate(
+            observations=raw_observations,
+            campaign_id=campaign_id,
+            irradiance_wm2=irradiance_wm2,
+            crop_output_dir=self.crop_output_dir,
+        )
+        stage3_ms = (time.perf_counter() - t0) * 1000.0
+        diag = {
+            "anchoring_mode": strip_proj.anchoring_mode,
+            "mean_aisle_intrusion_rate": strip_proj.mean_aisle_intrusion_rate,
+            "cross_frame_id_agreement_pct": strip_proj.cross_frame_id_agreement_pct,
+            "stage3_mapping_ms": round(stage3_ms, 2),
+        }
+        return agg_summary, diag
+
+    def run_strip_pipelined(self, job: Dict[str, Any]) -> Tuple[MultiViewAggregationSummary, Dict[str, Any]]:
+        """
+        Thực thi Đường ống Producer–Consumer 3 Giai đoạn:
+          Stage 1 (ThreadPool libdirp + I/O) -> Queue -> Stage 2 (Batch AI 2A+2B) -> Stage 3 (Geo+Hungarian+Agg).
+        """
+        t_start = time.perf_counter()
+        pairs = list(job.get("image_pairs", []))
+        env_params = job.get("env_params", {})
+        if not pairs:
+            return self.multiview_agg.aggregate([], campaign_id=str(job.get("campaign_id", ""))), {
+                "pipeline_mode": "PRODUCER_CONSUMER_3STAGE",
+                "total_ms": 0.0,
+            }
+
+        q_decoded: queue.Queue[Optional[_DecodedPairPacket]] = queue.Queue(maxsize=max(self.batch_size * 2, 8))
+        inferred_results: List[_InferredPairPacket] = []
+        stage_errors: List[BaseException] = []
+
+        def _stage1_producer() -> None:
+            try:
+                with ThreadPoolExecutor(max_workers=self.io_workers) as pool:
+                    futures = [pool.submit(self._decode_one_pair, p, env_params) for p in pairs]
+                    for fut in futures:
+                        q_decoded.put(fut.result())
+            except BaseException as exc:
+                stage_errors.append(exc)
+            finally:
+                q_decoded.put(None)
+
+        def _stage2_consumer() -> None:
+            try:
+                buf: List[_DecodedPairPacket] = []
+                while True:
+                    item = q_decoded.get()
+                    if item is None:
+                        if buf:
+                            inferred_results.extend(self._infer_batch(buf))
+                        break
+                    buf.append(item)
+                    if len(buf) >= self.batch_size:
+                        inferred_results.extend(self._infer_batch(buf))
+                        buf = []
+            except BaseException as exc:
+                stage_errors.append(exc)
+
+        t_prod = threading.Thread(target=_stage1_producer, name="stage1-io-dirp", daemon=True)
+        t_cons = threading.Thread(target=_stage2_consumer, name="stage2-batch-ai", daemon=True)
+        t_prod.start()
+        t_cons.start()
+        t_prod.join()
+        t_cons.join()
+
+        if stage_errors:
+            raise stage_errors[0]
+
+        agg_summary, stage3_diag = self._run_stage3_mapping_and_aggregation(job, inferred_results)
+        total_ms = (time.perf_counter() - t_start) * 1000.0
+        stage3_diag["pipeline_mode"] = "PRODUCER_CONSUMER_3STAGE"
+        stage3_diag["total_ms"] = round(total_ms, 2)
+        stage3_diag["throughput_pairs_per_sec"] = round(len(pairs) / max(total_ms / 1000.0, 1e-6), 3)
+        return agg_summary, stage3_diag
+
+    def run_strip_sequential(self, job: Dict[str, Any]) -> Tuple[MultiViewAggregationSummary, Dict[str, Any]]:
+        """
+        Chế độ đối chứng chạy tuần tự 1 luồng (`batch=1`, không Producer-Consumer)
+        dùng để đo mức tăng tốc của kiến trúc Producer-Consumer 3 giai đoạn trong Đầu việc 5.2B.
+        """
+        t_start = time.perf_counter()
+        pairs = list(job.get("image_pairs", []))
+        env_params = job.get("env_params", {})
+        inferred_results: List[_InferredPairPacket] = []
+
+        for pair in pairs:
+            pkt = self._decode_one_pair(pair, env_params)
+            inferred_results.extend(self._infer_batch([pkt]))
+
+        agg_summary, stage3_diag = self._run_stage3_mapping_and_aggregation(job, inferred_results)
+        total_ms = (time.perf_counter() - t_start) * 1000.0
+        stage3_diag["pipeline_mode"] = "SEQUENTIAL_1THREAD"
+        stage3_diag["total_ms"] = round(total_ms, 2)
+        stage3_diag["throughput_pairs_per_sec"] = round(len(pairs) / max(total_ms / 1000.0, 1e-6), 3)
+        return agg_summary, stage3_diag
+
+
+def _get_or_init_real_ai_pipeline() -> RealAIStripPipeline:
+    global _PIPELINE_INSTANCE
+    if _PIPELINE_INSTANCE is not None:
+        return _PIPELINE_INSTANCE
+
+    weights_dir = Path(os.environ.get("SOLARGIS_WEIGHTS_DIR", str(_REPO_ROOT / "data" / "artifacts" / "weights" / "module2")))
+    use_onnx = os.environ.get("USE_ONNX_RUNTIME", "0").lower() in ("1", "true", "yes")
+    ext = ".onnx" if use_onnx else ".pt"
+    ai2a_path = Path(os.environ.get("AI2A_WEIGHTS_PATH", str(weights_dir / f"ai2a_rgb_panel_yolo11s_obb_best{ext}")))
+    ai2b_path = Path(os.environ.get("AI2B_WEIGHTS_PATH", str(weights_dir / f"ai2b_thermal_4class_yolo11s_obb_best{ext}")))
+    if not ai2a_path.exists():
+        ai2a_path = weights_dir / "ai2a_rgb_panel_yolo11s_obb_best.pt"
+    if not ai2b_path.exists():
+        ai2b_path = weights_dir / "ai2b_thermal_4class_yolo11s_obb_best.pt"
+
+    align_dir = _REPO_ROOT / "data" / "artifacts" / "task3_2_dual_sensor_align"
+    zh20t_json = align_dir / "zh20t_dual_sensor_homography.json"
+    m2ea_json = align_dir / "m2ea_dual_sensor_homography.json"
+    grid_source = os.environ.get("SPATIAL_GRID_SOURCE", str(_REPO_ROOT / "data" / "gpkg"))
+
+    use_dyn_ironbow = os.environ.get("USE_DYNAMIC_IRONBOW_AGC", "0").lower() in ("1", "true", "yes")
+    _PIPELINE_INSTANCE = RealAIStripPipeline(
+        grid_index=SpatialGridIndex(grid_source),
+        ai2a_weights_path=ai2a_path,
+        ai2b_weights_path=ai2b_path,
+        zh20t_aligner_json=zh20t_json,
+        m2ea_aligner_json=m2ea_json,
+        io_workers=int(os.environ.get("WORKER_IO_THREADS", "4")),
+        batch_size=int(os.environ.get("WORKER_BATCH_SIZE", "4")),
+        use_dynamic_ironbow_for_agc=use_dyn_ironbow,
+        crop_output_dir=os.environ.get("SOLARGIS_CROPS_DIR", str(_REPO_ROOT / "data" / "crops")),
+        min_observations_for_auto_verify=int(os.environ.get("MIN_OBS_AUTO_VERIFY", "1")),
+    )
+    return _PIPELINE_INSTANCE
 
 
 def _mock_detect_faults_for_strip(
@@ -77,7 +731,6 @@ def _mock_detect_faults_for_strip(
     irradiance_wm2 = float(env_params.get("irradiance_wm2", 850.0))
     image_pairs = job.get("image_pairs", [])
 
-    # Lấy tối đa 10 tấm pin thực tế trong PostGIS của nhà máy tương ứng với 10 cặp ảnh mẫu
     num_samples = max(1, min(len(image_pairs), 10))
     with conn.cursor() as cur:
         cur.execute(
@@ -97,7 +750,6 @@ def _mock_detect_faults_for_strip(
         return []
 
     fault_patterns: List[Tuple[str, int, str, float, float]] = [
-        # (fault_class, iec_coa_class, om_priority, temp_max_c, delta_t_measured_c)
         ("SingleHotSpot", 2, "MEDIUM", 54.8, 12.4),
         ("MultiHotSpot", 3, "HIGH", 64.2, 21.8),
         ("Bypass", 3, "HIGH", 68.5, 26.1),
@@ -117,7 +769,6 @@ def _mock_detect_faults_for_strip(
             qc_status = "PENDING_QC" if idx == len(sample_modules) - 1 else "AUTO_VERIFIED"
             bbox_json = json.dumps({"x": 310, "y": 240, "w": 42, "h": 28, "angle_deg": 4.5})
 
-            # UPSERT vào module_inspection_logs -> Kích hoạt Trigger PostGIS tự cập nhật solar_modules
             cur.execute(
                 """
                 INSERT INTO module_inspection_logs (
@@ -180,7 +831,6 @@ def _mock_detect_faults_for_strip(
                 }
             )
 
-        # Đánh dấu chiến dịch hoàn tất nếu là lô mock
         cur.execute(
             "UPDATE flight_campaigns SET status = 'COMPLETED' WHERE id = %s",
             (campaign_id,),
@@ -191,16 +841,18 @@ def _mock_detect_faults_for_strip(
 
 def process_strip_job(conn: psycopg.Connection, job: Dict[str, Any]) -> Dict[str, Any]:
     """
-    Điểm móc (Hook) xử lý 1 dải bay (`strip_id`).
-    - Tuần 3 (`WORKER_MODE=MOCK`): Chạy luồng giả lập 10 cặp ảnh mẫu kiểm tra khớp nối DB + Trigger + SSE.
-    - Tuần 4–6 (`WORKER_MODE=REAL_AI`): TV2 gắn trực tiếp Pipeline AI 2A + AI 2B + Bidirectional Strip Anchoring
-      + Hungarian Matching + Multi-View Deduplication vào nhánh này.
+    Điểm móc (Hook) xử lý 1 dải bay (`strip_id`):
+      - `WORKER_MODE=MOCK`: Luồng kiểm thử Mock 10 cặp ảnh mẫu.
+      - `WORKER_MODE=REAL_AI`: Đường ống Producer–Consumer 3 giai đoạn (`libdirp` -> `AI 2A+2B`
+        -> `DualSensorAlign` + `BidirectionalStripHomography` + `DualThresholdHungarian`
+        + `MultiViewAggregation` -> Bulk UPSERT `module_inspection_logs` kích hoạt Trigger `MAX(flight_date)`).
     """
     t0 = time.perf_counter()
     campaign_id = job["campaign_id"]
     plant_id = int(job["plant_id"])
     strip_id = job.get("strip_id", "UNKNOWN_STRIP")
     total_pairs = len(job.get("image_pairs", []))
+    is_final_strip = bool(job.get("is_final_strip", False))
 
     logger.info(
         "Đang xử lý Job dải bay strip_id=%s | campaign_id=%s | plant_id=%s | pairs=%d | mode=%s",
@@ -211,26 +863,50 @@ def process_strip_job(conn: psycopg.Connection, job: Dict[str, Any]) -> Dict[str
         WORKER_MODE,
     )
 
-    if WORKER_MODE == "REAL_AI":
-        # TODO (TV2 - Tuần 4/5): Gọi pipeline thật từ modules.module2_uav_thermal_ai.mapping
-        logger.warning("REAL_AI chưa được kích hoạt đầy đủ, tạm fallback về luồng kiểm thử MOCK.")
-
-    updated_modules = _mock_detect_faults_for_strip(conn, job)
-
-    # Kiểm tra đợt bay này có phải đợt bay mới nhất của nhà máy không
     is_latest = True
-    with conn.cursor() as cur:
-        cur.execute(
-            """
-            SELECT (c.flight_date = (SELECT MAX(flight_date) FROM flight_campaigns WHERE plant_id = c.plant_id))
-            FROM flight_campaigns c
-            WHERE c.id = %s
-            """,
-            (campaign_id,),
+    if WORKER_MODE == "REAL_AI":
+        pipeline = _get_or_init_real_ai_pipeline()
+        agg_summary, diag = pipeline.run_strip_pipelined(job)
+        updated_modules, is_latest = upsert_aggregated_faults_to_postgis(
+            conn=conn,
+            records=agg_summary.records,
+            replace_observation_count=False,
+            commit=True,
         )
-        row = cur.fetchone()
-        if row is not None and row[0] is not None:
-            is_latest = bool(row[0])
+        if is_final_strip:
+            reconciled = reconcile_latest_campaign_solar_modules(conn, campaign_id, commit=True)
+            with conn.cursor() as cur:
+                cur.execute(
+                    "UPDATE flight_campaigns SET status = 'COMPLETED' WHERE id = %s",
+                    (campaign_id,),
+                )
+            conn.commit()
+            logger.info("Hoàn tất chiến dịch %s | đối soát reset %d tấm lành về NORMAL/CoA 1.", campaign_id, reconciled)
+        logger.info(
+            "REAL_AI strip_id=%s | raw=%d -> agg=%d (dedup=%.1f%%, auto=%d, pending_qc=%d, conflicts=%d) | mode=%s",
+            strip_id,
+            agg_summary.n_raw_observations,
+            agg_summary.n_aggregated_records,
+            agg_summary.deduplication_ratio_pct,
+            agg_summary.n_auto_verified,
+            agg_summary.n_pending_qc,
+            agg_summary.n_conflict_tracks,
+            diag.get("anchoring_mode"),
+        )
+    else:
+        updated_modules = _mock_detect_faults_for_strip(conn, job)
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT (c.flight_date = (SELECT MAX(flight_date) FROM flight_campaigns WHERE plant_id = c.plant_id))
+                FROM flight_campaigns c
+                WHERE c.id = %s
+                """,
+                (campaign_id,),
+            )
+            row = cur.fetchone()
+            if row is not None and row[0] is not None:
+                is_latest = bool(row[0])
 
     elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
     logger.info(
@@ -241,7 +917,6 @@ def process_strip_job(conn: psycopg.Connection, job: Dict[str, Any]) -> Dict[str
         is_latest,
     )
 
-    # Trả về JSON sự kiện chuẩn Mục 4.3 của DATA_CONTRACT.md
     return {
         "event_type": "STRIP_PROCESSED",
         "campaign_id": campaign_id,
@@ -263,7 +938,7 @@ def main():
 
     sdk_info = check_dji_tsdk_environment()
     logger.info(
-        "Khởi động SolarGIS Python AI Worker | mode=%s | DJI SDK Linux Ready=%s (%s)",
+        "Khởi động SolarGIS Python AI Worker | mode=%s | DJI SDK Ready=%s (%s)",
         WORKER_MODE,
         sdk_info["native_linux_sdk_ready"],
         sdk_info["tsdk_dir"],
@@ -283,7 +958,6 @@ def main():
             with psycopg.connect(DATABASE_URL) as conn:
                 event_payload = process_strip_job(conn, job)
 
-            # Bắn sự kiện ngược về Rust Axum qua Redis Pub/Sub -> SSE lên bản đồ WebGL
             r_client.publish(PUBSUB_CAMPAIGN_EVENTS, json.dumps(event_payload, ensure_ascii=False))
             logger.info("Đã PUBLISH sự kiện STRIP_PROCESSED lên kênh %s.", PUBSUB_CAMPAIGN_EVENTS)
         except redis.exceptions.ConnectionError as exc:

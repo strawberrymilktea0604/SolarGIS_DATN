@@ -1,0 +1,13 @@
+member_role,member_name,worker_runtime,dji_sdk_linux_ready,irradiance_wm2,run_batch,plant_code,plant_id,strip_id,campaign_id,pairs,updated_modules,mvt_id_range,processing_ms,is_latest_campaign,notes
+TV1,Pham Hong Thai,Docker linux/amd64,true,845.0,sse_stream,TN19,1,TN19_MOCK_31M_STRIP_01,5ef6625f-c0a6-471d-92f0-327210828fc7,10,10,1..10,39.23,true,SSE stream verified (logs Thai.txt)
+TV1,Pham Hong Thai,Docker linux/amd64,true,845.0,sse_stream,BIM2,2,BIM2_MOCK_31M_STRIP_01,379a4e62-60b6-4aa3-b06f-e8311aac7c61,10,10,36740..36749,40.31,true,SSE stream verified (logs Thai.txt)
+TV1,Pham Hong Thai,Docker linux/amd64,true,845.0,sse_stream,TNDL,3,TNDL_MOCK_31M_STRIP_01,8a81c6f3-4787-425c-a857-680dd0091f6e,10,10,58158..58167,35.87,true,SSE stream verified (logs Thai.txt)
+TV1,Pham Hong Thai,Docker linux/amd64,true,845.0,sse_stream,TT12,4,TT12_MOCK_31M_STRIP_01,cce8000d-eb8a-4e5f-9a4f-df85dd4a77e3,10,10,108983..108992,55.37,true,SSE stream verified (logs Thai.txt)
+TV2,La Minh Khanh,Windows Host Python,false,850.0,sse_stream,TN19,1,TN19_MOCK_31M_STRIP_01,1b173b1c-8048-4752-bd75-6a949dc46101,10,10,1..10,38.62,true,SSE stream verified (log Khanh.txt)
+TV2,La Minh Khanh,Windows Host Python,false,850.0,sse_stream,BIM2,2,BIM2_MOCK_31M_STRIP_01,1ad77215-1f40-48e9-92d6-1fc6e009e53d,10,10,36740..36749,43.54,true,SSE stream verified (log Khanh.txt)
+TV2,La Minh Khanh,Windows Host Python,false,850.0,sse_stream,TNDL,3,TNDL_MOCK_31M_STRIP_01,e12ccce3-4952-4617-8e93-14d23cc10f17,10,10,58158..58167,168.94,true,Cold buffer + WSL2 TCP bridge on 50825 rows (log Khanh.txt)
+TV2,La Minh Khanh,Windows Host Python,false,850.0,sse_stream,TT12,4,TT12_MOCK_31M_STRIP_01,ef9704c2-115a-4951-990f-5dda441baa26,10,10,108983..108992,121.03,true,Cold buffer + WSL2 TCP bridge on 36997 rows (log Khanh.txt)
+TV3,Nguyen Hai Cuong,Windows Host Python,false,850.0,sse_stream,TN19,1,TN19_MOCK_31M_STRIP_01,be0c3a62-7219-4dd7-8cfe-9a31270b8dec,10,10,1..10,37.17,true,SSE stream verified (log Cuong.txt)
+TV3,Nguyen Hai Cuong,Windows Host Python,false,850.0,sse_stream,BIM2,2,BIM2_MOCK_31M_STRIP_01,72305826-d4aa-4007-b8af-6e2ab3386da4,10,10,36740..36749,43.60,true,SSE stream verified (log Cuong.txt)
+TV3,Nguyen Hai Cuong,Windows Host Python,false,850.0,sse_stream,TNDL,3,TNDL_MOCK_31M_STRIP_01,a526d29a-519e-4fb3-bf1e-4de3599f39f9,10,10,1461682..1461691,2366.75,true,Outlier cold disk I/O / PostGIS checkpoint after re-ingests (log Cuong.txt)
+TV3,Nguyen Hai Cuong,Windows Host Python,false,850.0,sse_stream,TT12,4,TT12_MOCK_31M_STRIP_01,2dee71f7-7bc1-4a31-b155-f557eb2ab8a4,10,10,1512572..1512581,76.78,true,Dynamic BIGSERIAL mvt_id verified (log Cuong.txt)

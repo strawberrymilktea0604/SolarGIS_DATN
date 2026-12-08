@@ -3,13 +3,13 @@
 //! phát luồng thời gian thực SSE từ Redis Pub/Sub, duyệt QC & xuất PDF bằng Typst.
 
 use axum::{
-    extract::{Path, Query, State},
+    extract::{DefaultBodyLimit, Multipart, Path, Query, State},
     http::{header, StatusCode},
     response::{
         sse::{Event, KeepAlive, Sse},
         IntoResponse,
     },
-    routing::{get, patch, post},
+    routing::{delete, get, patch, post},
     Json, Router,
 };
 use chrono::Utc;
@@ -83,6 +83,7 @@ pub struct CreateCampaignRequest {
     pub campaign_name: String,
     pub uav_camera_model: Option<String>,
     pub planned_altitude_m: Option<f64>,
+    pub flight_date: Option<chrono::DateTime<Utc>>,
     pub irradiance_wm2: f64,
     pub ambient_temp_c: f64,
     pub wind_speed_ms: f64,
@@ -208,27 +209,38 @@ async fn main() -> anyhow::Result<()> {
 
     // Phục vụ trực tiếp các file tĩnh `.pmtiles` tại route `/tiles` (ưu tiên `TILES_DIR`,
     // sau đó chọn thư mục thực sự có chứa ít nhất 1 file `.pmtiles` để tránh thư mục rỗng `.gitkeep`)
-    let tiles_dir = std::env::var("TILES_DIR").unwrap_or_else(|_| {
-        for candidate in &[
-            "../../data/artifacts",
-            "crates/solar_frontend/public/tiles",
-            "/app/data/artifacts",
-        ] {
-            if let Ok(entries) = std::fs::read_dir(candidate) {
-                let has_pmtiles = entries.flatten().any(|e| {
-                    e.path()
-                        .extension()
-                        .and_then(|ext| ext.to_str())
-                        .map(|ext| ext.eq_ignore_ascii_case("pmtiles"))
-                        .unwrap_or(false)
-                });
-                if has_pmtiles {
-                    return candidate.to_string();
+    let tiles_dir = match std::env::var("TILES_DIR") {
+        Ok(val) => val,
+        Err(_) => {
+            let mut chosen = "../../data/artifacts".to_string();
+            for candidate in &[
+                "../../data/artifacts",
+                "crates/solar_frontend/public/tiles",
+                "/app/data/artifacts",
+            ] {
+                if let Ok(mut entries) = tokio::fs::read_dir(candidate).await {
+                    let mut has_pmtiles = false;
+                    while let Ok(Some(entry)) = entries.next_entry().await {
+                        let is_pm = entry
+                            .path()
+                            .extension()
+                            .and_then(|ext| ext.to_str())
+                            .map(|ext| ext.eq_ignore_ascii_case("pmtiles"))
+                            .unwrap_or(false);
+                        if is_pm {
+                            has_pmtiles = true;
+                            break;
+                        }
+                    }
+                    if has_pmtiles {
+                        chosen = (*candidate).to_string();
+                        break;
+                    }
                 }
             }
+            chosen
         }
-        "../../data/artifacts".to_string()
-    });
+    };
     tracing::info!("Serving static PMTiles/Raster tiles from '{}' at /tiles", tiles_dir);
 
     let app = Router::new()
@@ -236,10 +248,12 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/metrics", get(get_metrics))
         .route("/api/plants", get(list_plants))
         .route("/api/plants/:plant_key/campaigns", get(list_plant_campaigns))
+        .route("/api/plants/:plant_key/campaigns/empty", delete(delete_empty_campaigns))
         .route("/api/plants/:plant_key/blocks_summary", get(get_blocks_summary))
         .route("/api/plants/:plant_key/sample_fault_mvt_ids", get(get_sample_fault_mvt_ids))
         .route("/api/tiles/:plant_key/:z/:x/:y_mvt", get(get_mvt_tile))
         .route("/api/campaigns", post(create_campaign))
+        .route("/api/campaigns/:campaign_id/upload", post(upload_campaign_images))
         .route("/api/campaigns/mock_run_10pairs", post(trigger_mock_run_10pairs))
         .route("/api/campaigns/:campaign_id/fault_states", get(get_campaign_fault_states))
         .route("/api/modules/search", get(search_modules))
@@ -248,10 +262,15 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/inspections/:log_id/qc", patch(patch_inspection_qc))
         .route("/api/campaigns/:campaign_id/report.pdf", post(export_campaign_report_pdf))
         .nest_service("/tiles", ServeDir::new(tiles_dir))
+        .layer(DefaultBodyLimit::max(512 * 1024 * 1024))
         .layer(CorsLayer::permissive())
         .with_state(state);
 
-    let addr = SocketAddr::from(([0, 0, 0, 0], 8080));
+    let port: u16 = std::env::var("BACKEND_PORT")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(8080);
+    let addr = SocketAddr::from(([0, 0, 0, 0], port));
     tracing::info!("SolarGIS Rust Axum Backend listening on http://{}", addr);
 
     let listener = tokio::net::TcpListener::bind(addr).await?;
@@ -441,7 +460,7 @@ async fn trigger_mock_run_10pairs(
         let x_utm = 265429.0 + (idx as f64) * 4.5;
         let y_utm = 1263838.0;
 
-        let _ = sqlx::query(
+        if let Err(e) = sqlx::query(
             r#"
             INSERT INTO raw_image_pairs (
                 id, campaign_id, strip_id, strip_sequence_idx,
@@ -466,7 +485,14 @@ async fn trigger_mock_run_10pairs(
         .bind(x_utm)
         .bind(y_utm)
         .execute(&state.db_pool)
-        .await;
+        .await
+        {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": format!("Failed to insert raw_image_pairs: {}", e) })),
+            )
+                .into_response();
+        }
 
         image_pairs_json.push(json!({
             "image_pair_id": pair_id,
@@ -798,6 +824,43 @@ async fn get_campaign_fault_states(
         .into_response()
 }
 
+/// DELETE /api/plants/{plant_key}/campaigns/empty — Dọn các đợt bay test trống (PENDING/PROCESSING, 0 lỗi)
+async fn delete_empty_campaigns(
+    State(state): State<AppState>,
+    Path(plant_key): Path<String>,
+) -> impl IntoResponse {
+    let Some(plant_id) = resolve_plant_id(&state, &plant_key).await else {
+        return (StatusCode::NOT_FOUND, Json(json!({ "error": "Plant not found" }))).into_response();
+    };
+
+    let res = sqlx::query(
+        r#"
+        DELETE FROM flight_campaigns fc
+        WHERE fc.plant_id = $1
+          AND fc.status IN ('PENDING', 'PROCESSING')
+          AND NOT EXISTS (
+              SELECT 1 FROM module_inspection_logs l WHERE l.campaign_id = fc.id
+          )
+        "#,
+    )
+    .bind(plant_id)
+    .execute(&state.db_pool)
+    .await;
+
+    match res {
+        Ok(done) => Json(json!({
+            "plant_key": plant_key,
+            "deleted_count": done.rows_affected()
+        }))
+        .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("Không thể dọn đợt bay rỗng: {}", e) })),
+        )
+            .into_response(),
+    }
+}
+
 /// GET /api/plants/{plant_key}/campaigns
 async fn list_plant_campaigns(
     State(state): State<AppState>,
@@ -899,6 +962,7 @@ async fn create_campaign(
     let low_irradiance_warning = payload.irradiance_wm2 < 600.0;
 
     let campaign_id = Uuid::new_v4();
+    let flight_date = payload.flight_date.unwrap_or_else(Utc::now);
     let res = sqlx::query(
         r#"
         INSERT INTO flight_campaigns (
@@ -907,12 +971,13 @@ async fn create_campaign(
             irradiance_wm2, ambient_temp_c, wind_speed_ms,
             relative_humidity_pct, reflected_temp_c, emissivity, status
         )
-        VALUES ($1, $2, $3, NOW(), $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 'PENDING')
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, 'PENDING')
         "#,
     )
     .bind(campaign_id)
     .bind(plant_id)
     .bind(payload.campaign_name.trim())
+    .bind(flight_date)
     .bind(camera)
     .bind(altitude_m)
     .bind(gsd_rgb_cm)
@@ -933,6 +998,7 @@ async fn create_campaign(
                 "campaign_id": campaign_id,
                 "plant_code": payload.plant_code,
                 "campaign_name": payload.campaign_name.trim(),
+                "flight_date": flight_date.to_rfc3339(),
                 "uav_camera_model": camera,
                 "gsd_thermal_cm": gsd_thermal_cm,
                 "low_irradiance_warning": low_irradiance_warning,
@@ -946,6 +1012,492 @@ async fn create_campaign(
         )
             .into_response(),
     }
+}
+
+#[derive(Debug, Clone)]
+struct DjiXmpMeta {
+    recorded_agl_m: f64,
+    lrf_target_distance_m: Option<f64>,
+    gimbal_yaw: f64,
+    gimbal_pitch: f64,
+    rtk_fix_flag: i16,
+    dewarp_applied_in_camera: bool,
+    dewarp_params: Option<serde_json::Value>,
+    gps_lon: Option<f64>,
+    gps_lat: Option<f64>,
+}
+
+fn extract_xmp_value(xml: &str, key: &str) -> Option<String> {
+    let attr_pat = format!("drone-dji:{}=\"", key);
+    if let Some(idx) = xml.find(&attr_pat) {
+        let rest = &xml[idx + attr_pat.len()..];
+        if let Some(end) = rest.find('"') {
+            return Some(rest[..end].trim().to_string());
+        }
+    }
+    let tag_open = format!("<drone-dji:{}>", key);
+    let tag_close = format!("</drone-dji:{}>", key);
+    if let Some(start) = xml.find(&tag_open) {
+        let rest = &xml[start + tag_open.len()..];
+        if let Some(end) = rest.find(&tag_close) {
+            return Some(rest[..end].trim().to_string());
+        }
+    }
+    None
+}
+
+fn parse_dji_xmp_metadata(bytes: &[u8], default_agl: f64) -> DjiXmpMeta {
+    let head = &bytes[..bytes.len().min(262_144)];
+    let xml_slice = if let Some(start) = head.windows(10).position(|w| w == b"<x:xmpmeta") {
+        let tail = &head[start..];
+        let end = tail
+            .windows(12)
+            .position(|w| w == b"</x:xmpmeta>")
+            .map(|p| p + 12)
+            .unwrap_or(tail.len());
+        String::from_utf8_lossy(&tail[..end]).into_owned()
+    } else if head.windows(10).any(|w| w == b"drone-dji:") {
+        String::from_utf8_lossy(head).into_owned()
+    } else {
+        String::new()
+    };
+
+    let recorded_agl_m = extract_xmp_value(&xml_slice, "RelativeAltitude")
+        .and_then(|v| v.trim_start_matches('+').parse::<f64>().ok())
+        .unwrap_or(default_agl);
+    let lrf_target_distance_m = extract_xmp_value(&xml_slice, "LRFTargetDistance")
+        .and_then(|v| v.parse::<f64>().ok());
+    let gimbal_yaw = extract_xmp_value(&xml_slice, "GimbalYawDegree")
+        .and_then(|v| v.trim_start_matches('+').parse::<f64>().ok())
+        .unwrap_or(-90.0);
+    let gimbal_pitch = extract_xmp_value(&xml_slice, "GimbalPitchDegree")
+        .and_then(|v| v.trim_start_matches('+').parse::<f64>().ok())
+        .unwrap_or(-90.0);
+    let rtk_fix_flag = extract_xmp_value(&xml_slice, "RtkFlag")
+        .and_then(|v| v.parse::<i16>().ok())
+        .unwrap_or(50);
+
+    let dewarp_applied_in_camera = extract_xmp_value(&xml_slice, "DewarpFlag")
+        .map(|v| v != "0" && !v.eq_ignore_ascii_case("false"))
+        .unwrap_or(true);
+
+    let dewarp_params = extract_xmp_value(&xml_slice, "DewarpData").and_then(|raw| {
+        let nums_part = raw.split(';').last().unwrap_or(&raw);
+        let vals: Vec<f64> = nums_part
+            .split(',')
+            .filter_map(|s| s.trim().parse::<f64>().ok())
+            .collect();
+        if vals.len() >= 9 {
+            Some(json!({
+                "fx": vals[0],
+                "fy": vals[1],
+                "cx_opencv": vals[2],
+                "cy_opencv": vals[3],
+                "k1": vals[4],
+                "k2": vals[5],
+                "p1": vals[6],
+                "p2": vals[7],
+                "k3": vals[8]
+            }))
+        } else {
+            None
+        }
+    });
+
+    let gps_lat = extract_xmp_value(&xml_slice, "GpsLatitude")
+        .and_then(|v| v.trim_start_matches('+').parse::<f64>().ok());
+    let gps_lon = extract_xmp_value(&xml_slice, "GpsLongitude")
+        .and_then(|v| v.trim_start_matches('+').parse::<f64>().ok());
+
+    DjiXmpMeta {
+        recorded_agl_m,
+        lrf_target_distance_m,
+        gimbal_yaw,
+        gimbal_pitch,
+        rtk_fix_flag,
+        dewarp_applied_in_camera,
+        dewarp_params,
+        gps_lon,
+        gps_lat,
+    }
+}
+
+#[derive(Debug)]
+struct ProcessedUploadFile {
+    stem: String,
+    is_thermal: bool,
+    saved_path: String,
+    meta: DjiXmpMeta,
+}
+
+fn classify_uav_filename(filename: &str) -> (String, bool) {
+    let base = std::path::Path::new(filename)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(filename);
+    let stem = std::path::Path::new(base)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or(base);
+    let upper = stem.to_uppercase();
+    if let Some(prefix) = upper.strip_suffix("_T").or_else(|| upper.strip_suffix("_IR")) {
+        (prefix.to_string(), true)
+    } else if let Some(prefix) = upper.strip_suffix("_W").or_else(|| upper.strip_suffix("_V")) {
+        (prefix.to_string(), false)
+    } else {
+        (upper, false)
+    }
+}
+
+/// POST /api/campaigns/{campaign_id}/upload — Luồng tải lên đa luồng cặp ảnh _W.JPG & _T.JPG
+/// Bóc tách bất đồng bộ EXIF/XMP bằng Tokio, ghi bảng `raw_image_pairs` & đẩy Job sang Redis Queue
+async fn upload_campaign_images(
+    State(state): State<AppState>,
+    Path(campaign_id): Path<Uuid>,
+    mut multipart: Multipart,
+) -> impl IntoResponse {
+    let t0 = Instant::now();
+
+    // 1. Lấy thông tin đợt bay & tọa độ tâm nhà máy từ PostGIS
+    let camp_row = sqlx::query(
+        r#"
+        SELECT
+            fc.plant_id,
+            p.plant_code,
+            fc.uav_camera_model,
+            COALESCE(fc.planned_altitude_m, 35.0) AS planned_altitude_m,
+            fc.irradiance_wm2,
+            fc.wind_speed_ms,
+            fc.ambient_temp_c,
+            fc.relative_humidity_pct,
+            fc.reflected_temp_c,
+            fc.emissivity,
+            COALESCE(ST_X(ST_Transform(ST_Centroid(p.boundary_geom), 4326)), 108.851834) AS center_lon,
+            COALESCE(ST_Y(ST_Transform(ST_Centroid(p.boundary_geom), 4326)), 11.424010) AS center_lat
+        FROM flight_campaigns fc
+        JOIN solar_plants p ON p.id = fc.plant_id
+        WHERE fc.id = $1
+        "#,
+    )
+    .bind(campaign_id)
+    .fetch_optional(&state.db_pool)
+    .await;
+
+    let camp_rec = match camp_row {
+        Ok(Some(r)) => r,
+        Ok(None) => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "error": "Campaign not found" })),
+            )
+                .into_response();
+        }
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+                .into_response();
+        }
+    };
+
+    let plant_id: i32 = camp_rec.get("plant_id");
+    let plant_code: String = camp_rec.get("plant_code");
+    let camera_model: String = camp_rec.get("uav_camera_model");
+    let default_agl: f64 = camp_rec.get("planned_altitude_m");
+    let irradiance_wm2: f64 = camp_rec.get("irradiance_wm2");
+    let wind_speed_ms: f64 = camp_rec.get("wind_speed_ms");
+    let ambient_temp_c: f64 = camp_rec.get("ambient_temp_c");
+    let relative_humidity_pct: f64 = camp_rec.get("relative_humidity_pct");
+    let reflected_temp_c: f64 = camp_rec.get("reflected_temp_c");
+    let emissivity: f64 = camp_rec.get("emissivity");
+    let center_lon: f64 = camp_rec.get("center_lon");
+    let center_lat: f64 = camp_rec.get("center_lat");
+
+    let upload_root =
+        std::env::var("UPLOAD_DIR").unwrap_or_else(|_| "../../data/uploads".to_string());
+    let target_dir = std::path::PathBuf::from(&upload_root)
+        .join(&plant_code)
+        .join(campaign_id.to_string());
+    if let Err(e) = tokio::fs::create_dir_all(&target_dir).await {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("Không tạo được thư mục upload: {}", e) })),
+        )
+            .into_response();
+    }
+
+    let mut strip_id_opt: Option<String> = None;
+    let mut dispatch_redis = true;
+    let sem = Arc::new(tokio::sync::Semaphore::new(16));
+    let mut handles = Vec::new();
+    let mut uploaded_files: usize = 0;
+
+    while let Ok(Some(field)) = multipart.next_field().await {
+        let field_name = field.name().unwrap_or("").to_string();
+        if let Some(raw_fname) = field.file_name().map(str::to_string) {
+            let safe_name: String = std::path::Path::new(&raw_fname)
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("frame.jpg")
+                .chars()
+                .map(|c| {
+                    if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                        c
+                    } else {
+                        '_'
+                    }
+                })
+                .collect();
+
+            let Ok(bytes) = field.bytes().await else {
+                continue;
+            };
+            uploaded_files += 1;
+            let file_path = target_dir.join(&safe_name);
+            let permit = Arc::clone(&sem);
+            let (stem, is_thermal) = classify_uav_filename(&safe_name);
+
+            handles.push(tokio::spawn(async move {
+                let _guard = permit.acquire().await.ok()?;
+                let meta = parse_dji_xmp_metadata(&bytes, default_agl);
+                tokio::fs::write(&file_path, &bytes).await.ok()?;
+                Some(ProcessedUploadFile {
+                    stem,
+                    is_thermal,
+                    saved_path: file_path.to_string_lossy().replace('\\', "/"),
+                    meta,
+                })
+            }));
+        } else if field_name == "strip_id" {
+            if let Ok(text) = field.text().await {
+                let trimmed = text.trim().to_string();
+                if !trimmed.is_empty() {
+                    strip_id_opt = Some(trimmed);
+                }
+            }
+        } else if field_name == "dispatch_redis" {
+            if let Ok(text) = field.text().await {
+                let t = text.trim();
+                dispatch_redis = !(t.eq_ignore_ascii_case("false") || t == "0");
+            }
+        }
+    }
+
+    // 2. Gom nhóm bất đồng bộ thành các cặp ảnh RGB (_W) + Nhiệt (_T) theo stem
+    let mut pair_map: std::collections::BTreeMap<
+        String,
+        (Option<ProcessedUploadFile>, Option<ProcessedUploadFile>),
+    > = std::collections::BTreeMap::new();
+
+    for h in handles {
+        if let Ok(Some(item)) = h.await {
+            let entry = pair_map.entry(item.stem.clone()).or_insert((None, None));
+            if item.is_thermal {
+                entry.1 = Some(item);
+            } else {
+                entry.0 = Some(item);
+            }
+        }
+    }
+
+    let strip_id = strip_id_opt.unwrap_or_else(|| {
+        format!(
+            "{}_{}_STRIP_01",
+            plant_code,
+            &campaign_id.to_string()[..8].to_uppercase()
+        )
+    });
+
+    if pair_map.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "Không có tệp ảnh hợp lệ nào được tải lên." })),
+        )
+            .into_response();
+    }
+
+    // 3. Ghi toàn bộ cặp ảnh vào PostGIS `raw_image_pairs` trong 1 Transaction
+    let mut tx = match state.db_pool.begin().await {
+        Ok(t) => t,
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+                .into_response();
+        }
+    };
+
+    let mut image_pairs_json = Vec::with_capacity(pair_map.len());
+    let mut dewarp_applied_count: usize = 0;
+    let mut rtk_fixed_count: usize = 0;
+
+    for (idx, (_stem, (rgb_opt, thm_opt))) in pair_map.into_iter().enumerate() {
+        let seq_idx = (idx + 1) as i32;
+        let pair_id = Uuid::new_v4();
+
+        let ref_meta = rgb_opt
+            .as_ref()
+            .map(|f| &f.meta)
+            .or_else(|| thm_opt.as_ref().map(|f| &f.meta))
+            .expect("pair has at least one file");
+
+        let rgb_path = rgb_opt
+            .as_ref()
+            .map(|f| f.saved_path.clone())
+            .or_else(|| thm_opt.as_ref().map(|f| f.saved_path.clone()))
+            .unwrap_or_default();
+        let thermal_path = thm_opt.as_ref().map(|f| f.saved_path.clone());
+
+        let lon = ref_meta.gps_lon.unwrap_or(center_lon + (idx as f64) * 0.00004);
+        let lat = ref_meta.gps_lat.unwrap_or(center_lat);
+        if ref_meta.dewarp_applied_in_camera {
+            dewarp_applied_count += 1;
+        }
+        if ref_meta.rtk_fix_flag == 50 {
+            rtk_fixed_count += 1;
+        }
+
+        let row = sqlx::query(
+            r#"
+            INSERT INTO raw_image_pairs (
+                id, campaign_id, strip_id, strip_sequence_idx,
+                rgb_path, thermal_path, recorded_agl_m, lrf_target_distance_m,
+                gimbal_yaw, gimbal_pitch, rtk_fix_flag,
+                dewarp_applied_in_camera, dewarp_params, camera_center_geom
+            )
+            VALUES (
+                $1, $2, $3, $4,
+                $5, $6, $7, $8,
+                $9, $10, $11,
+                $12, $13, ST_Transform(ST_SetSRID(ST_MakePoint($14, $15), 4326), 32649)
+            )
+            RETURNING ST_X(camera_center_geom) AS gps_x_utm, ST_Y(camera_center_geom) AS gps_y_utm
+            "#,
+        )
+        .bind(pair_id)
+        .bind(campaign_id)
+        .bind(&strip_id)
+        .bind(seq_idx)
+        .bind(&rgb_path)
+        .bind(&thermal_path)
+        .bind(ref_meta.recorded_agl_m)
+        .bind(ref_meta.lrf_target_distance_m)
+        .bind(ref_meta.gimbal_yaw)
+        .bind(ref_meta.gimbal_pitch)
+        .bind(ref_meta.rtk_fix_flag)
+        .bind(ref_meta.dewarp_applied_in_camera)
+        .bind(&ref_meta.dewarp_params)
+        .bind(lon)
+        .bind(lat)
+        .fetch_one(&mut *tx)
+        .await;
+
+        let (gps_x_utm, gps_y_utm) = match row {
+            Ok(r) => (r.get::<f64, _>("gps_x_utm"), r.get::<f64, _>("gps_y_utm")),
+            Err(e) => {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": format!("Lỗi ghi raw_image_pairs: {}", e) })),
+                )
+                    .into_response();
+            }
+        };
+
+        image_pairs_json.push(json!({
+            "image_pair_id": pair_id,
+            "strip_sequence_idx": seq_idx,
+            "rgb_path": rgb_path,
+            "thermal_path": thermal_path,
+            "gps_x_utm": gps_x_utm,
+            "gps_y_utm": gps_y_utm,
+            "recorded_agl_m": ref_meta.recorded_agl_m,
+            "lrf_target_distance_m": ref_meta.lrf_target_distance_m,
+            "gimbal_yaw": ref_meta.gimbal_yaw,
+            "gimbal_pitch": ref_meta.gimbal_pitch,
+            "rtk_fix_flag": ref_meta.rtk_fix_flag,
+            "dewarp_applied_in_camera": ref_meta.dewarp_applied_in_camera,
+            "dewarp_params": ref_meta.dewarp_params
+        }));
+    }
+
+    let new_status = if dispatch_redis { "PROCESSING" } else { "UPLOADED" };
+    if let Err(e) = sqlx::query("UPDATE flight_campaigns SET status = $1 WHERE id = $2")
+        .bind(new_status)
+        .bind(campaign_id)
+        .execute(&mut *tx)
+        .await
+    {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response();
+    }
+
+    if let Err(e) = tx.commit().await {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response();
+    }
+
+    let paired_count = image_pairs_json.len();
+    let mut strips_dispatched = 0usize;
+
+    // 4. Đẩy Job dải bay chuẩn DATA_CONTRACT.md §4.2 vào Redis Queue
+    if dispatch_redis {
+        let job_payload = json!({
+            "job_id": Uuid::new_v4(),
+            "campaign_id": campaign_id,
+            "plant_id": plant_id,
+            "plant_code": plant_code,
+            "uav_camera_model": camera_model,
+            "strip_id": strip_id,
+            "env_params": {
+                "irradiance_wm2": irradiance_wm2,
+                "wind_speed_ms": wind_speed_ms,
+                "ambient_temp_c": ambient_temp_c,
+                "relative_humidity_pct": relative_humidity_pct,
+                "reflected_temp_c": reflected_temp_c,
+                "emissivity": emissivity
+            },
+            "image_pairs": image_pairs_json
+        });
+
+        if let Ok(mut conn) = state.redis_client.get_multiplexed_async_connection().await {
+            let push_res: redis::RedisResult<i64> =
+                conn.rpush(QUEUE_STRIP_JOBS, job_payload.to_string()).await;
+            if push_res.is_ok() {
+                strips_dispatched = 1;
+            }
+        }
+    }
+
+    let elapsed_ms = (t0.elapsed().as_secs_f64() * 1000.0 * 100.0).round() / 100.0;
+    let secs = t0.elapsed().as_secs_f64().max(0.001);
+    let throughput_pairs_per_sec = ((paired_count as f64 / secs) * 10.0).round() / 10.0;
+
+    (
+        StatusCode::CREATED,
+        Json(json!({
+            "campaign_id": campaign_id,
+            "plant_code": plant_code,
+            "strip_id": strip_id,
+            "uploaded_files": uploaded_files,
+            "paired_count": paired_count,
+            "strips_dispatched": strips_dispatched,
+            "dewarp_applied_count": dewarp_applied_count,
+            "rtk_fixed_count": rtk_fixed_count,
+            "low_irradiance_warning": irradiance_wm2 < 600.0,
+            "elapsed_ms": elapsed_ms,
+            "throughput_pairs_per_sec": throughput_pairs_per_sec,
+            "status": new_status
+        })),
+    )
+        .into_response()
 }
 
 /// GET /api/plants/{plant_key}/blocks_summary — Cây phân cấp Block / String / Lỗi
