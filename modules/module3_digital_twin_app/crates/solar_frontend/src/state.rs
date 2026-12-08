@@ -266,9 +266,26 @@ pub struct CreateCampaignResponse {
 pub struct MockRunResponse {
     pub campaign_id: Uuid,
     pub plant_code: String,
-    pub plant_id: i32,
     pub pair_count: usize,
-    pub irradiance_wm2: f64,
+    pub queue_length: Option<i64>,
+    pub status: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[allow(dead_code)]
+pub struct UploadCampaignResponse {
+    pub campaign_id: Uuid,
+    pub plant_code: String,
+    pub strip_id: String,
+    pub uploaded_files: usize,
+    pub paired_count: usize,
+    pub strips_dispatched: usize,
+    pub dewarp_applied_count: usize,
+    pub rtk_fixed_count: usize,
+    pub low_irradiance_warning: bool,
+    pub elapsed_ms: f64,
+    pub throughput_pairs_per_sec: f64,
+    pub status: String,
 }
 
 #[allow(dead_code)]
@@ -418,4 +435,9 @@ pub fn fault_class_from_str(s: &str) -> ThermalFaultClass {
         "MultiHotSpot" => ThermalFaultClass::MultiHotSpot,
         _ => ThermalFaultClass::SingleHotSpot,
     }
+}
+
+pub fn now_hhmmss() -> String {
+    let d = js_sys::Date::new_0();
+    format!("{:02}{:02}{:02}", d.get_hours(), d.get_minutes(), d.get_seconds())
 }

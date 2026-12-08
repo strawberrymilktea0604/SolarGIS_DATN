@@ -10,6 +10,7 @@ use solar_shared::{CampaignProgressEvent, ModuleFaultStateItem};
 use wasm_bindgen::{closure::Closure, JsCast};
 use wasm_bindgen_futures::spawn_local;
 
+use crate::components::icons::IconX;
 use crate::components::layout::{
     campaign_modal::CreateCampaignModal, inspector_drawer::RightInspectorDrawer,
     left_sidebar::LeftSidebar, map_hud_overlays::MapHudOverlays, report_modal::IecReportModal,
@@ -342,6 +343,20 @@ fn SolarDigitalTwinApp() -> impl IntoView {
 
             <CreateCampaignModal />
             <IecReportModal />
+
+            {move || signals.status_notice.get().map(|msg| view! {
+                <div class="status-toast" role="status">
+                    <span class="status-toast-msg">{msg}</span>
+                    <button
+                        class="btn-ghost"
+                        style="height: 22px; padding: 0 4px; flex-shrink: 0;"
+                        title="Đóng thông báo"
+                        on:click=move |_| signals.status_notice.set(None)
+                    >
+                        <IconX size=13 />
+                    </button>
+                </div>
+            })}
         </div>
     }
 }

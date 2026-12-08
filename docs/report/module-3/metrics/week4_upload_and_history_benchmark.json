@@ -1,0 +1,22 @@
+{
+  "upload_benchmark": {
+    "pairs": 500,
+    "total_files": 1000,
+    "server_elapsed_ms": 925.49,
+    "e2e_http_ms": 949.37,
+    "server_throughput_pairs_per_sec": 540.3,
+    "dewarp_applied_count": 500,
+    "rtk_fixed_count": 500,
+    "low_irradiance_warning_verified": true
+  },
+  "historical_ghost_state_verification": {
+    "t1_is_latest_flag": false,
+    "t2_is_latest_flag": true,
+    "t1_fault_count": 5,
+    "t2_fault_count": 5,
+    "fault_states_fetch_ms": 29.91,
+    "t1_blocked_from_overwriting_master": true,
+    "t1_t2_mvt_ids_disjoint": true,
+    "after_delete_trigger_restored_coa1": true
+  }
+}

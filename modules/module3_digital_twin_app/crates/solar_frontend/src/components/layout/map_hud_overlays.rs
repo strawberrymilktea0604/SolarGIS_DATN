@@ -33,11 +33,34 @@ pub fn MapHudOverlays() -> impl IntoView {
                     let f = signals.active_filter.get();
                     if f == "ALL" {
                         "Tất cả CoA 1-3".to_string()
+                    } else if f == "COA_1" {
+                        format!("Lọc: CoA 1 (Ẩn {} lỗi)", signals.filtered_count.get())
                     } else {
                         format!("Lọc: {} ({})", f, signals.filtered_count.get())
                     }
                 }}
             </span>
+
+            <Show when=move || {
+                signals.selected_campaign_id.get().is_some() && !signals.is_latest_campaign.get()
+            }>
+                <span
+                    class="qc-badge corrected"
+                    title="Chế độ xem lịch sử: cô lập feature-state, 0% Ghost State"
+                >
+                    "LỊCH SỬ · Ghost-Free"
+                </span>
+                <button
+                    class="btn-ghost"
+                    style="height: 20px; padding: 0 5px; font-size: 11px; color: var(--accent-info);"
+                    on:click=move |_| {
+                        signals.selected_campaign_id.set(None);
+                        signals.is_latest_campaign.set(true);
+                    }
+                >
+                    "Về mới nhất"
+                </button>
+            </Show>
 
             <Show when=move || signals.active_filter.get() != "ALL">
                 <button
