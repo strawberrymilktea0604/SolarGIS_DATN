@@ -570,8 +570,10 @@ def main() -> None:
     assert WEIGHTS_PT.exists(), f"Không tìm thấy trọng số AI 2B: {WEIGHTS_PT}"
     assert SWA_RUN_PT.exists(), f"Không tìm thấy swa_best.pt: {SWA_RUN_PT}"
 
-    ckpt_prod = torch.load(WEIGHTS_PT, map_location="cpu", weights_only=False)  # NOSONAR: Ultralytics checkpoint nội bộ
-    ckpt_swa = torch.load(SWA_RUN_PT, map_location="cpu", weights_only=False)  # NOSONAR: Ultralytics checkpoint nội bộ
+    from ultralytics.nn.tasks import torch_safe_load
+
+    ckpt_prod, _ = torch_safe_load(str(WEIGHTS_PT))
+    ckpt_swa, _ = torch_safe_load(str(SWA_RUN_PT))
     sd_prod = ckpt_prod["model"].state_dict()
     sd_swa = ckpt_swa["model"].state_dict()
     max_tensor_diff = max((sd_prod[k].float() - sd_swa[k].float()).abs().max().item() for k in sd_prod)

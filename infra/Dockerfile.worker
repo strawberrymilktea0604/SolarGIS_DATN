@@ -28,7 +28,7 @@ COPY modules/module2_uav_thermal_ai /app/modules/module2_uav_thermal_ai
 RUN pip install --no-cache-dir -e /app/packages/spatial_grid_index \
     && pip install --no-cache-dir -e "/app/modules/module2_uav_thermal_ai[ai]" \
     && pip uninstall -y opencv-python || true \
-    && pip install --no-cache-dir --force-reinstall "opencv-python-headless==4.10.0.84" \
+    && pip install --no-cache-dir --only-binary :all: --force-reinstall "opencv-python-headless==4.10.0.84" \
     && useradd --create-home --shell /bin/bash worker \
     && chown -R worker:worker /app /opt/dji_tsdk
 

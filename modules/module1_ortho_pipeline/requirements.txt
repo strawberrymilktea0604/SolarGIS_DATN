@@ -1,0 +1,7 @@
+# Pinned runtime dependencies for module1_ortho_pipeline (reproducible builds)
+numpy==2.3.4
+opencv-python-headless==4.10.0.84
+shapely==2.1.1
+geopandas==1.1.4
+rasterio==1.5.1
+pyproj==3.7.2

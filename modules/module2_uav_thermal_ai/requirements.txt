@@ -1,0 +1,11 @@
+# Pinned runtime dependencies for module2_uav_thermal_ai (reproducible builds)
+numpy==2.3.4
+scipy==1.16.0
+opencv-python-headless==4.10.0.84
+shapely==2.1.1
+geopandas==1.1.4
+pyproj==3.7.2
+redis==8.2.0
+psycopg==3.3.9
+ultralytics==8.3.163
+onnxruntime==1.22.1

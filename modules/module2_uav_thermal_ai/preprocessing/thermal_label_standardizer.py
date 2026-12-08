@@ -624,11 +624,15 @@ if __name__ == "__main__":
     )
     parser.add_argument("--buffer-m", type=float, default=15.0)
     args = parser.parse_args()
+    repo_root_real = os.path.realpath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 
     def _sanitize_cli_path(raw_path: str) -> str:
         if "\x00" in raw_path:
             raise ValueError(f"Đường dẫn CLI chứa ký tự không hợp lệ: {raw_path!r}")
-        return os.path.realpath(raw_path)
+        resolved = os.path.realpath(raw_path)
+        if not resolved.startswith(repo_root_real):
+            raise ValueError(f"Đường dẫn CLI nằm ngoài thư mục dự án: {resolved}")
+        return resolved
 
     res = run_yolo_obb_thermal_standardization_and_split(
         raw_uav_root=_sanitize_cli_path(args.raw_root),

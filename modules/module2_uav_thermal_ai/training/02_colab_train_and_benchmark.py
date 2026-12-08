@@ -773,7 +773,7 @@ def benchmark_torchvision_detector(
             start_epoch = 0
             if resume and last_state_path.exists():
                 try:
-                    st = torch.load(last_state_path, map_location=device, weights_only=False)  # NOSONAR: Checkpoint resume nội bộ chứa optimizer/scaler
+                    st = torch.load(last_state_path, map_location=device, weights_only=True)
                     model.load_state_dict(st["model"])
                     optimizer.load_state_dict(st["optimizer"])
                     scheduler.load_state_dict(st["scheduler"])
@@ -999,7 +999,9 @@ def _build_cosine_trajectory_swa_checkpoint(
         if not pt_p.exists() or w_val <= 0.0:
             continue
         try:
-            ck = torch.load(pt_p, map_location="cpu", weights_only=False)  # NOSONAR: Ultralytics checkpoint nội bộ cho SWA
+            from ultralytics.nn.tasks import torch_safe_load
+
+            ck, _ = torch_safe_load(str(pt_p))
             m_obj = ck.get("ema") if ck.get("ema") is not None else ck.get("model")
             if m_obj is None:
                 continue
@@ -1346,7 +1348,9 @@ def _inspect_ultralytics_ckpt_file(pt_path: Path) -> Tuple[bool, bool, int]:
     try:
         if pt_path.stat().st_size < 1024:
             return False, False, -1
-        ckpt = torch.load(pt_path, map_location="cpu", weights_only=False)  # NOSONAR: Ultralytics checkpoint nội bộ cho kiểm tra resume
+        from ultralytics.nn.tasks import torch_safe_load
+
+        ckpt, _ = torch_safe_load(str(pt_path))
     except Exception as exc:
         print(f"[RESUME WARN] Tệp checkpoint '{pt_path.name}' bị lỗi/rỗng ({exc}).", flush=True)
         return False, False, -1
@@ -1391,7 +1395,9 @@ def _find_resumable_ckpt_in_weights(weights_dir: Path) -> Tuple[Optional[Path], 
 
 def _rewrite_ckpt_save_dir(ckpt_path: Path, local_project: Path, run_name: str, local_run_dir: Path) -> None:
     """Cập nhật `train_args` trong `last.pt` trỏ về ổ NVMe cục bộ `/content/` để quá trình `--resume` không ghi trực tiếp lên FUSE."""
-    ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=False)  # NOSONAR: Ultralytics checkpoint nội bộ cho cập nhật save_dir
+    from ultralytics.nn.tasks import torch_safe_load
+
+    ckpt, _ = torch_safe_load(str(ckpt_path))
     if isinstance(ckpt, dict) and isinstance(ckpt.get("train_args"), dict):
         ckpt["train_args"]["project"] = str(local_project)
         ckpt["train_args"]["name"] = run_name
