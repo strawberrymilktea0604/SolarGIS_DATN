@@ -14,3 +14,23 @@ dependencies = [
     "shapely>=2.0.0",
     "geopandas>=0.14.0",
 ]
+[project.optional-dependencies]
+onnx = [
+    "onnx>=1.15.0",
+    "onnxruntime>=1.17.0",
+    "onnxslim>=0.1.31",
+]
+onnx-gpu = [
+    "onnx>=1.15.0",
+    "onnxruntime-gpu>=1.17.0,<1.22.0",
+    "onnxslim>=0.1.31",
+]
+
+worker = [
+    "psycopg[binary]>=3.1.0",
+    "redis>=5.0.0",
+]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["inference*", "training*", "scripts*", "worker*"]

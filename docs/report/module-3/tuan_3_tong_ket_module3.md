@@ -131,7 +131,7 @@ Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8080/api/campaigns/mock_ru
 | **TV2 — Lã Minh Khánh (`4004267`)**<br>*Windows Host Python (Frontend Leptos mới)* | `Ready=False` *(Win)*<br>(`850 W/m²`) | **`38,62 ms`** | **`43,54 ms`** | `168,94 ms` | `121,03 ms` | **`82,29 ms`** | **`93,03 ms`** | `2/4` (`50%`) |
 | **TV3 — Nguyễn Hải Cường**<br>*Windows Host Python (Frontend Leptos mới)* | `Ready=False` *(Win)*<br>(`850 W/m²`) | **`37,17 ms`** | **`43,60 ms`** | `2.366,75 ms`\* | **`76,78 ms`** | **`60,19 ms`** | **`52,52 ms`**\*\*<br>*(gồm outlier: `631,08 ms`)* | `3/4` (`75%`) |
 
-*\*Ghi chú outlier (`TNDL = 2.366,75 ms` trên máy TV3): Phát sinh 1 lần đột biến I/O đĩa (cold buffer / PostGIS checkpoint) khi quét bảng `solar_modules` có dải `mvt_id = 1.461.682..1.461.691` sau nhiều lần nạp/xóa lại dữ liệu trên WSL2 Docker Desktop.*  
+*\*Ghi chú outlier (`TNDL = 2.366,75 ms` trên máy TV3): Phát sinh 1 lần đột biến I/O đĩa (cold buffer / PostGIS checkpoint) khi quét bảng `solar_modules` có dải `mvt_id = 1.461.682..1.461.691` sau nhiều lần nạp/xóa lại dữ liệu trên WSL2 Docker Desktop.*
 *\*\*Trung bình 3 lượt chạy ổn định trên máy TV3 (`TN19`, `BIM2`, `TT12`) không tính 1 điểm outlier `TNDL`.*
 
 ### 5.2. Tổng hợp Chỉ số Nghiệm thu Liên máy & Phát hiện Kỹ thuật

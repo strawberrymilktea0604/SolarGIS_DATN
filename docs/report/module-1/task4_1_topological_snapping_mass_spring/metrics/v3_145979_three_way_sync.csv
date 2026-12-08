@@ -1,0 +1,5 @@
+plant_code,gpkg_total_v3,gpkg_recovered_pca,mvt_id_range,sgi_indexed_modules,sgi_string_lattices,sgi_boundary_landmarks,sgi_lowercase_block_verified,postgis_live_modules,three_way_sync_100pct
+TN19,36739,195,1..36739,36739,148,296,True,36739,True
+BIM2,21418,282,36740..58157,21418,34,68,True,21418,True
+TNDL,50825,259,58158..108982,50825,125,250,True,50825,True
+TT12,36997,5219,108983..145979,36997,282,564,True,36997,True
