@@ -417,10 +417,15 @@ def snap_cluster_detections_to_lattice(
                     step_k = int(round((u_obs - float(reg_us[best_p])) / lattice.du))
                     u_ideal = float(reg_us[best_p]) + step_k * lattice.du
                     p_idx = max(1, int(r_pins[best_p]) + step_k)
-                    node_key = (r_id, 2_000_000 + best_p * 100 + step_k)
+                    u_slot = int(round((u_ideal - lattice.u0_anchor) / max(lattice.du, 1e-6)))
+                    node_key = (r_id, 2_000_000 + u_slot)
 
         if not is_known:
-            known = lattice.existing_nodes.get((r_id, p_idx))
+            known = (
+                None
+                if (lattice.row_u_anchors and r_id in lattice.row_u_anchors)
+                else lattice.existing_nodes.get((r_id, p_idx))
+            )
             if known is not None:
                 mod_id, mvt_id = known[0], known[1]
                 is_known = True

@@ -7,7 +7,7 @@ import geopandas as gpd
 import numpy as np
 from scipy.spatial import cKDTree
 import shapely
-from shapely.geometry import Point, box
+from shapely.geometry import Point, Polygon, box
 from shapely.strtree import STRtree
 from sklearn.cluster import DBSCAN
 
@@ -407,12 +407,95 @@ class _PlantIndexData:
                 cluster_idx += 1
 
         self.landmark_tree = STRtree(lm_points) if lm_points else None
+        self._corridor_cache: Optional[Tuple[float, STRtree, List[Tuple[float, float, np.ndarray]]]] = None
+
+    def match_gap_corridors(
+        self,
+        pts: np.ndarray,
+        lat_ids: np.ndarray,
+        max_gap_extension_m: float = 20.0,
+    ) -> None:
+        """Gán thêm các hộp AI 1 nằm trong vùng khuyết dài dọc hành lang (u, v) của StringLattice."""
+        unmatched = np.flatnonzero(lat_ids < 0)
+        if len(unmatched) == 0 or not self.lattices:
+            return
+
+        if self._corridor_cache is None or self._corridor_cache[0] != float(max_gap_extension_m):
+            corridor_polys: List[Polygon] = []
+            corridor_meta: List[Tuple[float, float, np.ndarray]] = []
+            for lat in self.lattices:
+                all_us = np.concatenate([r[0] for r in lat.row_u_anchors.values()])
+                u_min = float(all_us.min())
+                u_max = float(all_us.max())
+                vs = np.asarray(list(lat.row_v_offsets.values()), dtype=np.float64)
+                v_min = float(vs.min()) - 0.55 * lat.dv
+                v_max = float(vs.max()) + 0.55 * lat.dv
+                u_lo = u_min - max_gap_extension_m
+                u_hi = u_max + max_gap_extension_m
+                corners_uv = [(u_lo, v_min), (u_hi, v_min), (u_hi, v_max), (u_lo, v_max)]
+                poly_utm = Polygon(
+                    [lat.origin_utm + cu * lat.axis_u + cv * lat.axis_v for cu, cv in corners_uv]
+                )
+                corridor_polys.append(poly_utm)
+                corridor_meta.append((u_min, u_max, vs))
+            self._corridor_cache = (float(max_gap_extension_m), STRtree(corridor_polys), corridor_meta)
+
+        _, ctree, cmeta = self._corridor_cache
+        query_pts = shapely.points(pts[unmatched, 0], pts[unmatched, 1])
+        hit_pairs = ctree.query(query_pts, predicate="intersects")
+        if hit_pairs.size == 0:
+            return
+
+        best_cost: Dict[int, Tuple[float, int]] = {}
+        for q_pos, lid in zip(hit_pairs[0].tolist(), hit_pairs[1].tolist()):
+            orig_idx = int(unmatched[q_pos])
+            lat = self.lattices[lid]
+            u_min, u_max, vs = cmeta[lid]
+            rel = pts[orig_idx] - lat.origin_utm
+            u_obs = float(rel @ lat.axis_u)
+            v_obs = float(rel @ lat.axis_v)
+
+            v_err = float(np.min(np.abs(vs - v_obs)))
+            if v_err > 0.50 * lat.dv:
+                continue
+
+            if u_obs < u_min:
+                u_dist = u_min - u_obs
+            elif u_obs > u_max:
+                u_dist = u_obs - u_max
+            else:
+                u_dist = 0.0
+
+            if u_dist > max_gap_extension_m:
+                continue
+
+            cost = v_err + 0.15 * u_dist
+            prev = best_cost.get(orig_idx)
+            if prev is None or cost < prev[0]:
+                best_cost[orig_idx] = (cost, lid)
+
+        for orig_idx, (_, lid) in best_cost.items():
+            lat_ids[orig_idx] = lid
 
 
 class SpatialGridIndex:
-    def __init__(self, postgis_dsn_or_gpkg_dir: str) -> None:
+    def __init__(self, postgis_dsn_or_gpkg_dir: str = "") -> None:
         self._source = postgis_dsn_or_gpkg_dir
         self._cache: Dict[str, _PlantIndexData] = {}
+
+    def register_plant_gdf(self, plant_code: str, gdf: gpd.GeoDataFrame) -> None:
+        """Nạp trực tiếp GeoDataFrame của một nhà máy vào chỉ mục không gian trong bộ nhớ."""
+        code = plant_code.upper()
+        if code not in PLANT_GPKG_FILES:
+            raise ValueError(f"plant_code không hợp lệ: {code}. Chỉ nhận TN19, BIM2, TNDL, TT12.")
+        self._cache[code] = _PlantIndexData(gdf, code)
+
+    @classmethod
+    def from_geodataframe(cls, plant_code: str, gdf: gpd.GeoDataFrame) -> "SpatialGridIndex":
+        """Khởi tạo SpatialGridIndex trực tiếp từ GeoDataFrame (.gpkg bất kỳ)."""
+        inst = cls("")
+        inst.register_plant_gdf(plant_code, gdf)
+        return inst
 
     def _is_postgis_dsn(self) -> bool:
         return self._source.startswith(("postgres://", "postgresql://"))
@@ -529,6 +612,8 @@ class SpatialGridIndex:
         apply_mass_spring: bool = True,
         spring_weight: float = 1.50,
         solver: SolverType = "cg",
+        allow_gap_corridor_match: bool = False,
+        max_gap_extension_m: float = 20.0,
     ) -> TopologicalSnapResult:
         """
         Nắn chỉnh tô-pô kết hợp làm mịn đàn hồi Mass-Spring cho đám mây tâm hộp dự đoán AI 1 trên bản đồ Ortho:
@@ -570,6 +655,8 @@ class SpatialGridIndex:
         valid_mask = np.isfinite(dists) & (nn_mod_idxs < len(pdata.module_lattice_idx))
         lat_ids = np.full(m_total, -1, dtype=np.int64)
         lat_ids[valid_mask] = pdata.module_lattice_idx[nn_mod_idxs[valid_mask]]
+        if allow_gap_corridor_match:
+            pdata.match_gap_corridors(pts, lat_ids, max_gap_extension_m=max_gap_extension_m)
 
         matched_count = int((lat_ids >= 0).sum())
         by_lat: Dict[int, List[int]] = {}

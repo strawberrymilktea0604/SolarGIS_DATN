@@ -1,0 +1,31 @@
+[
+  {
+    "plant_code": "TN19",
+    "onnx_weights": "data\\artifacts\\weights\\module1\\ai1_ortho_obb_fp32.onnx",
+    "device": "cuda",
+    "providers": [
+      "CUDAExecutionProvider",
+      "CPUExecutionProvider"
+    ],
+    "valid_tiles": 261,
+    "raw_detections": 59464,
+    "after_nms_total": 37160,
+    "inside_aoi": 36644,
+    "outside_aoi": 516,
+    "input_modules": 36544,
+    "matched_known_modules": 36481,
+    "recovered_new_modules": 158,
+    "rejected_candidates": 4,
+    "output_total_modules": 36702,
+    "raw_collinearity_rms_cm": 3.202,
+    "ms_collinearity_rms_cm": 2.939,
+    "snapped_collinearity_rms_cm": 0.0,
+    "raw_pitch_u_std_cm": 2.108,
+    "snapped_pitch_u_std_cm": 0.227,
+    "infer_sec": 65.06,
+    "nms_sec": 5.54,
+    "snap_sec": 5.32,
+    "total_sec": 77.79,
+    "output_gpkg": "data\\artifacts\\ai1_onnx_completed\\tn19_onnx_completed.gpkg"
+  }
+]
