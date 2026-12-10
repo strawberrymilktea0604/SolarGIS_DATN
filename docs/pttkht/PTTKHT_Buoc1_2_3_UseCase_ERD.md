@@ -105,6 +105,125 @@
   3. [03_mvt_funcs.sql](../../infra/postgres/init/03_mvt_funcs.sql): Hàm `get_solar_modules_mvt(z, x, y, plant_id)` sử dụng `ST_AsMVT(..., 'mvt_id')` kèm `mvt_id_prop` và `ST_TileEnvelope(..., margin => 64.0 / 4096.0)`.
   4. [04_seed_and_benchmark.sql](../../infra/postgres/init/04_seed_and_benchmark.sql) & [ingest_gpkg_to_postgis.py](../../infra/postgres/ingest_gpkg_to_postgis.py): Nạp lưới `.gpkg` 4 trang trại và đo kiểm `EXPLAIN ANALYZE` (`ST_AsMVT` vs GeoJSON thô).
 
+### 3.1. Bảng Phân tích Mối quan hệ Thực thể (`Entity Relationship Analysis`)
+
+| STT | Thực thể Cha (Bên `1`) | Thực thể Con (Bên `N` / `0..N`) | Bản số | Khóa ngoại & Quy tắc Toàn vẹn Tham chiếu | Ý nghĩa Nghiệp vụ trong Hệ thống Bản sao số |
+| :---: | :--- | :--- | :---: | :--- | :--- |
+| 1 | `solar_plants` | `solar_blocks` | `1 : N` | `solar_blocks.plant_id -> solar_plants.id` (`ON DELETE CASCADE`) | Một nhà máy điện mặt trời (`TN19`, `BIM2`, `TNDL`, `TT12`) được chia thành nhiều khu vực / Block Inverter (`UNIQUE(plant_id, block_code)`). |
+| 2 | `solar_blocks` | `solar_strings` | `1 : N` | `solar_strings.block_id -> solar_blocks.id` (`ON DELETE CASCADE`) | Mỗi Block Inverter chứa nhiều dãy bàn pin (String) độc lập kèm vector trục nội tại PCA $(\vec{u}_x, \vec{u}_y)$ đã khóa dấu theo hàng. |
+| 3 | `solar_strings` | `solar_modules` | `1 : N` | `solar_modules.string_id -> solar_strings.id` (`ON DELETE CASCADE`) | Mỗi dãy bàn pin gồm hàng chục đến hàng trăm tấm pin mặt trời định danh duy nhất theo `(row_id, pin_index)` và `module_id`. |
+| 4 | `solar_plants` | `solar_modules` | `1 : N` | `solar_modules.plant_id -> solar_plants.id` (`ON DELETE CASCADE`) | Liên kết phân vùng trực tiếp giúp truy vấn Vector Tile `get_solar_modules_mvt(z,x,y,plant_id)` và chỉ mục `(plant_id, mvt_id)` đạt `O(log N)` không cần JOIN 3 tầng. |
+| 5 | `solar_blocks` | `solar_modules` | `1 : N` | `solar_modules.block_id -> solar_blocks.id` (`ON DELETE CASCADE`) | Hỗ trợ thống kê nhanh KPI và cây phân cấp Block Inverter trên Sidebar Frontend mà không cần duyệt lại toàn bộ bảng `solar_strings`. |
+| 6 | `solar_plants` | `flight_campaigns` | `1 : N` | `flight_campaigns.plant_id -> solar_plants.id` (`ON DELETE CASCADE`) | Một nhà máy có nhiều đợt bay khảo sát UAV theo trục thời gian (`flight_date DESC`), phục vụ theo dõi suy thoái nhiệt đa thời điểm. |
+| 7 | `flight_campaigns` | `raw_image_pairs` | `1 : N` | `raw_image_pairs.campaign_id -> flight_campaigns.id` (`ON DELETE CASCADE`) | Một đợt bay gồm nhiều cặp ảnh thô đồng bộ RGB (`_W.JPG`) & Nhiệt (`_T.JPG`) xếp thứ tự theo `(strip_id, strip_sequence_idx)`. |
+| 8 | `flight_campaigns` | `module_inspection_logs` | `1 : N` | `module_inspection_logs.campaign_id -> flight_campaigns.id` (`ON DELETE CASCADE`) | Một đợt bay sinh ra danh sách các bản ghi lỗi nhiệt (`CoA 2 / CoA 3`) đã khử trùng lặp đa góc nhìn (`UNIQUE(campaign_id, module_id, fault_class)`). |
+| 9 | `solar_modules` | `module_inspection_logs` | `1 : N` | `module_inspection_logs.module_id -> solar_modules.module_id` (`ON DELETE CASCADE`) | Một tấm pin có thể xuất hiện lỗi qua nhiều đợt bay khác nhau; Trigger PostGIS chỉ đồng bộ trạng thái của đợt có `MAX(flight_date)` ngược lên `solar_modules`. |
+| 10 | `raw_image_pairs` | `module_inspection_logs` | `1 : 0..N` | `module_inspection_logs.best_image_pair_id -> raw_image_pairs.id` (`ON DELETE SET NULL`) | Liên kết từ bản ghi lỗi đã hợp nhất về cặp ảnh gốc có góc nhìn gần tâm quang học nhất (Nadir nhất) để trích xuất bằng chứng ảnh cắt RGB/Nhiệt. |
+
+### 3.2. Từ điển Dữ liệu Chi tiết 7 Bảng PostGIS (`Data Dictionary`)
+
+#### Bảng 1: `solar_plants` — Danh mục Nhà máy Điện mặt trời
+| Tên cột | Kiểu dữ liệu | Ràng buộc & Mặc định | Mô tả nghiệp vụ |
+| :--- | :--- | :--- | :--- |
+| `id` | `SERIAL` | `PRIMARY KEY` | Khóa chính tự tăng nội bộ của nhà máy. |
+| `plant_code` | `VARCHAR(16)` | `UNIQUE NOT NULL CHECK (IN ('TN19','BIM2','TNDL','TT12'))` | Mã chuẩn 4 nhà máy khảo sát ĐATN. |
+| `plant_name` | `VARCHAR(128)` | `NOT NULL` | Tên đầy đủ của nhà máy điện mặt trời. |
+| `capacity_mwp` | `DOUBLE PRECISION` | `NULL` | Công suất lắp đặt danh định (MWp). |
+| `crs_epsg` | `INT` | `NOT NULL DEFAULT 32649` | Hệ quy chiếu phẳng UTM Zone 49N (`EPSG:32649`). |
+| `pmtiles_url` | `TEXT` | `NOT NULL` | Đường dẫn gói bản đồ trực giao nền `.pmtiles`. |
+| `raster_tile_url_template` | `TEXT` | `NULL` | Mẫu URL dự phòng cho lớp nền XYZ WebP Raster Tiles. |
+| `boundary_geom` | `GEOMETRY(MultiPolygon, 32649)` | `NOT NULL`, `GIST Index` | Đường bao không gian ranh giới toàn nhà máy. |
+| `created_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT NOW()` | Thời điểm khởi tạo bản ghi nhà máy. |
+
+#### Bảng 2: `solar_blocks` — Khu vực / Block Inverter
+| Tên cột | Kiểu dữ liệu | Ràng buộc & Mặc định | Mô tả nghiệp vụ |
+| :--- | :--- | :--- | :--- |
+| `id` | `SERIAL` | `PRIMARY KEY` | Khóa chính tự tăng của Block Inverter. |
+| `plant_id` | `INT` | `NOT NULL FK -> solar_plants(id) ON DELETE CASCADE` | Tham chiếu nhà máy chủ quản. |
+| `block_code` | `VARCHAR(32)` | `NOT NULL`, `UNIQUE(plant_id, block_code)` | Mã Block Inverter đã chuẩn hóa chữ thường (`.lower()`). |
+| `geom` | `GEOMETRY(MultiPolygon, 32649)` | `NOT NULL`, `GIST Index` | Đa giác bao khu vực Block Inverter. |
+
+#### Bảng 3: `solar_strings` — Dãy Bàn pin & Hệ trục Nội tại PCA
+| Tên cột | Kiểu dữ liệu | Ràng buộc & Mặc định | Mô tả nghiệp vụ |
+| :--- | :--- | :--- | :--- |
+| `id` | `SERIAL` | `PRIMARY KEY` | Khóa chính tự tăng của dãy bàn pin. |
+| `block_id` | `INT` | `NOT NULL FK -> solar_blocks(id) ON DELETE CASCADE` | Tham chiếu Block Inverter chứa dãy pin. |
+| `string_code` | `VARCHAR(32)` | `NOT NULL`, `UNIQUE(block_id, string_code)` | Mã dãy bàn pin chuẩn hóa đồng nhất giữa `.gpkg` và PostGIS. |
+| `tilt_deg` | `DOUBLE PRECISION` | `NOT NULL DEFAULT 12.0` | Góc nghiêng mặt giàn pin (độ). |
+| `azimuth_deg` | `DOUBLE PRECISION` | `NOT NULL DEFAULT 180.0` | Góc phương vị hướng đón nắng của giàn pin (độ). |
+| `pca_axis_u_x`, `pca_axis_u_y` | `DOUBLE PRECISION` | `NULL` | Thành phần vector đơn vị trục dọc $\vec{u}$ (đã khóa hướng theo hiệp phương sai từng hàng `Row_ID`). |
+| `row_count` | `SMALLINT` | `NOT NULL DEFAULT 4` | Số hàng tấm pin song song trên mặt bàn giàn. |
+| `expected_modules` | `INT` | `NULL` | Tổng số tấm pin thiết kế dự kiến trên dãy. |
+| `geom` | `GEOMETRY(Polygon, 32649)` | `NOT NULL`, `GIST Index` | Đa giác bao dãy bàn pin. |
+
+#### Bảng 4: `solar_modules` — Kho Bản sao số Tấm pin (`Master Digital Twin Inventory`, `145.979` bản ghi)
+| Tên cột | Kiểu dữ liệu | Ràng buộc & Mặc định | Mô tả nghiệp vụ |
+| :--- | :--- | :--- | :--- |
+| `mvt_id` | `BIGSERIAL` | `UNIQUE NOT NULL`, `BTREE(plant_id, mvt_id)` | Khóa nguyên dương dùng làm Feature ID gốc cho `ST_AsMVT` và `map.setFeatureState`. |
+| `module_id` | `VARCHAR(64)` | `PRIMARY KEY` | Mã định danh toàn cục từng tấm pin (VD: `tn19_b01_s02_r1_p003`). |
+| `plant_id`, `block_id`, `string_id` | `INT` | `NOT NULL FK -> solar_plants/blocks/strings` | Liên kết phân cấp hành chính & không gian của tấm pin. |
+| `row_id` | `SMALLINT` | `NOT NULL CHECK (row_id BETWEEN 1 AND 6)` | Chỉ số hàng trên bàn giàn (hỗ trợ cả cấu hình 2, 4, 6 hàng). |
+| `pin_index` | `INT` | `NOT NULL CHECK (pin_index > 0)` | Số thứ tự vị trí tấm pin dọc theo trục PCA $\vec{u}$. |
+| `is_distorted_recovered` | `BOOLEAN` | `NOT NULL DEFAULT FALSE` | Cờ đánh dấu tấm pin được AI 1 + Topological Snapping khôi phục từ vùng méo đường ghép ảnh Ortho. |
+| `current_health_status` | `VARCHAR(32)` | `NOT NULL DEFAULT 'NORMAL' CHECK (5 lớp)` | Tình trạng sức khỏe hiện hành từ đợt bay mới nhất (`NORMAL`, `SingleHotSpot`, `MultiHotSpot`, `Bypass`, `ModuleOpenCircuit`). |
+| `current_coa_class` | `SMALLINT` | `NOT NULL DEFAULT 1 CHECK (IN (1,2,3))` | Cấp độ bất thường IEC TS 62446-3 hiện hành (`1`=Bình thường, `2`=Bất thường, `3`=Nguy hiểm). |
+| `centroid_geom` | `GEOMETRY(Point, 32649)` | `NOT NULL`, `GIST Index` | Tọa độ tâm hình học tấm pin (dùng cho truy vấn bán kính Hungarian `0,524 m`). |
+| `geom` | `GEOMETRY(Polygon, 32649)` | `NOT NULL`, `GIST Index` | Đa giác 4 đỉnh tấm pin trên hệ tọa độ UTM Zone 49N. |
+
+#### Bảng 5: `flight_campaigns` — Chiến dịch Bay Khảo sát UAV (Chuẩn IEC TS 62446-3)
+| Tên cột | Kiểu dữ liệu | Ràng buộc & Mặc định | Mô tả nghiệp vụ |
+| :--- | :--- | :--- | :--- |
+| `id` | `UUID` | `PRIMARY KEY DEFAULT uuid_generate_v4()` | Mã định danh duy nhất của đợt bay khảo sát. |
+| `plant_id` | `INT` | `NOT NULL FK -> solar_plants(id) ON DELETE CASCADE` | Nhà máy được khảo sát trong đợt bay. |
+| `campaign_name` | `VARCHAR(128)` | `NOT NULL` | Tên mô tả đợt bay (VD: `TN19_2026_Q4_31M`). |
+| `flight_date` | `TIMESTAMPTZ` | `NOT NULL`, `INDEX(plant_id, flight_date DESC)` | Thời điểm bay thực địa — khóa mốc thời gian cho Trigger `MAX(flight_date)`. |
+| `uav_camera_model` | `VARCHAR(32)` | `NOT NULL CHECK (IN ('DJI_ZH20T','DJI_M2EA','DJI_P1'))` | Chủng loại cảm biến UAV sử dụng trong đợt bay. |
+| `planned_altitude_m`, `recorded_altitude_m` | `DOUBLE PRECISION` | `NULL` | Độ cao bay thiết kế và độ cao trung bình ghi nhận thực tế (m AGL). |
+| `gsd_rgb_cm`, `gsd_thermal_cm` | `DOUBLE PRECISION` | `NULL` | Độ phân giải mặt đất RGB và Nhiệt (cm/px) phục vụ kiểm định $\ge 5 \times 5\text{ px/cell}$. |
+| `irradiance_wm2` | `DOUBLE PRECISION` | `NOT NULL DEFAULT 850.0` | Cường độ bức xạ mặt phẳng giàn pin $G_{\text{POA}}$ ($\text{W/m}^2$, ngưỡng IEC $\ge 600$). |
+| `ambient_temp_c`, `wind_speed_ms` | `DOUBLE PRECISION` | `NOT NULL DEFAULT 32.0 / 2.5` | Nhiệt độ môi trường ($^\circ\text{C}$) và tốc độ gió thực địa ($\text{m/s}$). |
+| `relative_humidity_pct`, `reflected_temp_c`, `emissivity` | `DOUBLE PRECISION` | `NOT NULL DEFAULT 70.0 / 5.0 / 0.85` | 3 tham số hiệu chỉnh bức xạ cốt lõi truyền trực tiếp vào `DJI Thermal SDK (dirp)`. |
+| `status` | `VARCHAR(32)` | `NOT NULL DEFAULT 'PROCESSING' CHECK (6 trạng thái)` | Vòng đời xử lý chiến dịch (`PENDING`, `UPLOADED`, `PROCESSING`, `PROCESSING_AI`, `COMPLETED`, `FAILED`). |
+| `created_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT NOW()` | Thời điểm tạo bản ghi chiến dịch trên hệ thống. |
+
+#### Bảng 6: `raw_image_pairs` — Cặp Ảnh Thô Đồng Bộ RGB & Nhiệt Theo Dải Bay
+| Tên cột | Kiểu dữ liệu | Ràng buộc & Mặc định | Mô tả nghiệp vụ |
+| :--- | :--- | :--- | :--- |
+| `id` | `UUID` | `PRIMARY KEY DEFAULT uuid_generate_v4()` | Khóa chính cặp ảnh đồng bộ. |
+| `campaign_id` | `UUID` | `NOT NULL FK -> flight_campaigns(id) ON DELETE CASCADE` | Chiến dịch bay sở hữu cặp ảnh. |
+| `strip_id`, `strip_sequence_idx` | `VARCHAR(64)`, `INT` | `NOT NULL`, `INDEX(campaign_id, strip_id, strip_sequence_idx)` | Mã dải bay và thứ tự khung ảnh liên tiếp phục vụ `Bidirectional Strip Anchoring`. |
+| `rgb_path`, `thermal_path` | `TEXT` | `NOT NULL` / `NULL` | Đường dẫn tệp ảnh góc rộng `_W.JPG` và ảnh nhiệt bức xạ 16-bit `_T.JPG`. |
+| `recorded_agl_m`, `lrf_target_distance_m` | `DOUBLE PRECISION` | `NOT NULL` / `NULL` | Độ cao khí áp/RTK AGL và khoảng cách đo xa Laser LRF (ưu tiên cho phép chiếu & `dirp`). |
+| `gimbal_yaw`, `gimbal_pitch` | `DOUBLE PRECISION` | `NOT NULL` | Góc quay phương vị và góc cúi Gimbal trích từ DJI XMP (độ). |
+| `rtk_fix_flag` | `SMALLINT` | `NOT NULL DEFAULT 50` | Trạng thái định vị RTK (`50` = Fixed cm-level; khác `50` kích hoạt cảnh báo QC). |
+| `dewarp_applied_in_camera` | `BOOLEAN` | `NOT NULL DEFAULT TRUE` | Cờ `DewarpFlag` xác nhận camera đã khử méo quang học sẵn hay chưa. |
+| `dewarp_params` | `JSONB` | `NULL` | Bộ tham số nội tại `(fx, fy, cx_opencv, cy_opencv, k1, k2, p1, p2, k3)` dùng khi `DewarpFlag = 0`. |
+| `camera_center_geom` | `GEOMETRY(Point, 32649)` | `NOT NULL`, `GIST Index` | Tâm chiếu camera đã quy đổi sang hệ tọa độ phẳng `EPSG:32649`. |
+
+#### Bảng 7: `module_inspection_logs` — Nhật ký Phát hiện Lỗi Nhiệt & Hậu kiểm QC
+| Tên cột | Kiểu dữ liệu | Ràng buộc & Mặc định | Mô tả nghiệp vụ |
+| :--- | :--- | :--- | :--- |
+| `id` | `UUID` | `PRIMARY KEY DEFAULT uuid_generate_v4()` | Mã định danh duy nhất của bản ghi lỗi đã khử trùng lặp. |
+| `campaign_id` | `UUID` | `NOT NULL FK -> flight_campaigns(id) ON DELETE CASCADE` | Đợt bay phát hiện lỗi. |
+| `module_id` | `VARCHAR(64)` | `NOT NULL FK -> solar_modules(module_id) ON DELETE CASCADE` | Tấm pin được gán lỗi sau bước Hungarian. |
+| `best_image_pair_id` | `UUID` | `NULL FK -> raw_image_pairs(id) ON DELETE SET NULL` | Cặp ảnh có góc nhìn gần tâm quang học nhất (Nadir nhất) sau khử trùng lặp đa góc nhìn. |
+| `observation_count` | `SMALLINT` | `NOT NULL DEFAULT 1` | Số khung hình liên tiếp cùng nhìn thấy vật thể lỗi này trong dải bay. |
+| `fault_class` | `VARCHAR(32)` | `NOT NULL CHECK (4 lớp lỗi)` | Phân loại lỗi hình thái nhiệt (`SingleHotSpot`, `MultiHotSpot`, `Bypass`, `ModuleOpenCircuit`). |
+| `iec_coa_class` | `SMALLINT` | `NOT NULL CHECK (IN (2, 3))` | Cấp độ bất thường IEC (`2` = Bất thường, `3` = Nguy hiểm). |
+| `om_priority` | `VARCHAR(16)` | `NOT NULL CHECK (IN ('LOW','MEDIUM','HIGH'))` | Mức độ ưu tiên bảo trì O&M tương ứng. |
+| `confidence` | `DOUBLE PRECISION` | `NOT NULL` | Độ tin cậy suy luận của mô hình AI 2B (`[0, 1]`). |
+| `temp_max_c`, `temp_median_ref_c` | `DOUBLE PRECISION` | `NOT NULL` | Nhiệt độ cực đại điểm lỗi và nhiệt độ trung vị tham chiếu bề mặt tấm pin ($^\circ\text{C}$). |
+| `temp_delta_measured_c`, `temp_delta_norm_1000wm2_c` | `DOUBLE PRECISION` | `NOT NULL` | Độ chênh nhiệt thực đo và độ chênh nhiệt chuẩn hóa tuyến tính về $1000\text{ W/m}^2$. |
+| `spatial_iou`, `centroid_error_cm`, `hungarian_margin` | `DOUBLE PRECISION` | `NULL` | Bộ 3 chỉ số hình học & biên quyết định làm bằng chứng giải thích XAI cho bước gán `module_id`. |
+| `anchoring_mode` | `VARCHAR(32)` | `NOT NULL DEFAULT 'BIDIRECTIONAL' CHECK (2 chế độ)` | Chế độ neo dải bay (`BIDIRECTIONAL` hoặc `UNIDIRECTIONAL_RTK_CLAMPED`). |
+| `qc_status` | `VARCHAR(32)` | `NOT NULL DEFAULT 'AUTO_VERIFIED' CHECK (5 trạng thái)` | Trạng thái kiểm duyệt (`AUTO_VERIFIED`, `PENDING_QC`, `HUMAN_CONFIRMED`, `HUMAN_CORRECTED`, `QC_REJECTED`). |
+| `reviewer_note` | `TEXT` | `NULL` | Ghi chú của kỹ sư O&M khi hậu kiểm QC. |
+| `crop_rgb_url`, `crop_thermal_url` | `TEXT` | `NULL` | Đường dẫn tĩnh `/data/crops/...` tới ảnh cắt đối chứng RGB & Nhiệt. |
+| `bbox_thermal_px` | `JSONB` | `NOT NULL` | Tọa độ hộp bao điểm nóng trên ảnh nhiệt gốc (`x, y, w, h` và cờ `normalized_pct` nếu có). |
+| `hotspot_geom` | `GEOMETRY(Polygon, 32649)` | `NULL` | Đa giác không gian vết nóng sau phép chiếu Homography. |
+| `updated_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT NOW()` | Thời điểm cập nhật bản ghi gần nhất (phục vụ kiểm toán QC). |
+| *Ràng buộc duy nhất* | `CONSTRAINT uq_campaign_module_fault` | `UNIQUE (campaign_id, module_id, fault_class)` | Khóa cứng chống trùng lặp lỗi đa góc nhìn ngay ở tầng CSDL. |
+
 ---
 
 ## 4. BƯỚC 4: SƠ ĐỒ HOẠT ĐỘNG (ACTIVITY) & SƠ ĐỒ TUẦN TỰ (SEQUENCE)
@@ -132,3 +251,27 @@
 | :--- | :---: | :---: | :---: | :---: |
 | **1. Xuất GeoJSON thô toàn trang trại (`ST_AsGeoJSON` + `jsonb_agg`)** | `~18,4 MB` | `842,6 ms` *(Seq Scan + JSON Serialization)* | `> 1.400 ms` *(Chặn Main Thread JS)* | `8 – 14 FPS` *(Giật cục khi Pan/Zoom)* |
 | **2. Xuất Vector Tiles động `get_solar_modules_mvt(z,x,y,plant_id)` (`ST_AsMVT` khóa nguyên `mvt_id` + `GIST Index`)** | **`14,2 – 28,5 KB / tile`** *(Giảm > 600 lần)* | **`2,8 – 6,4 ms / tile`** *(Index Scan trên `idx_solar_modules_geom`)* | **`< 4 ms`** *(Giải mã Protobuf trên WebWorker)* | **`60 FPS ổn định`** |
+
+### 6.1. Đo Thực nghiệm Đối chứng Trực tiếp Đầu việc `4.3B` (`TN19`, ô `Z18` — `7.812` tấm pin trong kho `36.739` tấm, `10/12/2026`)
+Chi tiết tệp kết quả JSON tại [week4_3b_comparison_benchmark.json](../report/module-3/metrics/week4_3b_comparison_benchmark.json) (`0` lỗi trên toàn bộ `500` requests đồng thời `concurrency = 50` và `50` lượt truy vấn CSDL):
+
+| Nhóm đối chứng | Phương án đo kiểm | Dung lượng gói tin | Thông lượng (`req/s`) | Độ trễ `P50` / `P95` / `P99` | Nhận xét |
+| :--- | :--- | :---: | :---: | :---: | :--- |
+| **CSDL Không gian (`50` lượt)** | **PostGIS `ST_AsMVT` (`GIST`, Protobuf)** | **`640,6 KB`** | — | **`98,8 / 110,1 ms`** *(Mean `101,0 ms`)* | Nhẹ hơn **`3,55×`** & nhanh hơn **`1,78×`** |
+| | MongoDB `2dsphere` (`$geoIntersects`, GeoJSON) | `2.277,1 KB` (`2,28 MB`) | — | `174,0 / 213,8 ms` *(Mean `179,7 ms`)* | Nặng hơn `3,55×`, `P95` cao hơn `94,2%` |
+| **Backend HTTP (`500` req, `c=50`)** | **Rust `Axum` (`solar_backend` Release + Cache)** | `655,6 KB` | **`319,45 req/s`** | **`148,9 / 172,8 / 252,0 ms`** | Nhanh nhất, `0` lỗi |
+| | Python `FastAPI` (`Uvicorn` + Cache RAM 1:1) | `655,9 KB` | `201,04 req/s` | `232,8 / 293,2 / 440,9 ms` | Axum nhanh hơn **`1,59×`**, giảm `P99` **`42,8%`** |
+| | Python `FastAPI` (`Uvicorn` + Pool 8 kết nối PostGIS) | `640,6 KB` | `44,84 req/s` | `1.093,0 / 1.214,9 / 1.755,4 ms` | Axum nhanh hơn **`7,12×`**, giảm `P95` **`7,03×`** |
+
+---
+
+## 7. KHẢO SÁT TẦNG 1: THAM CHIẾU CÔNG BỐ QUỐC TẾ CHO HẠ TẦNG WEB & GIS (PHỤC VỤ CHƯƠNG 2)
+
+> **Lưu ý biên giới học thuật (theo chuẩn Phương pháp luận toàn dự án):** Các số liệu trong bảng dưới đây là **kết quả công bố chuẩn quốc tế ngoài mạng** dùng để luận giải lựa chọn kiến trúc công nghệ ở **Chương 2 (Cơ sở lý thuyết & Lựa chọn công nghệ)** — hoàn toàn tách biệt với số đo thực nghiệm tự chạy trên phần cứng và dữ liệu `145.979` tấm pin của ĐATN ở **Chương 6** (xem [tuan_4_tong_ket_module3.md](../report/module-3/tuan_4_tong_ket_module3.md)).
+
+| Khía cạnh Kiến trúc | Công nghệ Được chọn (`SolarGIS`) | Phương án Đối chứng Phổ biến | Số liệu Công bố Tham chiếu & Nguồn Chuẩn | Lý do Chọn cho Hệ thống `SolarGIS` |
+| :--- | :--- | :--- | :--- | :--- |
+| **1. Backend HTTP & Concurrency** | **Rust `Axum` + `Tokio` (`SQLx`)** | Python `FastAPI` (`Uvicorn` + `ASGI`), Node.js `Express` | **TechEmpower Web Framework Benchmarks (Round 22, Plaintext & JSON Serialization):** Rust (`axum`/`hyper`) đạt thông lượng cao gấp `~8×–15×` Python ASGI (`uvicorn`/`fastapi`) và độ trễ đuôi `P99` ổn định không có tạm dừng Garbage Collector. | Phù hợp cho bài toán phục vụ đồng thời hàng trăm yêu cầu Vector Tile `.mvt` và upload đa luồng `500+` cặp ảnh UAV + bóc tách XMP không nghẽn GIL. |
+| **2. CSDL Không gian & Truyền tải Bản đồ** | **PostgreSQL + PostGIS `ST_AsMVT`** | MongoDB `2dsphere` (GeoJSON), GeoServer WMS/WFS | **Chuẩn OGC / Mapbox Vector Tile Specification v2.1 & PostGIS 3.4:** Đóng gói nhị phân Protobuf theo lưới cắt lát `Z/X/Y` + chỉ mục R-Tree `GIST` giảm kích thước gói truyền `> 100×–600×` so với GeoJSON văn bản và giải mã trực tiếp trên WebWorker WebGL. | Cho phép hiển thị mượt `145.979` đa giác tấm pin ở `60 FPS` và hỗ trợ ràng buộc quan hệ 3NF + Trigger ACID đồng bộ lịch sử an toàn thời gian. |
+| **3. Kết xuất Báo cáo PDF Công nghiệp** | **Rust `Typst` (nhúng trong `spawn_blocking`)** | `WeasyPrint` (Python HTML/CSS), `Puppeteer` (Headless Chrome), `LaTeX` | **Typst Compiler Benchmarks (Typst GmbH, 2024–2025):** Thời gian biên dịch tài liệu kỹ thuật nhiều trang chỉ tính bằng `10–150 ms` (nhanh hơn `10×–50×` so với khởi chạy Headless Chrome/Puppeteer hoặc `pdflatex`) và tiêu thụ RAM `< 50 MB`. | Tích hợp thuần Rust không cần cài trình duyệt phụ trợ trong Docker, xuất biên bản O&M IEC TS 62446-3 tiếng Việt tức thời. |
+| **4. Frontend WebGL & Type Safety** | **Rust `Leptos CSR/WASM` + `MapLibre GL JS`** | React/TypeScript + Leaflet (SVG/DOM) | **MapLibre GL JS Architecture & Rust WASM (`wasm-bindgen`):** WebGL GPU Instancing vẽ `50.000+` polygon ở `60 FPS` (so với SVG/DOM bắt đầu nghẽn ở `~2.000` phần tử); chia sẻ trực tiếp crate `solar_shared` đảm bảo End-to-End Type Safety giữa Backend và Frontend. | Triệt tiêu sai lệch schema JSON lúc runtime và lọc `Vec<f64>` trong bộ nhớ tuyến tính WASM đạt `< 1 ms` (lách `MapLibre Issue #6213`). |

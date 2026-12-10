@@ -12,16 +12,21 @@ pub fn GsdIecBadge(
         let cam = camera_model.get();
         let alt = altitude_m.get().clamp(10.0, 200.0);
         let factor = match cam.as_str() {
-            "DJI_M2EA" => 0.133,
-            "DJI_P1" => 0.028,
-            _ => 0.0888, // DJI_ZH20T
+            "DJI_M2EA" => 12.0 / 90.0,  // f=9.0mm, p=12um -> 0.1333 cm/px/m
+            "DJI_P1" => 0.0125,         // RGB survey
+            _ => 12.0 / 135.0,          // DJI_ZH20T: f=13.5mm, p=12um -> 0.08889 cm/px/m
         };
         let gsd_cm = alt * factor;
-        let px_per_cell = 16.5 / gsd_cm.max(0.1);
+        // Chuẩn kích thước tế bào quang điện 15.6 x 15.6 cm (Phụ lục A.1 IEC TS 62446-3:2017)
+        let px_per_cell = 15.6 / gsd_cm.max(0.1);
         let gsd_ok = px_per_cell >= 5.0;
+        let max_alt_m = match cam.as_str() {
+            "DJI_M2EA" => 23,
+            _ => 35,
+        };
         let irr = irradiance_wm2.get();
         let irr_ok = irr >= 600.0;
-        (gsd_cm, px_per_cell, gsd_ok, irr, irr_ok)
+        (gsd_cm, px_per_cell, gsd_ok, irr, irr_ok, max_alt_m)
     });
 
     view! {
@@ -36,7 +41,7 @@ pub fn GsdIecBadge(
                     </div>
                 </div>
                 <div class="kpi-cell">
-                    <div class="kpi-cell-label">"Mật độ Cell pin (16.5cm)"</div>
+                    <div class="kpi-cell-label">"Mật độ Cell pin (15.6cm)"</div>
                     <div class="text-mono-lg" style=move || {
                         if metrics.get().2 { "color: var(--coa-1);" } else { "color: var(--coa-3);" }
                     }>
@@ -46,11 +51,11 @@ pub fn GsdIecBadge(
             </div>
 
             {move || {
-                let (_, _, gsd_ok, irr, irr_ok) = metrics.get();
+                let (_, _, gsd_ok, irr, irr_ok, max_alt_m) = metrics.get();
                 if !gsd_ok {
                     view! {
                         <div class="alert-banner danger">
-                            "CẢNH BÁO GSD: Dưới ngưỡng tối thiểu 5x5 px/cell theo IEC TS 62446-3. Khuyến nghị hạ độ cao bay xuống <= 37m."
+                            {format!("CẢNH BÁO GSD: Dưới ngưỡng tối thiểu 5x5 px/cell theo IEC TS 62446-3. Khuyến nghị hạ độ cao bay xuống <= {}m.", max_alt_m)}
                         </div>
                     }.into_view()
                 } else if !irr_ok {

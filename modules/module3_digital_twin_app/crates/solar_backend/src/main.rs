@@ -40,6 +40,7 @@ const MAX_TILE_CACHE_ENTRIES: usize = 2048;
 /// Tên kênh Redis cố định theo DATA_CONTRACT.md (Mục 4.1)
 const QUEUE_STRIP_JOBS: &str = "queue:solargis:strip_inspection_jobs";
 const PUBSUB_CAMPAIGN_EVENTS: &str = "pubsub:solargis:campaign_events";
+const PUBSUB_ORTHO_EVENTS: &str = "pubsub:solargis:ortho_events";
 
 #[derive(Clone)]
 pub struct AppState {
@@ -137,12 +138,24 @@ async fn spawn_redis_pubsub_bridge(
     loop {
         match redis_client.get_async_pubsub().await {
             Ok(mut pubsub) => {
-                if let Err(e) = pubsub.subscribe(PUBSUB_CAMPAIGN_EVENTS).await {
-                    tracing::error!("Không thể SUBSCRIBE kênh Redis {}: {}", PUBSUB_CAMPAIGN_EVENTS, e);
+                if let Err(e) = pubsub
+                    .subscribe(&[PUBSUB_CAMPAIGN_EVENTS, PUBSUB_ORTHO_EVENTS])
+                    .await
+                {
+                    tracing::error!(
+                        "Không thể SUBSCRIBE kênh Redis ({}, {}): {}",
+                        PUBSUB_CAMPAIGN_EVENTS,
+                        PUBSUB_ORTHO_EVENTS,
+                        e
+                    );
                     tokio::time::sleep(Duration::from_secs(3)).await;
                     continue;
                 }
-                tracing::info!("Redis Pub/Sub bridge đang lắng nghe kênh '{}'", PUBSUB_CAMPAIGN_EVENTS);
+                tracing::info!(
+                    "Redis Pub/Sub bridge đang lắng nghe kênh '{}' & '{}'",
+                    PUBSUB_CAMPAIGN_EVENTS,
+                    PUBSUB_ORTHO_EVENTS
+                );
 
                 let mut msg_stream = pubsub.on_message();
                 while let Some(msg) = msg_stream.next().await {
@@ -243,6 +256,18 @@ async fn main() -> anyhow::Result<()> {
     };
     tracing::info!("Serving static PMTiles/Raster tiles from '{}' at /tiles", tiles_dir);
 
+    // Phục vụ tĩnh ảnh cắt Nadir RGB/Nhiệt cho DualCropViewer (/data/crops/{campaign_id}/...)
+    let crops_dir = std::env::var("SOLARGIS_CROPS_DIR").unwrap_or_else(|_| {
+        for candidate in &["../../data/crops", "/app/data/crops", "data/crops"] {
+            if std::path::Path::new(candidate).exists() {
+                return (*candidate).to_string();
+            }
+        }
+        "../../data/crops".to_string()
+    });
+    let _ = tokio::fs::create_dir_all(&crops_dir).await;
+    tracing::info!("Serving static Nadir fault crops from '{}' at /data/crops", crops_dir);
+
     let app = Router::new()
         .route("/api/health", get(health_check))
         .route("/api/metrics", get(get_metrics))
@@ -262,6 +287,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/inspections/:log_id/qc", patch(patch_inspection_qc))
         .route("/api/campaigns/:campaign_id/report.pdf", post(export_campaign_report_pdf))
         .nest_service("/tiles", ServeDir::new(tiles_dir))
+        .nest_service("/data/crops", ServeDir::new(crops_dir))
         .layer(DefaultBodyLimit::max(512 * 1024 * 1024))
         .layer(CorsLayer::permissive())
         .with_state(state);
@@ -953,10 +979,25 @@ async fn create_campaign(
         Some("DJI_P1") => "DJI_P1",
         _ => "DJI_ZH20T",
     };
-    let altitude_m = payload.planned_altitude_m.unwrap_or(50.0).clamp(15.0, 200.0);
-    // Tính GSD ảnh nhiệt xấp xỉ theo độ cao bay (DJI H20T: ~1.3 cm/px @ 50m -> tỷ lệ 0.0888 * AGL)
-    let gsd_thermal_cm = ((altitude_m * 0.0888) * 100.0).round() / 100.0;
-    let gsd_rgb_cm = ((altitude_m * 0.028) * 100.0).round() / 100.0;
+    let altitude_m = payload.planned_altitude_m.unwrap_or(35.0).clamp(15.0, 200.0);
+    // Tính GSD theo thông số quang học từng cảm biến (DATA_CONTRACT.md §2.1):
+    // - DJI_ZH20T: f_th = 13.5mm, p = 12um -> 12/135 = 0.08889 cm/px/m; RGB ~ 0.0297 cm/px/m
+    // - DJI_M2EA : f_th =  9.0mm, p = 12um -> 12/90  = 0.13333 cm/px/m; RGB ~ 0.0194 cm/px/m
+    // - DJI_P1   : Chỉ chụp RGB trực giao (không có cảm biến nhiệt), RGB ~ 0.0125 cm/px/m
+    let (gsd_thermal_cm, gsd_rgb_cm) = match camera {
+        "DJI_M2EA" => (
+            ((altitude_m * (12.0 / 90.0)) * 100.0).round() / 100.0,
+            ((altitude_m * 0.0194) * 100.0).round() / 100.0,
+        ),
+        "DJI_P1" => (
+            0.0,
+            ((altitude_m * 0.0125) * 100.0).round() / 100.0,
+        ),
+        _ => (
+            ((altitude_m * (12.0 / 135.0)) * 100.0).round() / 100.0,
+            ((altitude_m * 0.0297) * 100.0).round() / 100.0,
+        ),
+    };
     let emissivity = payload.emissivity.clamp(0.10, 1.00);
     let humidity = payload.relative_humidity_pct.clamp(20.0, 100.0);
     let low_irradiance_warning = payload.irradiance_wm2 < 600.0;
@@ -1046,7 +1087,73 @@ fn extract_xmp_value(xml: &str, key: &str) -> Option<String> {
     None
 }
 
-fn parse_dji_xmp_metadata(bytes: &[u8], default_agl: f64) -> DjiXmpMeta {
+/// Đọc kích thước (width, height) trực tiếp từ JPEG SOF marker để quy đổi chuẩn
+/// `cx_opencv = W/2 + cx_dewarp`, `cy_opencv = H/2 + cy_dewarp` theo DATA_CONTRACT.md §2.2
+fn extract_jpeg_dimensions(bytes: &[u8]) -> Option<(f64, f64)> {
+    if bytes.len() < 4 || bytes[0] != 0xFF || bytes[1] != 0xD8 {
+        return None;
+    }
+    let mut i = 2usize;
+    while i + 3 < bytes.len() {
+        if bytes[i] != 0xFF {
+            i += 1;
+            continue;
+        }
+        while i < bytes.len() && bytes[i] == 0xFF {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        let marker = bytes[i];
+        i += 1;
+        if marker == 0xD9 || marker == 0xDA {
+            break;
+        }
+        if (0xD0..=0xD7).contains(&marker) || marker == 0x01 {
+            continue;
+        }
+        if i + 1 >= bytes.len() {
+            break;
+        }
+        let seg_len = u16::from_be_bytes([bytes[i], bytes[i + 1]]) as usize;
+        if seg_len < 2 || i + seg_len > bytes.len() {
+            break;
+        }
+        // SOF0..SOF3, SOF5..SOF7, SOF9..SOF11, SOF13..SOF15
+        let is_sof = matches!(
+            marker,
+            0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF
+        );
+        if is_sof && seg_len >= 7 {
+            let h = u16::from_be_bytes([bytes[i + 3], bytes[i + 4]]) as f64;
+            let w = u16::from_be_bytes([bytes[i + 5], bytes[i + 6]]) as f64;
+            if w > 0.0 && h > 0.0 {
+                return Some((w, h));
+            }
+        }
+        i += seg_len;
+    }
+    None
+}
+
+fn default_rgb_dimensions_for_camera(camera_model: &str, is_thermal: bool) -> (f64, f64) {
+    if is_thermal {
+        return (640.0, 512.0);
+    }
+    match camera_model {
+        "DJI_M2EA" => (8000.0, 6000.0),
+        "DJI_P1" => (8192.0, 5460.0),
+        _ => (4056.0, 3040.0),
+    }
+}
+
+fn parse_dji_xmp_metadata(
+    bytes: &[u8],
+    default_agl: f64,
+    camera_model: &str,
+    is_thermal: bool,
+) -> DjiXmpMeta {
     let head = &bytes[..bytes.len().min(262_144)];
     let xml_slice = if let Some(start) = head.windows(10).position(|w| w == b"<x:xmpmeta") {
         let tail = &head[start..];
@@ -1081,6 +1188,9 @@ fn parse_dji_xmp_metadata(bytes: &[u8], default_agl: f64) -> DjiXmpMeta {
         .map(|v| v != "0" && !v.eq_ignore_ascii_case("false"))
         .unwrap_or(true);
 
+    let (img_w, img_h) = extract_jpeg_dimensions(bytes)
+        .unwrap_or_else(|| default_rgb_dimensions_for_camera(camera_model, is_thermal));
+
     let dewarp_params = extract_xmp_value(&xml_slice, "DewarpData").and_then(|raw| {
         let nums_part = raw.split(';').last().unwrap_or(&raw);
         let vals: Vec<f64> = nums_part
@@ -1088,11 +1198,20 @@ fn parse_dji_xmp_metadata(bytes: &[u8], default_agl: f64) -> DjiXmpMeta {
             .filter_map(|s| s.trim().parse::<f64>().ok())
             .collect();
         if vals.len() >= 9 {
+            // Quy đổi tâm quang học từ gốc tâm cảm biến DJI sang góc trên-trái OpenCV (DATA_CONTRACT.md §2.2)
+            let cx_dewarp = vals[2];
+            let cy_dewarp = vals[3];
+            let cx_opencv = (img_w / 2.0) + cx_dewarp;
+            let cy_opencv = (img_h / 2.0) + cy_dewarp;
             Some(json!({
                 "fx": vals[0],
                 "fy": vals[1],
-                "cx_opencv": vals[2],
-                "cy_opencv": vals[3],
+                "cx_dewarp": cx_dewarp,
+                "cy_dewarp": cy_dewarp,
+                "cx_opencv": cx_opencv,
+                "cy_opencv": cy_opencv,
+                "image_width": img_w,
+                "image_height": img_h,
                 "k1": vals[4],
                 "k2": vals[5],
                 "p1": vals[6],
@@ -1214,21 +1333,31 @@ async fn upload_campaign_images(
     let center_lon: f64 = camp_rec.get("center_lon");
     let center_lat: f64 = camp_rec.get("center_lat");
 
-    let upload_root =
-        std::env::var("UPLOAD_DIR").unwrap_or_else(|_| "../../data/uploads".to_string());
-    let target_dir = std::path::PathBuf::from(&upload_root)
+    let upload_root = std::env::var("UPLOAD_DIR").unwrap_or_else(|_| {
+        if std::path::Path::new("/app/data").exists() {
+            "/app/data/uploads".to_string()
+        } else {
+            "../../data/uploads".to_string()
+        }
+    });
+    let raw_target_dir = std::path::PathBuf::from(&upload_root)
         .join(&plant_code)
         .join(campaign_id.to_string());
-    if let Err(e) = tokio::fs::create_dir_all(&target_dir).await {
+    if let Err(e) = tokio::fs::create_dir_all(&raw_target_dir).await {
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": format!("Không tạo được thư mục upload: {}", e) })),
         )
             .into_response();
     }
+    // Chuẩn hóa đường dẫn tuyệt đối (gỡ tiền tố verbatim Windows \\?\) để Python Worker đọc đúng dù khác CWD
+    let target_dir = tokio::fs::canonicalize(&raw_target_dir)
+        .await
+        .unwrap_or(raw_target_dir);
 
     let mut strip_id_opt: Option<String> = None;
     let mut dispatch_redis = true;
+    let mut is_final_strip = true;
     let sem = Arc::new(tokio::sync::Semaphore::new(16));
     let mut handles = Vec::new();
     let mut uploaded_files: usize = 0;
@@ -1257,15 +1386,21 @@ async fn upload_campaign_images(
             let file_path = target_dir.join(&safe_name);
             let permit = Arc::clone(&sem);
             let (stem, is_thermal) = classify_uav_filename(&safe_name);
+            let cam_clone = camera_model.clone();
 
             handles.push(tokio::spawn(async move {
                 let _guard = permit.acquire().await.ok()?;
-                let meta = parse_dji_xmp_metadata(&bytes, default_agl);
+                let meta = parse_dji_xmp_metadata(&bytes, default_agl, &cam_clone, is_thermal);
                 tokio::fs::write(&file_path, &bytes).await.ok()?;
+                let saved_path = file_path
+                    .to_string_lossy()
+                    .replace('\\', "/")
+                    .trim_start_matches("//?/")
+                    .to_string();
                 Some(ProcessedUploadFile {
                     stem,
                     is_thermal,
-                    saved_path: file_path.to_string_lossy().replace('\\', "/"),
+                    saved_path,
                     meta,
                 })
             }));
@@ -1280,6 +1415,11 @@ async fn upload_campaign_images(
             if let Ok(text) = field.text().await {
                 let t = text.trim();
                 dispatch_redis = !(t.eq_ignore_ascii_case("false") || t == "0");
+            }
+        } else if field_name == "is_final_strip" {
+            if let Ok(text) = field.text().await {
+                let t = text.trim();
+                is_final_strip = !(t.eq_ignore_ascii_case("false") || t == "0");
             }
         }
     }
@@ -1456,6 +1596,7 @@ async fn upload_campaign_images(
             "plant_code": plant_code,
             "uav_camera_model": camera_model,
             "strip_id": strip_id,
+            "is_final_strip": is_final_strip,
             "env_params": {
                 "irradiance_wm2": irradiance_wm2,
                 "wind_speed_ms": wind_speed_ms,
@@ -1857,7 +1998,7 @@ async fn patch_inspection_qc(
     };
 
     let old_module_id: String = existing_rec.get("module_id");
-    let om_priority: String = existing_rec.get("om_priority");
+    let campaign_id: Uuid = existing_rec.get("campaign_id");
     let qc_status_str = serde_json::to_value(payload.qc_status)
         .ok()
         .and_then(|v| v.as_str().map(String::from))
@@ -1908,14 +2049,40 @@ async fn patch_inspection_qc(
         vec![new_module_id.clone()]
     };
 
+    // Truy vấn trạng thái hiệu lực của các module bị ảnh hưởng TRONG CHÍNH `campaign_id` này
+    // (đảm bảo đúng cả khi duyệt QC trên đợt bay lịch sử lẫn đợt bay mới nhất)
     let mod_rows = sqlx::query(
         r#"
-        SELECT mvt_id, module_id, current_coa_class, current_health_status
-        FROM solar_modules
-        WHERE module_id = ANY($1)
+        SELECT
+            m.mvt_id,
+            m.module_id,
+            COALESCE(top_log.iec_coa_class, 1::SMALLINT) AS eff_coa_class,
+            COALESCE(top_log.fault_class, 'NORMAL') AS eff_fault_class,
+            COALESCE(top_log.om_priority, 'LOW') AS eff_om_priority,
+            COALESCE(top_log.qc_status, $3) AS eff_qc_status
+        FROM solar_modules m
+        LEFT JOIN LATERAL (
+            SELECT l.iec_coa_class, l.fault_class, l.om_priority, l.qc_status
+            FROM module_inspection_logs l
+            WHERE l.campaign_id = $2
+              AND l.module_id = m.module_id
+              AND l.qc_status <> 'QC_REJECTED'
+            ORDER BY l.iec_coa_class DESC,
+                     CASE l.fault_class
+                         WHEN 'ModuleOpenCircuit' THEN 4
+                         WHEN 'Bypass' THEN 3
+                         WHEN 'MultiHotSpot' THEN 2
+                         ELSE 1
+                     END DESC,
+                     l.temp_delta_measured_c DESC
+            LIMIT 1
+        ) top_log ON TRUE
+        WHERE m.module_id = ANY($1)
         "#,
     )
     .bind(&affected_ids)
+    .bind(campaign_id)
+    .bind(&qc_status_str)
     .fetch_all(&state.db_pool)
     .await
     .unwrap_or_default();
@@ -1926,10 +2093,10 @@ async fn patch_inspection_qc(
             json!({
                 "mvt_id": r.get::<i64, _>("mvt_id"),
                 "module_id": r.get::<String, _>("module_id"),
-                "iec_coa_class": r.get::<i16, _>("current_coa_class"),
-                "fault_class": r.get::<String, _>("current_health_status"),
-                "om_priority": om_priority,
-                "qc_status": qc_status_str,
+                "iec_coa_class": r.get::<i16, _>("eff_coa_class"),
+                "fault_class": r.get::<String, _>("eff_fault_class"),
+                "om_priority": r.get::<String, _>("eff_om_priority"),
+                "qc_status": r.get::<String, _>("eff_qc_status"),
             })
         })
         .collect();

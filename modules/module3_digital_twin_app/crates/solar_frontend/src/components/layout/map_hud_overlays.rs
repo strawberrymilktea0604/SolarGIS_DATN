@@ -44,12 +44,12 @@ pub fn MapHudOverlays() -> impl IntoView {
             <Show when=move || {
                 signals.selected_campaign_id.get().is_some() && !signals.is_latest_campaign.get()
             }>
-                <span
-                    class="qc-badge corrected"
-                    title="Chế độ xem lịch sử: cô lập feature-state, 0% Ghost State"
-                >
-                    "LỊCH SỬ · Ghost-Free"
-                </span>
+                    <span
+                        class="qc-badge corrected"
+                        title="Chế độ xem lịch sử: cô lập trạng thái theo từng đợt bay"
+                    >
+                        {move || if signals.clean_map_mode.get() { "LỊCH SỬ ĐỢT BAY" } else { "LỊCH SỬ · Ghost-Free" }}
+                    </span>
                 <button
                     class="btn-ghost"
                     style="height: 20px; padding: 0 5px; font-size: 11px; color: var(--accent-info);"
@@ -73,7 +73,7 @@ pub fn MapHudOverlays() -> impl IntoView {
                 </button>
             </Show>
 
-            <Show when=move || signals.sse_connected.get()>
+            <Show when=move || signals.sse_connected.get() && !signals.clean_map_mode.get()>
                 <span
                     class="text-mono-sm"
                     style="display: inline-flex; align-items: center; gap: 4px; color: var(--coa-1); padding-left: 4px; border-left: 1px solid var(--border-subtle);"
@@ -144,7 +144,13 @@ pub fn MapHudOverlays() -> impl IntoView {
                     {move || format!("{:.5}, {:.5}", signals.cursor_lat.get(), signals.cursor_lon.get())}
                 </span>
                 <span>
-                    {move || format!("Z {:.1} · WASM {:.1}ms", signals.map_zoom.get(), signals.filter_latency_ms.get())}
+                    {move || {
+                        if signals.clean_map_mode.get() {
+                            format!("Z {:.1}", signals.map_zoom.get())
+                        } else {
+                            format!("Z {:.1} · WASM {:.1}ms", signals.map_zoom.get(), signals.filter_latency_ms.get())
+                        }
+                    }}
                 </span>
             </div>
         </div>

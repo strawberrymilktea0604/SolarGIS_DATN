@@ -389,6 +389,16 @@ fn ExplorerPanelBody() -> impl IntoView {
                             </span>
                             <span class="text-mono-sm" style="color: var(--qc-pending);">{pending}</span>
                         </button>
+                        <button
+                            class=move || if signals.active_filter.get() == "DISTORTED_PCA" { "filter-row active" } else { "filter-row" }
+                            on:click=move |_| apply_filter("DISTORTED_PCA")
+                        >
+                            <span style="display: inline-flex; align-items: center; gap: 6px;">
+                                <span class="swatch" style="background: #38bdf8;"></span>
+                                "Vùng méo PCA (Khôi phục)"
+                            </span>
+                            <span class="text-mono-sm" style="color: #38bdf8;">"MVT"</span>
+                        </button>
                     </div>
 
                     <div class="panel-section">
@@ -550,6 +560,7 @@ fn PipelinePanelBody() -> impl IntoView {
     let file_input_ref = create_node_ref::<leptos::html::Input>();
     let strip_id_input = create_rw_signal(String::new());
     let dispatch_after_upload = create_rw_signal(true);
+    let is_final_strip = create_rw_signal(true);
     let selected_file_count = create_rw_signal(0u32);
     let uploading_files = create_rw_signal(false);
     let upload_summary = create_rw_signal::<Option<String>>(None);
@@ -577,10 +588,11 @@ fn PipelinePanelBody() -> impl IntoView {
         upload_summary.set(None);
         let strip_s = strip_id_input.get_untracked();
         let do_dispatch = dispatch_after_upload.get_untracked();
+        let final_strip = is_final_strip.get_untracked();
         let plant = signals.selected_plant_code.get_untracked();
 
         spawn_local(async move {
-            match api::upload_campaign_images(cid, &strip_s, do_dispatch, files).await {
+            match api::upload_campaign_images(cid, &strip_s, do_dispatch, final_strip, files).await {
                 Ok(res) => {
                     if let Ok(list) = api::fetch_campaigns(&plant).await {
                         signals.campaigns.set(list);
@@ -760,12 +772,21 @@ fn PipelinePanelBody() -> impl IntoView {
                 />
             </div>
 
-            <label class="kv-row" style="cursor: pointer; margin-bottom: 8px;">
+            <label class="kv-row" style="cursor: pointer; margin-bottom: 6px;">
                 <span class="kv-key">"Đẩy ngay vào Redis Queue Worker"</span>
                 <input
                     type="checkbox"
                     prop:checked=move || dispatch_after_upload.get()
                     on:change=move |ev| dispatch_after_upload.set(event_target_checked(&ev))
+                />
+            </label>
+
+            <label class="kv-row" style="cursor: pointer; margin-bottom: 8px;">
+                <span class="kv-key">"Dải bay cuối đợt (Dọn bóng ma CSDL)"</span>
+                <input
+                    type="checkbox"
+                    prop:checked=move || is_final_strip.get()
+                    on:change=move |ev| is_final_strip.set(event_target_checked(&ev))
                 />
             </label>
 

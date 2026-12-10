@@ -71,3 +71,29 @@ Các phép đo dưới đây được thực thi trực tiếp với `solar_back
 ### Ghi nhận kỹ thuật quan trọng phát hiện trong quá trình kiểm thử
 - Khi xóa một chiến dịch bay đã có log bằng `DELETE FROM flight_campaigns WHERE id = ...`, ràng buộc khóa ngoại `ON DELETE CASCADE` sẽ xóa dòng cha trong `flight_campaigns` trước khi Trigger `AFTER DELETE` trên `module_inspection_logs` chạy. Do đó, câu lệnh `SELECT plant_id, flight_date FROM flight_campaigns WHERE id = p_campaign_id` bên trong hàm Trigger `fn_recompute_single_module_health` trả về `NULL` và không tự trả `solar_modules` về `CoA 1`.
 - **Cách xử lý chuẩn vận hành:** Khi cần xóa một chiến dịch đã có bản ghi kiểm tra (hoặc trong kịch bản test), thực hiện `DELETE FROM module_inspection_logs WHERE campaign_id = ...` **trước** rồi mới xóa `flight_campaigns` — kiểm thử thực tế xác nhận `solar_modules` tự động khôi phục về `current_coa_class = 1` (`NORMAL`) đạt `100%`. (Lưu ý: nút **Dọn đợt bay test trống** trong UI chỉ xóa các đợt chưa có log nên không bị ảnh hưởng.)
+
+---
+
+## 5. CẬP NHẬT HOÀN THIỆN KHỚP NỐI TUẦN 4–5 & HỒ SƠ ĐỐI CHỨNG `4.3B` (`08/12/2026`)
+
+Sau phiên kiểm toán chéo với [DATA_CONTRACT.md](../../DATA_CONTRACT.md) V6.1, [DESIGN.md](../../DESIGN.md) V1.1 và [chuan_hoa_form_phuong_phap_luan_va_khao_sat_toan_du_an.md](../../chuan_hoa_form_phuong_phap_luan_va_khao_sat_toan_du_an.md), các điểm khớp nối quan trọng sau đã được vá dứt điểm:
+
+1. **Khớp nối Backend `solar_backend` $\leftrightarrow$ Worker Python (`REAL_AI`):**
+   - Bổ sung bộ đọc header JPEG SOF (`extract_jpeg_dimensions`) trong `parse_dji_xmp_metadata` để quy đổi đúng gốc tọa độ quang học OpenCV `cx_opencv = W/2.0 + cx_dewarp`, `cy_opencv = H/2.0 + cy_dewarp` (khớp 100% `DATA_CONTRACT.md §2.1`), đồng bộ hệ số GSD nhiệt theo từng dòng cảm biến (`DJI_ZH20T`, `DJI_M2EA`, `DJI_P1`).
+   - Bổ sung trường `"is_final_strip"` (mặc định `true`, cấu hình được trên UI Upload) vào JSON đẩy Redis Queue `queue:solargis:strip_inspection_jobs` để kích hoạt đối soát dọn "bóng ma CSDL" khi hoàn tất đợt bay.
+   - Gắn route tĩnh `.nest_service("/data/crops", ServeDir::new(...))` (kèm proxy `/data/crops/` trong `Trunk.toml`) và đăng ký lắng nghe thêm kênh `pubsub:solargis:ortho_events` để tự động xóa `tile_cache` ngay khi Module 1 cập nhật tấm pin vùng méo mới.
+2. **Khớp nối Frontend `solar_frontend` WASM & `maplibre_bridge.js`:**
+   - Sửa `DualCropViewer` căn khung viền lỗi theo tỷ lệ tương đối khớp `pad_ratio = 0.35` của ảnh cắt Nadir (`20.6% / 58.8%`) thay vì clamp tọa độ pixel gốc `640×512` sang `%`.
+   - Hoàn thiện Bước 3 Đầu việc `5.3`: tự động nạp `fault_states` của đợt bay mới nhất vào `fault_cache` khi mở trang ở chế độ mặc định (`selected_campaign_id == None`), đồng bộ chuẩn kích thước cell `15,6 cm` trong `GsdIecBadge`.
+   - Thêm bộ lọc **`Vùng méo PCA (Khôi phục)`** (`is_distorted_recovered = TRUE`) và đồng bộ bộ lọc lớp `modules-coa3-heatmap` theo `fault_cache` khi xem đợt bay lịch sử (triệt tiêu hoàn toàn Ghost Heatmap).
+3. **Hoàn thiện Hồ sơ `4.3B` & Kết quả Đo Đối chứng Thực nghiệm (`10/12/2026`, `0` lỗi):**
+   - Đã bổ sung **Bảng Phân tích Mối quan hệ Thực thể (`1:N`)**, **Từ điển Dữ liệu Chi tiết 7 Bảng PostGIS**, và **Bảng Khảo sát Tầng 1 Công bố Quốc tế (`TechEmpower / OGC MVT v2.1 / Typst`)** vào [PTTKHT_Buoc1_2_3_UseCase_ERD.md](../../pttkht/PTTKHT_Buoc1_2_3_UseCase_ERD.md).
+   - Kết quả chạy thực tế [benchmark_week4_3b_comparisons.py](../../../modules/module3_digital_twin_app/scripts/benchmark_week4_3b_comparisons.py) (lưu tại [week4_3b_comparison_benchmark.json](metrics/week4_3b_comparison_benchmark.json)) trên ô tile vận hành `Z18` (`7.812` tấm pin thuộc kho `36.739` tấm `TN19`, `500` requests, `concurrency = 50`, `0` lỗi):
+
+| Nhóm đối chứng | Phương án đo kiểm | Dung lượng gói tin | Thông lượng (`req/s`) | Độ trễ `P50` / `P95` / `P99` | Tỷ lệ vượt trội (`SolarGIS`) |
+| :--- | :--- | :---: | :---: | :---: | :--- |
+| **Backend HTTP (`500` req, `c=50`)** | **Rust `Axum` (`solar_backend` Release + Cache)** | `655,6 KB` | **`319,45 req/s`** | **`148,9 / 172,8 / 252,0 ms`** | **Chuẩn chọn (`0` lỗi)** |
+| | Python `FastAPI` (`Uvicorn` + Cache RAM 1:1) | `655,9 KB` | `201,04 req/s` | `232,8 / 293,2 / 440,9 ms` | Axum nhanh hơn **`1,59×`**, giảm `P99` **`42,8%`** |
+| | Python `FastAPI` (`Uvicorn` + Pool 8 kết nối PostGIS) | `640,6 KB` | `44,84 req/s` | `1.093,0 / 1.214,9 / 1.755,4 ms` | Axum nhanh hơn **`7,12×`**, giảm `P95` **`7,03×`** |
+| **CSDL Không gian (`50` lượt, `7.812` tấm)** | **PostGIS `ST_AsMVT` (`GIST`, Protobuf nhị phân)** | **`640,6 KB`** | — | **`98,8 / 110,1 ms`** *(Mean `101,0 ms`)* | **Giảm `3,55×` dung lượng & nhanh hơn `1,78×`** |
+| | MongoDB `2dsphere` (`$geoIntersects`, GeoJSON) | `2.277,1 KB` (`2,28 MB`) | — | `174,0 / 213,8 ms` *(Mean `179,7 ms`)* | Chậm hơn `1,78×` (`P95` cao hơn `94,2%`), thiếu ACID/Trigger |

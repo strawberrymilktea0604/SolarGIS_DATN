@@ -242,6 +242,7 @@ pub async fn upload_campaign_images(
     campaign_id: Uuid,
     strip_id: &str,
     dispatch_redis: bool,
+    is_final_strip: bool,
     files: web_sys::FileList,
 ) -> Result<UploadCampaignResponse, String> {
     let form = web_sys::FormData::new().map_err(|e| format!("FormData error: {:?}", e))?;
@@ -251,6 +252,10 @@ pub async fn upload_campaign_images(
     let _ = form.append_with_str(
         "dispatch_redis",
         if dispatch_redis { "true" } else { "false" },
+    );
+    let _ = form.append_with_str(
+        "is_final_strip",
+        if is_final_strip { "true" } else { "false" },
     );
 
     for i in 0..files.length() {
