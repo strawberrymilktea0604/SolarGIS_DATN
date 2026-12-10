@@ -163,6 +163,26 @@ def check_and_sync(from_dir: Path | None = None, init_env: bool = False) -> int:
     if weights_ok_all:
         print("[OK] 5. Trọng số Production AI (.pt): Đủ 3/3 mô hình (AI 1, AI 2A, AI 2B)")
 
+    # 6. Kiểm tra tùy chọn (khuyến nghị Tuần 5+) trọng số ONNX Production (AI 1, AI 2A, AI 2B)
+    OPTIONAL_ONNX = [
+        ("AI 1 FP32", "data/artifacts/weights/module1/ai1_ortho_obb_fp32.onnx"),
+        ("AI 1 INT8", "data/artifacts/weights/module1/ai1_ortho_obb_int8.onnx"),
+        ("AI 2A FP32", "data/artifacts/weights/module2/ai2a_rgb_panel_yolo11s_obb_best.onnx"),
+        ("AI 2A INT8", "data/artifacts/weights/module2/ai2a_rgb_panel_yolo11s_obb_best_int8.onnx"),
+        ("AI 2B FP32", "data/artifacts/weights/module2/ai2b_thermal_4class_yolo11s_obb_best.onnx"),
+        ("AI 2B INT8", "data/artifacts/weights/module2/ai2b_thermal_4class_yolo11s_obb_best_int8.onnx"),
+    ]
+    onnx_present = 0
+    for label, rel_path in OPTIONAL_ONNX:
+        p = ROOT / rel_path
+        if p.exists():
+            onnx_present += 1
+            mb = p.stat().st_size / (1024 * 1024)
+            print(f"  [OK] ONNX {label}: {rel_path} ({mb:.2f} MB)")
+        else:
+            print(f"  [OPTIONAL] ONNX {label}: Chưa có {rel_path} (xuất bằng script export ONNX tương ứng)")
+    print(f"[INFO] 6. Trọng số tăng tốc ONNX Runtime: {onnx_present}/{len(OPTIONAL_ONNX)} tệp sẵn sàng")
+
     print("=" * 76)
     if not missing_items:
         print("[READY 100%] Môi trường đã đủ toàn bộ tệp dữ liệu và thư viện liên máy!")

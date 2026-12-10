@@ -1,5 +1,11 @@
 from pathlib import Path
 import struct
+import sys
+
+_REPO_ROOT = Path(__file__).resolve().parents[3]
+for _p in (str(_REPO_ROOT), str(_REPO_ROOT / "packages" / "spatial_grid_index")):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
 import pytest
 

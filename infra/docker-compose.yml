@@ -5,6 +5,7 @@ services:
     image: postgis/postgis:16-3.4
     container_name: solargis_postgis
     restart: unless-stopped
+    shm_size: 256m
     env_file:
       - ../.env
     environment:
@@ -52,11 +53,14 @@ services:
     environment:
       DATABASE_URL: postgres://${POSTGRES_USER:-solargis}:${POSTGRES_PASSWORD}@postgis:5432/${POSTGRES_DB:-solargis_db}
       REDIS_URL: redis://redis:6379
+      UPLOAD_DIR: /app/data/uploads
+      SOLARGIS_CROPS_DIR: /app/data/crops
       RUST_LOG: info,solar_backend=debug
     ports:
       - "8080:8080"
     volumes:
       - ../data:/app/data:ro
+      - ../data/uploads:/app/data/uploads:rw
 
   worker:
     platform: linux/amd64

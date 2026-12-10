@@ -11,31 +11,31 @@ pub fn DualCropViewer(
     #[prop(into)] module_id: Signal<String>,
 ) -> impl IntoView {
     let bbox_style = create_memo(move |_| {
-        let Some(val) = bbox_thermal_px.get() else {
-            return None;
-        };
-        // Hỗ trợ cả mảng [x1, y1, x2, y2] hoặc object {x, y, w, h}
-        if let Some(arr) = val.as_array() {
-            if arr.len() >= 4 {
-                let x = arr[0].as_f64().unwrap_or(20.0).clamp(0.0, 90.0);
-                let y = arr[1].as_f64().unwrap_or(20.0).clamp(0.0, 90.0);
-                let w = arr[2].as_f64().unwrap_or(28.0).clamp(8.0, 80.0);
-                let h = arr[3].as_f64().unwrap_or(28.0).clamp(8.0, 80.0);
-                return Some(format!(
-                    "left: {}%; top: {}%; width: {}%; height: {}%;",
-                    x, y, w, h
-                ));
+        let val = bbox_thermal_px.get()?;
+        // Ảnh cắt từ `save_nadir_fault_crops()` (multiview_agg.py) được cắt theo bbox + pad_ratio=0.35
+        // ở mỗi phía -> kích thước tổng = 1 + 2*0.35 = 1.70x bbox => hộp lỗi nằm chính giữa ảnh cắt:
+        // left = 0.35/1.70 ≈ 20.6%, top = 20.6%, width = 1/1.70 ≈ 58.8%, height = 58.8%.
+        // Tránh lỗi lấy tọa độ pixel tuyệt đối trên ảnh 640x512 (VD: x=310, y=240) rồi gắn trực tiếp "%".
+        if let Some(obj) = val.as_object() {
+            let is_pct = obj
+                .get("normalized_pct")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            if is_pct {
+                let x = obj.get("x").and_then(|v| v.as_f64()).unwrap_or(20.6).clamp(0.0, 90.0);
+                let y = obj.get("y").and_then(|v| v.as_f64()).unwrap_or(20.6).clamp(0.0, 90.0);
+                let w = obj.get("w").and_then(|v| v.as_f64()).unwrap_or(58.8).clamp(8.0, 95.0);
+                let h = obj.get("h").and_then(|v| v.as_f64()).unwrap_or(58.8).clamp(8.0, 95.0);
+                return Some(format!("left: {:.1}%; top: {:.1}%; width: {:.1}%; height: {:.1}%;", x, y, w, h));
+            }
+            if obj.contains_key("x") || obj.contains_key("corners") {
+                return Some("left: 20.6%; top: 20.6%; width: 58.8%; height: 58.8%;".to_string());
             }
         }
-        if let Some(obj) = val.as_object() {
-            let x = obj.get("x").and_then(|v| v.as_f64()).unwrap_or(24.0).clamp(0.0, 90.0);
-            let y = obj.get("y").and_then(|v| v.as_f64()).unwrap_or(24.0).clamp(0.0, 90.0);
-            let w = obj.get("w").and_then(|v| v.as_f64()).unwrap_or(30.0).clamp(8.0, 80.0);
-            let h = obj.get("h").and_then(|v| v.as_f64()).unwrap_or(30.0).clamp(8.0, 80.0);
-            return Some(format!(
-                "left: {}%; top: {}%; width: {}%; height: {}%;",
-                x, y, w, h
-            ));
+        if let Some(arr) = val.as_array() {
+            if arr.len() >= 4 {
+                return Some("left: 20.6%; top: 20.6%; width: 58.8%; height: 58.8%;".to_string());
+            }
         }
         None
     });

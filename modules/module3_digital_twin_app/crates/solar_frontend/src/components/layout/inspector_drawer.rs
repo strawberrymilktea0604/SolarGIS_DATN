@@ -1,7 +1,7 @@
 //! Right Inspector Drawer (384px, Mặc định ẩn, mở khi chọn 1 tấm pin trên WebGL)
 
 use leptos::*;
-use solar_shared::{QcReviewRequest, QcStatus};
+use solar_shared::{ModuleFaultStateItem, OmPriority, QcReviewRequest, QcStatus};
 use wasm_bindgen_futures::spawn_local;
 
 use crate::api;
@@ -10,8 +10,8 @@ use crate::components::domain::dual_crop_viewer::DualCropViewer;
 use crate::components::icons::{IconCheck, IconCopy, IconCrosshair, IconX};
 use crate::components::primitives::{fault_class_vi, DataRow, EmptyState, KpiCell, SectionHeader, SkeletonPanel};
 use crate::map_bridge::{
-    clear_selected_module_highlight, copy_text_to_clipboard, fly_to_lng_lat,
-    upsert_single_module_state,
+    clear_selected_module_highlight, copy_text_to_clipboard, filter_modules_on_webgl,
+    fly_to_lng_lat, upsert_single_module_state,
 };
 use crate::state::{fault_class_from_str, AppSignals};
 
@@ -119,16 +119,51 @@ pub fn RightInspectorDrawer() -> impl IntoView {
                             &aff.om_priority,
                         );
                     }
-                    // Cập nhật fault_cache trong RAM WASM
+                    // Cập nhật fault_cache trong RAM WASM: xóa tấm đã về CoA 1 (Normal), cập nhật hoặc thêm mới tấm lỗi
                     signals.fault_cache.update(|cache| {
                         for aff in &resp.affected_modules {
+                            if aff.iec_coa_class <= 1 {
+                                cache.retain(|x| x.mvt_id != aff.mvt_id);
+                                continue;
+                            }
+                            let om_prio = match aff.om_priority.as_str() {
+                                "HIGH" => OmPriority::HIGH,
+                                "MEDIUM" => OmPriority::MEDIUM,
+                                _ => OmPriority::LOW,
+                            };
+                            let qc_st = match aff.qc_status.as_str() {
+                                "PENDING_QC" => QcStatus::PendingQc,
+                                "HUMAN_CONFIRMED" => QcStatus::HumanConfirmed,
+                                "HUMAN_CORRECTED" => QcStatus::HumanCorrected,
+                                "QC_REJECTED" => QcStatus::QcRejected,
+                                _ => QcStatus::AutoVerified,
+                            };
                             if let Some(entry) = cache.iter_mut().find(|x| x.mvt_id == aff.mvt_id) {
                                 entry.iec_coa_class = aff.iec_coa_class;
                                 entry.fault_class = fault_class_from_str(&aff.fault_class);
-                                entry.qc_status = resp.qc_status;
+                                entry.om_priority = om_prio;
+                                entry.qc_status = qc_st;
+                            } else {
+                                cache.push(ModuleFaultStateItem {
+                                    mvt_id: aff.mvt_id,
+                                    fault_class: fault_class_from_str(&aff.fault_class),
+                                    iec_coa_class: aff.iec_coa_class,
+                                    om_priority: om_prio,
+                                    qc_status: qc_st,
+                                });
                             }
                         }
                     });
+
+                    // Áp lại bộ lọc WASM hiện hành nếu đang bật filter (tránh lộ tấm vừa bác bỏ hoặc ẩn tấm vừa gán lại)
+                    let active_f = signals.active_filter.get_untracked();
+                    if active_f != "ALL" {
+                        let faults_now = signals.fault_cache.get_untracked();
+                        let is_lat = signals.is_latest_campaign.get_untracked();
+                        let (cnt, dt) = filter_modules_on_webgl(&faults_now, is_lat, &active_f);
+                        signals.filtered_count.set(cnt);
+                        signals.filter_latency_ms.set(dt);
+                    }
 
                     // Làm mới hồ sơ module
                     if let Ok(fresh) = api::fetch_module_detail(&mod_id_now, camp_opt).await {

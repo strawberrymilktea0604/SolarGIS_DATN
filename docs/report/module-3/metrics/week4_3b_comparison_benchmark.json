@@ -1,0 +1,71 @@
+{
+  "config": {
+    "axum_base": "http://127.0.0.1:8080",
+    "tile_path": "/api/tiles/1/18/210335/122697.mvt",
+    "zoom": 18,
+    "total_requests": 500,
+    "concurrency": 50,
+    "bbox_wgs84": [
+      108.85116577148438,
+      11.423494673998748,
+      108.8525390625,
+      11.424840756980426
+    ]
+  },
+  "rust_axum_mvt": {
+    "url": "http://127.0.0.1:8080/api/tiles/1/18/210335/122697.mvt",
+    "total_requests": 500,
+    "concurrency": 50,
+    "errors": 0,
+    "payload_bytes": 655551,
+    "elapsed_s": 1.5652,
+    "throughput_rps": 319.45,
+    "p50_ms": 148.867,
+    "p95_ms": 172.756,
+    "p99_ms": 252.035,
+    "mean_ms": 149.085
+  },
+  "python_fastapi_mvt_cached": {
+    "url": "http://127.0.0.1:18081/api/tiles_cached/1/18/210335/122697.mvt",
+    "total_requests": 500,
+    "concurrency": 50,
+    "errors": 0,
+    "payload_bytes": 655851,
+    "elapsed_s": 2.487,
+    "throughput_rps": 201.04,
+    "p50_ms": 232.759,
+    "p95_ms": 293.185,
+    "p99_ms": 440.937,
+    "mean_ms": 236.585
+  },
+  "python_fastapi_mvt_direct": {
+    "url": "http://127.0.0.1:18081/api/tiles_direct/1/18/210335/122697.mvt",
+    "total_requests": 500,
+    "concurrency": 50,
+    "errors": 0,
+    "payload_bytes": 640608,
+    "elapsed_s": 11.1507,
+    "throughput_rps": 44.84,
+    "p50_ms": 1093.021,
+    "p95_ms": 1214.928,
+    "p99_ms": 1755.426,
+    "mean_ms": 1064.775
+  },
+  "postgis_st_asmvt_direct": {
+    "status": "OK",
+    "runs": 50,
+    "payload_bytes": 640608,
+    "p50_ms": 98.845,
+    "p95_ms": 110.079,
+    "mean_ms": 100.988
+  },
+  "mongodb_2dsphere": {
+    "status": "OK",
+    "runs": 50,
+    "doc_count": 7812,
+    "payload_bytes": 2277134,
+    "p50_ms": 174.018,
+    "p95_ms": 213.81,
+    "mean_ms": 179.672
+  }
+}

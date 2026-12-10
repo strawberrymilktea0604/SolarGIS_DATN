@@ -123,6 +123,13 @@ pub fn filter_modules_on_webgl(
         return (all_faults.len(), (dt * 100.0).round() / 100.0);
     }
 
+    // Lọc tấm pin khôi phục từ vùng méo ảnh trực giao (is_distorted_recovered = TRUE trên MVT)
+    if filter_key == "DISTORTED_PCA" {
+        apply_coa_or_fault_filter(Vec::new(), false, "DISTORTED_PCA", 0);
+        let dt = js_sys::Date::now() - t0;
+        return (0, (dt * 100.0).round() / 100.0);
+    }
+
     // Nếu đang lọc CoA 1 (Bình thường) -> loại trừ các mvt_id đang lỗi trong RAM WASM (hoặc lọc DB_COA nếu chưa nạp overlay)
     if filter_key == "COA_1" {
         if all_faults.is_empty() && is_latest {

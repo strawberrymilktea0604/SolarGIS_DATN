@@ -168,7 +168,14 @@ fn SolarDigitalTwinApp() -> impl IntoView {
                         }
                     });
 
-                    if evt.plant_id == cur_plant_id {
+                    // Chỉ tô màu SSE lên WebGL nếu người dùng đang xem đúng đợt bay này
+                    // (tránh làm rò rỉ Ghost State khi kỹ sư đang mở xem lại đợt bay lịch sử)
+                    let viewing_this_campaign = match signals.selected_campaign_id.get_untracked() {
+                        Some(sel_cid) => sel_cid == evt.campaign_id,
+                        None => evt.is_latest_campaign,
+                    };
+
+                    if evt.plant_id == cur_plant_id && viewing_this_campaign {
                         for item in &evt.updated_modules {
                             let fault_s = format!("{:?}", item.fault_class);
                             let prio_s = format!("{:?}", item.om_priority);
@@ -266,7 +273,26 @@ fn SolarDigitalTwinApp() -> impl IntoView {
         spawn_local(async move {
             match api::fetch_campaigns(&p_code).await {
                 Ok(list) => {
+                    let latest_id_opt = list.first().map(|c| c.id);
                     signals.campaigns.set(list);
+                    // Bước 3 Đầu việc 5.3: Tự động nạp fault_states của đợt bay mới nhất khi khởi tải ở chế độ mặc định
+                    if signals.selected_campaign_id.get_untracked().is_none() {
+                        if let Some(latest_id) = latest_id_opt {
+                            if let Ok(resp) = api::fetch_campaign_fault_states(latest_id).await {
+                                signals.is_latest_campaign.set(true);
+                                let ms = sync_campaign_to_webgl(true, &resp.faults);
+                                signals.sync_latency_ms.set(ms);
+                                let (cnt, dt) = filter_modules_on_webgl(
+                                    &resp.faults,
+                                    true,
+                                    &signals.active_filter.get_untracked(),
+                                );
+                                signals.filtered_count.set(cnt);
+                                signals.filter_latency_ms.set(dt);
+                                signals.fault_cache.set(resp.faults);
+                            }
+                        }
+                    }
                 }
                 Err(_) => {
                     signals.campaigns.set(Vec::new());
@@ -286,17 +312,40 @@ fn SolarDigitalTwinApp() -> impl IntoView {
     create_effect(move |_| {
         let camp_opt = signals.selected_campaign_id.get();
         let Some(cid) = camp_opt else {
-            // Chế độ MVT mặc định mới nhất: gỡ feature-state cũ
-            let ms = sync_campaign_to_webgl(true, &[]);
-            signals.sync_latency_ms.set(ms);
-            signals.fault_cache.set(Vec::new());
-            let (cnt, dt) = filter_modules_on_webgl(
-                &[],
-                true,
-                &signals.active_filter.get_untracked(),
-            );
-            signals.filtered_count.set(cnt);
-            signals.filter_latency_ms.set(dt);
+            // Chế độ MVT mặc định mới nhất: nạp lại fault_states của đợt mới nhất (nếu đã có danh sách đợt bay)
+            let latest_id_opt = signals
+                .campaigns
+                .get_untracked()
+                .first()
+                .map(|c| c.id);
+            if let Some(latest_id) = latest_id_opt {
+                spawn_local(async move {
+                    if let Ok(resp) = api::fetch_campaign_fault_states(latest_id).await {
+                        signals.is_latest_campaign.set(true);
+                        let ms = sync_campaign_to_webgl(true, &resp.faults);
+                        signals.sync_latency_ms.set(ms);
+                        let (cnt, dt) = filter_modules_on_webgl(
+                            &resp.faults,
+                            true,
+                            &signals.active_filter.get_untracked(),
+                        );
+                        signals.filtered_count.set(cnt);
+                        signals.filter_latency_ms.set(dt);
+                        signals.fault_cache.set(resp.faults);
+                    }
+                });
+            } else {
+                let ms = sync_campaign_to_webgl(true, &[]);
+                signals.sync_latency_ms.set(ms);
+                signals.fault_cache.set(Vec::new());
+                let (cnt, dt) = filter_modules_on_webgl(
+                    &[],
+                    true,
+                    &signals.active_filter.get_untracked(),
+                );
+                signals.filtered_count.set(cnt);
+                signals.filter_latency_ms.set(dt);
+            }
             return;
         };
 

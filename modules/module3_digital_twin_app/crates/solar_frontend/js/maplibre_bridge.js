@@ -380,22 +380,55 @@ export function apply_campaign_fault_states(isLatest, faults) {
   applyPaintMode(currentIsLatestCampaign);
 
   // Bước 3: Bơm feature-state mới (mvt_id số nguyên 53-bit an toàn)
+  const faultHeatmapIds = [];
   if (Array.isArray(faults)) {
     for (let i = 0; i < faults.length; i++) {
       const f = faults[i];
       const id = Number(f.mvt_id);
       if (!Number.isFinite(id)) continue;
+      const coa = Number(f.iec_coa_class || 1);
       mapInstance.setFeatureState(
         { source: 'solargis-mvt', sourceLayer: MVT_SOURCE_LAYER, id },
         {
-          coa_class: Number(f.iec_coa_class || 1),
+          coa_class: coa,
           fault_class: String(f.fault_class || 'NORMAL'),
           om_priority: String(f.om_priority || 'LOW'),
           qc_status: String(f.qc_status || 'AUTO_VERIFIED'),
         }
       );
       activeFeatureStateIds.add(id);
+      if (coa >= 2) {
+        faultHeatmapIds.push(id);
+      }
     }
+  }
+
+  // Chống Ghost Heatmap khi xem chiến dịch lịch sử (!isLatest)
+  if (mapInstance.getLayer('modules-coa3-heatmap')) {
+    try {
+      if (currentIsLatestCampaign && faultHeatmapIds.length === 0) {
+        mapInstance.setFilter('modules-coa3-heatmap', [
+          '>=',
+          ['coalesce', ['get', 'current_coa_class'], 1],
+          2,
+        ]);
+      } else {
+        mapInstance.setFilter('modules-coa3-heatmap', [
+          'in',
+          ['id'],
+          ['literal', faultHeatmapIds],
+        ]);
+      }
+      mapInstance.setPaintProperty('modules-coa3-heatmap', 'heatmap-weight', [
+        'match',
+        effectiveCoaExpression(currentIsLatestCampaign),
+        3,
+        1.0,
+        2,
+        0.5,
+        0.0,
+      ]);
+    } catch (_) {}
   }
 
   return Math.round((performance.now() - t0) * 100) / 100;
@@ -411,6 +444,8 @@ export function apply_coa_or_fault_filter(matchedMvtIds, showAll, filterMode, ta
   let expr = null;
   if (showAll) {
     expr = null;
+  } else if (filterMode === 'DISTORTED_PCA') {
+    expr = ['==', ['boolean', ['get', 'is_distorted_recovered'], false], true];
   } else if (filterMode === 'DB_COA') {
     expr = ['==', ['coalesce', ['get', 'current_coa_class'], 1], Number(targetCoa)];
   } else if (filterMode === 'WASM_EXCLUDE_IDS') {
