@@ -187,21 +187,7 @@ def read_dji_xmp_utm(img_path: Path) -> Optional[Dict[str, Any]]:
     }
 
 
-def select_real_strip_images(
-    folder: Path,
-    plant_bounds: Tuple[float, float, float, float],
-    strip_rank: int = 0,
-    stride: int = 2,
-) -> List[Dict[str, Any]]:
-    """Phân đoạn các dải bay thẳng liên tiếp từ thư mục ảnh gốc `_W.JPG` và chọn dải chuẩn."""
-    ws = sorted(folder.glob("*_W.JPG"))
-    metas: List[Dict[str, Any]] = []
-    for p in ws:
-        m = read_dji_xmp_utm(p)
-        # Chỉ giữ các khung chụp nadir chuẩn kiểm tra (loại khung gimbal đang cụp lúc cất cánh)
-        if m is not None and m["gimbal_pitch"] <= -80.0:
-            metas.append(m)
-
+def _segment_straight_strips(metas: List[Dict[str, Any]]) -> List[List[Dict[str, Any]]]:
     strips: List[List[Dict[str, Any]]] = []
     cur: List[Dict[str, Any]] = []
     for m in metas:
@@ -219,6 +205,22 @@ def select_real_strip_images(
             cur.append(m)
     if cur:
         strips.append(cur)
+    return strips
+
+
+def select_real_strip_images(
+    folder: Path,
+    plant_bounds: Tuple[float, float, float, float],
+    strip_rank: int = 0,
+    stride: int = 2,
+) -> List[Dict[str, Any]]:
+    """Phân đoạn các dải bay thẳng liên tiếp từ thư mục ảnh gốc `_W.JPG` và chọn dải chuẩn."""
+    metas = [
+        m
+        for p in sorted(folder.glob("*_W.JPG"))
+        if (m := read_dji_xmp_utm(p)) is not None and m["gimbal_pitch"] <= -80.0
+    ]
+    strips = _segment_straight_strips(metas)
 
     minx, miny, maxx, maxy = plant_bounds
     good_strips = [
@@ -232,7 +234,6 @@ def select_real_strip_images(
         raise RuntimeError(f"Không tìm thấy dải bay hợp lệ (>=15 ảnh) trong {folder}")
 
     chosen = good_strips[min(strip_rank, len(good_strips) - 1)]
-    # Lấy mẫu theo stride nhưng luôn giữ lại ảnh đầu (0) và ảnh cuối (-1) để thấy đủ 2 đầu biên
     idxs = list(range(0, len(chosen), max(1, stride)))
     if idxs[-1] != len(chosen) - 1:
         idxs.append(len(chosen) - 1)
@@ -369,6 +370,40 @@ def load_or_extract_strip_frames(
     return frames, model
 
 
+def _verify_frame_candidates(
+    frame: StripFrameInput,
+    r_fr: Any,
+    grid_index: SpatialGridIndex,
+    plant_code: str,
+    strict_r: float,
+) -> List[Tuple[int, ModuleCandidate, float]]:
+    n = len(frame.panel_obbs_px)
+    proj_c = r_fr.projected_panel_centers_utm
+    proj_b = r_fr.projected_panel_corners_utm
+    w, h = frame.rgb_size
+    margin_x, margin_y = 0.04 * w, 0.04 * h
+    centers_px = frame.panel_obbs_px.mean(axis=1) if n > 0 else np.empty((0, 2))
+    area_ok = filter_clean_panel_obbs(frame.panel_obbs_px, frame.panel_confs)
+
+    verified_by_mod: Dict[str, Tuple[int, ModuleCandidate, float]] = {}
+    for i in range(n):
+        in_margin = margin_x <= centers_px[i, 0] <= w - margin_x and margin_y <= centers_px[i, 1] <= h - margin_y
+        if not (area_ok[i] and in_margin):
+            continue
+        xu, yu = float(proj_c[i, 0]), float(proj_c[i, 1])
+        cands = grid_index.get_candidates_in_radius(plant_code, xu, yu, radius_m=strict_r)
+        if not cands:
+            continue
+        best_c = min(cands, key=lambda c, x0=xu, y0=yu: math.hypot(c.centroid_utm[0] - x0, c.centroid_utm[1] - y0))
+        dist = math.hypot(best_c.centroid_utm[0] - xu, best_c.centroid_utm[1] - yu)
+        if dist > strict_r or compute_skew_iou(proj_b[i], best_c.corners_utm) < 0.55:
+            continue
+        prev = verified_by_mod.get(best_c.module_id)
+        if prev is None or dist < prev[2]:
+            verified_by_mod[best_c.module_id] = (i, best_c, dist)
+    return sorted(verified_by_mod.values(), key=lambda x: x[0])
+
+
 def build_verified_icp_ground_truth(
     frames: Sequence[StripFrameInput],
     ref_result_frames: Sequence[Any],
@@ -392,32 +427,7 @@ def build_verified_icp_ground_truth(
 
     for frame, r_fr in zip(frames, ref_result_frames):
         n = len(frame.panel_obbs_px)
-        proj_c = r_fr.projected_panel_centers_utm
-        proj_b = r_fr.projected_panel_corners_utm
-        w, h = frame.rgb_size
-        margin_x, margin_y = 0.04 * w, 0.04 * h
-        centers_px = frame.panel_obbs_px.mean(axis=1) if n > 0 else np.empty((0, 2))
-        area_ok = filter_clean_panel_obbs(frame.panel_obbs_px, frame.panel_confs)
-
-        verified_by_mod: Dict[str, Tuple[int, ModuleCandidate, float]] = {}
-        for i in range(n):
-            # Loại các hộp vỡ mảnh hoặc bị cắt cụt sát mép khung hình khỏi tập đánh giá ICP
-            if not area_ok[i]:
-                continue
-            if not (margin_x <= centers_px[i, 0] <= w - margin_x and margin_y <= centers_px[i, 1] <= h - margin_y):
-                continue
-            xu, yu = float(proj_c[i, 0]), float(proj_c[i, 1])
-            cands = grid_index.get_candidates_in_radius(plant_code, xu, yu, radius_m=strict_r)
-            if not cands:
-                continue
-            best_c = min(cands, key=lambda c: math.hypot(c.centroid_utm[0] - xu, c.centroid_utm[1] - yu))
-            dist = math.hypot(best_c.centroid_utm[0] - xu, best_c.centroid_utm[1] - yu)
-            iou = compute_skew_iou(proj_b[i], best_c.corners_utm)
-            if dist <= strict_r and iou >= 0.55:
-                if best_c.module_id not in verified_by_mod or dist < verified_by_mod[best_c.module_id][2]:
-                    verified_by_mod[best_c.module_id] = (i, best_c, dist)
-
-        verified_items = sorted(verified_by_mod.values(), key=lambda x: x[0])
+        verified_items = _verify_frame_candidates(frame, r_fr, grid_index, plant_code, strict_r)
         n_ver = len(verified_items)
         ctrl_mask = np.ones(n, dtype=bool)
         icp_map: Dict[int, ModuleCandidate] = {}
@@ -428,13 +438,244 @@ def build_verified_icp_ground_truth(
             icp_sel = set(perm[:n_icp].tolist())
             for pos, (det_i, cand, _) in enumerate(verified_items):
                 if pos in icp_sel:
-                    ctrl_mask[det_i] = False  # Cấm tuyệt đối dùng điểm ICP trong tập giải ma trận!
+                    ctrl_mask[det_i] = False
                     icp_map[det_i] = cand
 
         control_masks.append(ctrl_mask)
         icp_gt_maps.append(icp_map)
 
     return control_masks, icp_gt_maps
+
+
+def _fit_m2_and_raw_dlt_for_frame(
+    frame: StripFrameInput,
+    fr_bi: Any,
+    ctrl_mask: np.ndarray,
+    centers_px: np.ndarray,
+    grid_index: SpatialGridIndex,
+    plant_code: str,
+    r_ctrl: float,
+) -> Tuple[np.ndarray, np.ndarray]:
+    init_c = project_points_homography(centers_px, fr_bi.initial_affine_px_to_utm)
+    clean_m = fr_bi.clean_panel_mask if fr_bi.clean_panel_mask is not None else np.ones(len(centers_px), dtype=bool)
+    best_ctrl_by_mod: Dict[str, Tuple[int, ModuleCandidate, float]] = {}
+    for ci in np.nonzero(ctrl_mask & clean_m)[0]:
+        xu, yu = float(init_c[ci, 0]), float(init_c[ci, 1])
+        cands = grid_index.get_candidates_in_radius(plant_code, xu, yu, radius_m=r_ctrl)
+        if not cands:
+            continue
+        bc = min(cands, key=lambda c, x0=xu, y0=yu: math.hypot(c.centroid_utm[0] - x0, c.centroid_utm[1] - y0))
+        dist = math.hypot(bc.centroid_utm[0] - xu, bc.centroid_utm[1] - yu)
+        if bc.module_id not in best_ctrl_by_mod or dist < best_ctrl_by_mod[bc.module_id][2]:
+            best_ctrl_by_mod[bc.module_id] = (int(ci), bc, dist)
+
+    src_ctrl = [centers_px[ci] for ci, _, _ in best_ctrl_by_mod.values()]
+    dst_ctrl = [np.asarray(bc.centroid_utm, dtype=np.float64) for _, bc, _ in best_ctrl_by_mod.values()]
+    if len(src_ctrl) < 6:
+        return fr_bi.initial_affine_px_to_utm.copy(), fr_bi.initial_affine_px_to_utm.copy()
+
+    src_arr = np.asarray(src_ctrl, dtype=np.float64)
+    dst_arr = np.asarray(dst_ctrl, dtype=np.float64)
+    h_m2 = fit_local_6dof_affine(src_arr, dst_arr, ransac_reproj_threshold_m=0.22)
+    c_im_chk = np.array([[frame.rgb_size[0] / 2.0, frame.rgb_size[1] / 2.0]], dtype=np.float64)
+    if float(np.linalg.norm(project_points_homography(c_im_chk, h_m2)[0] - project_points_homography(c_im_chk, fr_bi.initial_affine_px_to_utm)[0])) > 4.0:
+        h_m2 = fr_bi.initial_affine_px_to_utm.copy()
+    return h_m2, solve_dlt_homography_raw(src_arr, dst_arr)
+
+
+def _evaluate_frame_icps(
+    t: int,
+    frame: StripFrameInput,
+    fr_bi: Any,
+    fr_6if: Any,
+    fr_uni: Any,
+    h_m3: np.ndarray,
+    ctrl_mask: np.ndarray,
+    icp_map: Dict[int, ModuleCandidate],
+    grid_index: SpatialGridIndex,
+    plant_code: str,
+    strip_med_lrf: Optional[float],
+    r_ctrl: float,
+) -> Tuple[np.ndarray, np.ndarray, Dict[str, Tuple[np.ndarray, np.ndarray]], Dict[str, Any]]:
+    from shapely.geometry import Polygon as ShapelyPoly
+
+    icp_det_idxs = sorted(icp_map.keys())
+    obbs = frame.panel_obbs_px
+    centers_px = obbs.mean(axis=1)
+
+    h_m1_alt = get_effective_altitude_m(frame.recorded_agl_m, frame.lrf_target_distance_m, strip_med_lrf)
+    h_m1 = build_pinhole_prior_px_to_utm(
+        rgb_size=frame.rgb_size,
+        gps_x_utm=frame.gps_x_utm,
+        gps_y_utm=frame.gps_y_utm,
+        altitude_m=h_m1_alt,
+        gimbal_yaw_deg=frame.gimbal_yaw,
+        camera_model=frame.camera_model,
+        dewarp_params=frame.dewarp_params,
+    )
+    h_m2, h_raw_dlt = _fit_m2_and_raw_dlt_for_frame(
+        frame, fr_bi, ctrl_mask, centers_px, grid_index, plant_code, r_ctrl
+    )
+
+    icp_c_px = centers_px[icp_det_idxs]
+    icp_b_px = obbs[icp_det_idxs]
+    gt_c = np.array([icp_map[i].centroid_utm for i in icp_det_idxs], dtype=np.float64)
+    gt_b = np.array([icp_map[i].corners_utm for i in icp_det_idxs], dtype=np.float64)
+
+    frame_preds = {
+        "M1_GPS_RTK_Raw": (project_points_homography(icp_c_px, h_m1), project_points_homography(icp_b_px, h_m1)),
+        "M2_6DoF_Affine": (project_points_homography(icp_c_px, h_m2), project_points_homography(icp_b_px, h_m2)),
+        "M3_Unidir_8DoF_Chain": (project_points_homography(icp_c_px, h_m3), project_points_homography(icp_b_px, h_m3)),
+        "M4_Bidir_Hartley_8DoF": (
+            fr_bi.projected_panel_centers_utm[icp_det_idxs],
+            fr_bi.projected_panel_corners_utm[icp_det_idxs],
+        ),
+        "M5_Bidir_Hartley_MassSpring": (
+            fr_bi.refined_panel_centers_utm[icp_det_idxs],
+            fr_bi.refined_panel_corners_utm[icp_det_idxs],
+        ),
+        "Aux_Step2_OpenLoop_4DoF": (
+            project_points_homography(icp_c_px, fr_bi.initial_affine_px_to_utm),
+            project_points_homography(icp_b_px, fr_bi.initial_affine_px_to_utm),
+        ),
+        "Aux_Step2_OpenLoop_6DoF": (
+            project_points_homography(icp_c_px, fr_6if.initial_affine_px_to_utm),
+            project_points_homography(icp_b_px, fr_6if.initial_affine_px_to_utm),
+        ),
+        "Aux_Raw_SVD_DLT_NoHartley": (
+            project_points_homography(icp_c_px, h_raw_dlt),
+            project_points_homography(icp_b_px, h_raw_dlt),
+        ),
+        "Aux_Unidir_RTH_Clamped": (
+            fr_uni.refined_panel_centers_utm[icp_det_idxs],
+            fr_uni.refined_panel_corners_utm[icp_det_idxs],
+        ),
+    }
+
+    def _rmse(p: np.ndarray) -> float:
+        return float(np.sqrt(np.mean(np.sum(((p - gt_c) * 100.0) ** 2, axis=1))))
+
+    w_im, h_im = float(frame.rgb_size[0]), float(frame.rgb_size[1])
+    quad_px = np.array([[0.25 * w_im, 0.25 * h_im], [0.75 * w_im, 0.25 * h_im], [0.75 * w_im, 0.75 * h_im], [0.25 * w_im, 0.75 * h_im]])
+    area_m3 = ShapelyPoly(project_points_homography(quad_px, h_m3)).area
+    area_m4 = max(ShapelyPoly(project_points_homography(quad_px, fr_bi.homography_px_to_utm)).area, 1e-6)
+    scale_ratio_m3 = math.sqrt(max(area_m3, 0.0) / area_m4)
+
+    trace_row = {
+        "frame_idx": t,
+        "strip_sequence_idx": frame.strip_sequence_idx,
+        "is_anchor": fr_bi.is_boundary_anchor,
+        "n_landmarks": fr_bi.n_boundary_landmarks_matched,
+        "n_icp": len(icp_det_idxs),
+        "rmse_m1_cm": round(_rmse(frame_preds["M1_GPS_RTK_Raw"][0]), 3),
+        "rmse_m2_cm": round(_rmse(frame_preds["M2_6DoF_Affine"][0]), 3),
+        "rmse_m3_cm": round(_rmse(frame_preds["M3_Unidir_8DoF_Chain"][0]), 3),
+        "rmse_m4_cm": round(_rmse(frame_preds["M4_Bidir_Hartley_8DoF"][0]), 3),
+        "rmse_m5_cm": round(_rmse(frame_preds["M5_Bidir_Hartley_MassSpring"][0]), 3),
+        "rmse_step2_4dof_cm": round(_rmse(frame_preds["Aux_Step2_OpenLoop_4DoF"][0]), 3),
+        "rmse_step2_6dof_cm": round(_rmse(frame_preds["Aux_Step2_OpenLoop_6DoF"][0]), 3),
+        "scale_ratio_m3": round(scale_ratio_m3, 4),
+        "cond_raw": fr_bi.cond_raw_utm,
+        "cond_hartley": fr_bi.cond_hartley,
+        "uni_qc_pending": fr_uni.qc_flag_pending,
+        "uni_drift_m": fr_uni.accumulated_drift_m,
+    }
+    return gt_c, gt_b, frame_preds, trace_row
+
+
+def _build_mid_vis_payload(
+    frames: Sequence[StripFrameInput],
+    res_bi_frames: Sequence[Any],
+    hs_m3_chain: Sequence[np.ndarray],
+    strip_med_lrf: Optional[float],
+) -> Dict[str, Any]:
+    mid_idx = len(frames) // 2
+    mid_frame = frames[mid_idx]
+    mid_bi = res_bi_frames[mid_idx]
+    h_m1_mid_alt = get_effective_altitude_m(mid_frame.recorded_agl_m, mid_frame.lrf_target_distance_m, strip_med_lrf)
+    h_m1_mid = build_pinhole_prior_px_to_utm(
+        mid_frame.rgb_size,
+        mid_frame.gps_x_utm,
+        mid_frame.gps_y_utm,
+        h_m1_mid_alt,
+        mid_frame.gimbal_yaw,
+        mid_frame.camera_model,
+    )
+    mid_clean = (
+        mid_bi.clean_panel_mask
+        if mid_bi.clean_panel_mask is not None
+        else filter_clean_panel_obbs(mid_frame.panel_obbs_px, mid_frame.panel_confs)
+    )
+    center_utm = (
+        (
+            float(mid_bi.refined_panel_centers_utm[mid_clean, 0].mean()),
+            float(mid_bi.refined_panel_centers_utm[mid_clean, 1].mean()),
+        )
+        if int(np.sum(mid_clean)) > 0
+        else (mid_frame.gps_x_utm, mid_frame.gps_y_utm)
+    )
+    return {
+        "frame_idx": mid_idx,
+        "filename": Path(mid_frame.rgb_path).name if mid_frame.rgb_path else mid_frame.image_pair_id,
+        "m1_boxes": project_points_homography(mid_frame.panel_obbs_px[mid_clean], h_m1_mid),
+        "m3_boxes": project_points_homography(mid_frame.panel_obbs_px[mid_clean], hs_m3_chain[mid_idx]),
+        "m5_boxes": mid_bi.refined_panel_corners_utm[mid_clean],
+        "aisle_intrusion_pct": round(mid_bi.aisle_intrusion_rate * 100.0, 2),
+        "neg_shift_uv": mid_bi.negative_space_shift_uv,
+        "center_utm": center_utm,
+    }
+
+
+def _aggregate_scenario_icp_results(
+    frames: Sequence[StripFrameInput],
+    res_bi_frames: Sequence[Any],
+    res_6if_frames: Sequence[Any],
+    res_uni_frames: Sequence[Any],
+    hs_m3_chain: Sequence[np.ndarray],
+    control_masks: Sequence[np.ndarray],
+    icp_gt_maps: Sequence[Dict[int, ModuleCandidate]],
+    grid_index: SpatialGridIndex,
+    plant_code: str,
+    strip_med_lrf: Optional[float],
+    method_keys: Sequence[str],
+) -> Tuple[
+    Dict[str, List[np.ndarray]],
+    Dict[str, List[np.ndarray]],
+    List[np.ndarray],
+    List[np.ndarray],
+    List[Dict[str, Any]],
+    List[float],
+    List[float],
+]:
+    preds_c: Dict[str, List[np.ndarray]] = {k: [] for k in method_keys}
+    preds_b: Dict[str, List[np.ndarray]] = {k: [] for k in method_keys}
+    gt_c_all: List[np.ndarray] = []
+    gt_b_all: List[np.ndarray] = []
+    per_frame_trace: List[Dict[str, Any]] = []
+    cond_raw_list: List[float] = []
+    cond_hart_list: List[float] = []
+
+    du, dv = PLANT_DEFAULT_SPACING.get(plant_code.upper(), (1.05, 2.05))
+    r_ctrl = min(0.524, 0.49 * min(du, dv))
+
+    for t, (frame, fr_bi, fr_6if, fr_uni, h_m3, ctrl_mask, icp_map) in enumerate(
+        zip(frames, res_bi_frames, res_6if_frames, res_uni_frames, hs_m3_chain, control_masks, icp_gt_maps)
+    ):
+        if fr_bi.cond_raw_utm > 10.0 and fr_bi.cond_hartley > 0.0:
+            cond_raw_list.append(fr_bi.cond_raw_utm)
+            cond_hart_list.append(fr_bi.cond_hartley)
+        if not icp_map:
+            continue
+        gt_c, gt_b, frame_preds, trace_row = _evaluate_frame_icps(
+            t, frame, fr_bi, fr_6if, fr_uni, h_m3, ctrl_mask, icp_map, grid_index, plant_code, strip_med_lrf, r_ctrl
+        )
+        gt_c_all.append(gt_c)
+        gt_b_all.append(gt_b)
+        for mk, (pc, pb) in frame_preds.items():
+            preds_c[mk].append(pc)
+            preds_b[mk].append(pb)
+        per_frame_trace.append(trace_row)
+    return preds_c, preds_b, gt_c_all, gt_b_all, per_frame_trace, cond_raw_list, cond_hart_list
 
 
 def evaluate_scenario(
@@ -461,7 +702,6 @@ def evaluate_scenario(
         drift_qc_threshold_m=0.35,
     )
 
-    # 1. Chạy full pass để lập bộ nhãn GT xác thực và tách 70% Control / 30% Independent Check Points (ICP)
     ref_full = projector_4dof.project_strip(
         plant_code=plant_code,
         strip_id=f"{sid}_REF",
@@ -477,7 +717,6 @@ def evaluate_scenario(
         seed=42,
     )
 
-    # 2. Chạy chính thức M4 (Hartley 8-DoF DLT) & M5 (+ Mass-Spring) chỉ dùng 70% Control Points!
     t0 = time.perf_counter()
     res_bi = projector_4dof.project_strip(
         plant_code=plant_code,
@@ -488,7 +727,6 @@ def evaluate_scenario(
     )
     bi_elapsed_ms = (time.perf_counter() - t0) * 1000.0
 
-    # 3. Đối chứng 6-DoF Affine liên khung (Step 2 open-loop)
     projector_6dof_if = BidirectionalStripHomographyProjector(
         grid_index=grid_index,
         interframe_model="6dof_affine",
@@ -503,7 +741,6 @@ def evaluate_scenario(
         apply_mass_spring=False,
     )
 
-    # 4. Chế độ suy giảm RTH (`UNIDIRECTIONAL_RTK_CLAMPED`)
     res_uni_rth = projector_4dof.project_strip(
         plant_code=plant_code,
         strip_id=f"{sid}_UNI_RTH",
@@ -513,17 +750,15 @@ def evaluate_scenario(
         apply_mass_spring=True,
     )
 
-    # 5. Phương pháp đối chứng M3: Unidirectional 8-DoF Homography Chaining từ đầu neo sớm nhất
     start_anc_idx = res_bi.anchor_frame_indices[0] if res_bi.anchor_frame_indices else 0
-    H_start_anc = res_bi.frames[start_anc_idx].homography_px_to_utm
-    Hs_m3_chain = chain_unidirectional_8dof_strip(
+    h_start_anc = res_bi.frames[start_anc_idx].homography_px_to_utm
+    hs_m3_chain = chain_unidirectional_8dof_strip(
         frames=frames,
-        H_start_anchor=H_start_anc,
+        h_start_anchor=h_start_anc,
         start_anchor_idx=start_anc_idx,
         strip_median_lrf_m=strip_med_lrf,
     )
 
-    # Gom dự đoán của 5 phương pháp + Raw DLT + Step-2 Open-Loop trên ĐÚNG 30% Independent Check Points
     method_keys = [
         "M1_GPS_RTK_Raw",
         "M2_6DoF_Affine",
@@ -535,192 +770,35 @@ def evaluate_scenario(
         "Aux_Raw_SVD_DLT_NoHartley",
         "Aux_Unidir_RTH_Clamped",
     ]
-    preds_c: Dict[str, List[np.ndarray]] = {k: [] for k in method_keys}
-    preds_b: Dict[str, List[np.ndarray]] = {k: [] for k in method_keys}
-    gt_c_all: List[np.ndarray] = []
-    gt_b_all: List[np.ndarray] = []
-
-    per_frame_trace: List[Dict[str, Any]] = []
-    cond_raw_list: List[float] = []
-    cond_hart_list: List[float] = []
-
-    du, dv = PLANT_DEFAULT_SPACING.get(plant_code.upper(), (1.05, 2.05))
-    r_ctrl = min(0.524, 0.49 * min(du, dv))
-
-    for t, (frame, fr_bi, fr_6if, fr_uni, H_m3, ctrl_mask, icp_map) in enumerate(
-        zip(frames, res_bi.frames, res_bi_6dof_if.frames, res_uni_rth.frames, Hs_m3_chain, control_masks, icp_gt_maps)
-    ):
-        if fr_bi.cond_raw_utm > 10.0 and fr_bi.cond_hartley > 0.0:
-            cond_raw_list.append(fr_bi.cond_raw_utm)
-            cond_hart_list.append(fr_bi.cond_hartley)
-
-        if not icp_map:
-            continue
-
-        icp_det_idxs = sorted(icp_map.keys())
-        obbs = frame.panel_obbs_px
-        centers_px = obbs.mean(axis=1)
-
-        # M1: GPS/RTK thô (Pinhole thuần túy từ EXIF, không dùng điểm neo .gpkg)
-        h_m1 = get_effective_altitude_m(frame.recorded_agl_m, frame.lrf_target_distance_m, strip_med_lrf)
-        H_m1 = build_pinhole_prior_px_to_utm(
-            rgb_size=frame.rgb_size,
-            gps_x_utm=frame.gps_x_utm,
-            gps_y_utm=frame.gps_y_utm,
-            altitude_m=h_m1,
-            gimbal_yaw_deg=frame.gimbal_yaw,
-            camera_model=frame.camera_model,
-            dewarp_params=frame.dewarp_params,
+    preds_c, preds_b, gt_c_all, gt_b_all, per_frame_trace, cond_raw_list, cond_hart_list = (
+        _aggregate_scenario_icp_results(
+            frames,
+            res_bi.frames,
+            res_bi_6dof_if.frames,
+            res_uni_rth.frames,
+            hs_m3_chain,
+            control_masks,
+            icp_gt_maps,
+            grid_index,
+            plant_code,
+            strip_med_lrf,
+            method_keys,
         )
-
-        # Lập cặp Control Points (70%, đồng bộ 100% tập tâm tấm pin sạch với M4) để giải M2 và Raw SVD DLT
-        init_c = project_points_homography(centers_px, fr_bi.initial_affine_px_to_utm)
-        clean_m = fr_bi.clean_panel_mask if fr_bi.clean_panel_mask is not None else np.ones(len(centers_px), dtype=bool)
-        best_ctrl_by_mod: Dict[str, Tuple[int, ModuleCandidate, float]] = {}
-        for ci in np.where(ctrl_mask & clean_m)[0]:
-            xu, yu = float(init_c[ci, 0]), float(init_c[ci, 1])
-            cands = grid_index.get_candidates_in_radius(plant_code, xu, yu, radius_m=r_ctrl)
-            if not cands:
-                continue
-            bc = min(cands, key=lambda c: math.hypot(c.centroid_utm[0] - xu, c.centroid_utm[1] - yu))
-            dist = math.hypot(bc.centroid_utm[0] - xu, bc.centroid_utm[1] - yu)
-            if bc.module_id not in best_ctrl_by_mod or dist < best_ctrl_by_mod[bc.module_id][2]:
-                best_ctrl_by_mod[bc.module_id] = (int(ci), bc, dist)
-        src_ctrl = [centers_px[ci] for ci, _, _ in best_ctrl_by_mod.values()]
-        dst_ctrl = [np.asarray(bc.centroid_utm, dtype=np.float64) for _, bc, _ in best_ctrl_by_mod.values()]
-
-        if len(src_ctrl) >= 6:
-            src_arr = np.asarray(src_ctrl, dtype=np.float64)
-            dst_arr = np.asarray(dst_ctrl, dtype=np.float64)
-            H_m2 = fit_local_6dof_affine(src_arr, dst_arr, ransac_reproj_threshold_m=0.22)
-            c_im_chk = np.array([[frame.rgb_size[0] / 2.0, frame.rgb_size[1] / 2.0]], dtype=np.float64)
-            if float(np.linalg.norm(project_points_homography(c_im_chk, H_m2)[0] - project_points_homography(c_im_chk, fr_bi.initial_affine_px_to_utm)[0])) > 4.0:
-                H_m2 = fr_bi.initial_affine_px_to_utm.copy()
-            H_raw_dlt = solve_dlt_homography_raw(src_arr, dst_arr)
-        else:
-            H_m2 = fr_bi.initial_affine_px_to_utm.copy()
-            H_raw_dlt = fr_bi.initial_affine_px_to_utm.copy()
-
-        # Tính tọa độ dự đoán trên các điểm ICP cho từng phương pháp
-        icp_c_px = centers_px[icp_det_idxs]
-        icp_b_px = obbs[icp_det_idxs]
-
-        gt_c = np.array([icp_map[i].centroid_utm for i in icp_det_idxs], dtype=np.float64)
-        gt_b = np.array([icp_map[i].corners_utm for i in icp_det_idxs], dtype=np.float64)
-        gt_c_all.append(gt_c)
-        gt_b_all.append(gt_b)
-
-        frame_preds = {
-            "M1_GPS_RTK_Raw": (project_points_homography(icp_c_px, H_m1), project_points_homography(icp_b_px, H_m1)),
-            "M2_6DoF_Affine": (project_points_homography(icp_c_px, H_m2), project_points_homography(icp_b_px, H_m2)),
-            "M3_Unidir_8DoF_Chain": (project_points_homography(icp_c_px, H_m3), project_points_homography(icp_b_px, H_m3)),
-            "M4_Bidir_Hartley_8DoF": (
-                fr_bi.projected_panel_centers_utm[icp_det_idxs],
-                fr_bi.projected_panel_corners_utm[icp_det_idxs],
-            ),
-            "M5_Bidir_Hartley_MassSpring": (
-                fr_bi.refined_panel_centers_utm[icp_det_idxs],
-                fr_bi.refined_panel_corners_utm[icp_det_idxs],
-            ),
-            "Aux_Step2_OpenLoop_4DoF": (
-                project_points_homography(icp_c_px, fr_bi.initial_affine_px_to_utm),
-                project_points_homography(icp_b_px, fr_bi.initial_affine_px_to_utm),
-            ),
-            "Aux_Step2_OpenLoop_6DoF": (
-                project_points_homography(icp_c_px, fr_6if.initial_affine_px_to_utm),
-                project_points_homography(icp_b_px, fr_6if.initial_affine_px_to_utm),
-            ),
-            "Aux_Raw_SVD_DLT_NoHartley": (
-                project_points_homography(icp_c_px, H_raw_dlt),
-                project_points_homography(icp_b_px, H_raw_dlt),
-            ),
-            "Aux_Unidir_RTH_Clamped": (
-                fr_uni.refined_panel_centers_utm[icp_det_idxs],
-                fr_uni.refined_panel_corners_utm[icp_det_idxs],
-            ),
-        }
-
-        for mk, (pc, pb) in frame_preds.items():
-            preds_c[mk].append(pc)
-            preds_b[mk].append(pb)
-
-        # Lưu dấu vết theo từng khung hình phục vụ vẽ biểu đồ Perspective Scale Drift
-        def _rmse(p: np.ndarray) -> float:
-            return float(np.sqrt(np.mean(np.sum(((p - gt_c) * 100.0) ** 2, axis=1))))
-
-        # Độ phình tỷ lệ diện tích của M3 so với M4 (định lượng trực tiếp Perspective Scale Drift!)
-        w_im, h_im = float(frame.rgb_size[0]), float(frame.rgb_size[1])
-        quad_px = np.array([[0.25 * w_im, 0.25 * h_im], [0.75 * w_im, 0.25 * h_im], [0.75 * w_im, 0.75 * h_im], [0.25 * w_im, 0.75 * h_im]])
-        from shapely.geometry import Polygon as ShapelyPoly
-
-        area_m3 = ShapelyPoly(project_points_homography(quad_px, H_m3)).area
-        area_m4 = max(ShapelyPoly(project_points_homography(quad_px, fr_bi.homography_px_to_utm)).area, 1e-6)
-        scale_ratio_m3 = math.sqrt(max(area_m3, 0.0) / area_m4)
-
-        per_frame_trace.append(
-            {
-                "frame_idx": t,
-                "strip_sequence_idx": frame.strip_sequence_idx,
-                "is_anchor": fr_bi.is_boundary_anchor,
-                "n_landmarks": fr_bi.n_boundary_landmarks_matched,
-                "n_icp": len(icp_det_idxs),
-                "rmse_m1_cm": round(_rmse(frame_preds["M1_GPS_RTK_Raw"][0]), 3),
-                "rmse_m2_cm": round(_rmse(frame_preds["M2_6DoF_Affine"][0]), 3),
-                "rmse_m3_cm": round(_rmse(frame_preds["M3_Unidir_8DoF_Chain"][0]), 3),
-                "rmse_m4_cm": round(_rmse(frame_preds["M4_Bidir_Hartley_8DoF"][0]), 3),
-                "rmse_m5_cm": round(_rmse(frame_preds["M5_Bidir_Hartley_MassSpring"][0]), 3),
-                "rmse_step2_4dof_cm": round(_rmse(frame_preds["Aux_Step2_OpenLoop_4DoF"][0]), 3),
-                "rmse_step2_6dof_cm": round(_rmse(frame_preds["Aux_Step2_OpenLoop_6DoF"][0]), 3),
-                "scale_ratio_m3": round(scale_ratio_m3, 4),
-                "cond_raw": fr_bi.cond_raw_utm,
-                "cond_hartley": fr_bi.cond_hartley,
-                "uni_qc_pending": fr_uni.qc_flag_pending,
-                "uni_drift_m": fr_uni.accumulated_drift_m,
-            }
-        )
+    )
 
     gt_c_cat = np.vstack(gt_c_all) if gt_c_all else np.empty((0, 2))
     gt_b_cat = np.vstack(gt_b_all) if gt_b_all else np.empty((0, 4, 2))
 
-    summary_methods: Dict[str, Dict[str, float]] = {}
-    for mk in method_keys:
-        pc_cat = np.vstack(preds_c[mk]) if preds_c[mk] else np.empty((0, 2))
-        pb_cat = np.vstack(preds_b[mk]) if preds_b[mk] else np.empty((0, 4, 2))
-        summary_methods[mk] = compute_spatial_error_metrics(pc_cat, gt_c_cat, pb_cat, gt_b_cat)
-
-    # Chọn 1 khung ảnh giữa dải bay (không có landmark biên!) để vẽ trực quan định tính
-    mid_idx = n_frames // 2
-    mid_frame = frames[mid_idx]
-    mid_bi = res_bi.frames[mid_idx]
-    h_m1_mid = get_effective_altitude_m(mid_frame.recorded_agl_m, mid_frame.lrf_target_distance_m, strip_med_lrf)
-    H_m1_mid = build_pinhole_prior_px_to_utm(
-        mid_frame.rgb_size,
-        mid_frame.gps_x_utm,
-        mid_frame.gps_y_utm,
-        h_m1_mid,
-        mid_frame.gimbal_yaw,
-        mid_frame.camera_model,
-    )
-    mid_clean = (
-        mid_bi.clean_panel_mask
-        if mid_bi.clean_panel_mask is not None
-        else filter_clean_panel_obbs(mid_frame.panel_obbs_px, mid_frame.panel_confs)
-    )
-    mid_vis = {
-        "frame_idx": mid_idx,
-        "filename": Path(mid_frame.rgb_path).name if mid_frame.rgb_path else mid_frame.image_pair_id,
-        "m1_boxes": project_points_homography(mid_frame.panel_obbs_px[mid_clean], H_m1_mid),
-        "m3_boxes": project_points_homography(mid_frame.panel_obbs_px[mid_clean], Hs_m3_chain[mid_idx]),
-        "m5_boxes": mid_bi.refined_panel_corners_utm[mid_clean],
-        "aisle_intrusion_pct": round(mid_bi.aisle_intrusion_rate * 100.0, 2),
-        "neg_shift_uv": mid_bi.negative_space_shift_uv,
-        "center_utm": (
-            float(mid_bi.refined_panel_centers_utm[mid_clean, 0].mean()),
-            float(mid_bi.refined_panel_centers_utm[mid_clean, 1].mean()),
+    summary_methods = {
+        mk: compute_spatial_error_metrics(
+            np.vstack(preds_c[mk]) if preds_c[mk] else np.empty((0, 2)),
+            gt_c_cat,
+            np.vstack(preds_b[mk]) if preds_b[mk] else np.empty((0, 4, 2)),
+            gt_b_cat,
         )
-        if int(np.sum(mid_clean)) > 0
-        else (mid_frame.gps_x_utm, mid_frame.gps_y_utm),
+        for mk in method_keys
     }
+    mid_vis = _build_mid_vis_payload(frames, res_bi.frames, hs_m3_chain, strip_med_lrf)
 
     return {
         "scenario": scenario,
@@ -795,7 +873,7 @@ def plot_perspective_scale_drift(tn19_31m_res: Dict[str, Any], out_path: Path) -
             fontweight="bold",
             ha="right",
             va="bottom",
-            bbox=dict(boxstyle="round,pad=0.25", facecolor="#f0f9ff", edgecolor="#bae6fd", alpha=0.92),
+            bbox={"boxstyle": "round,pad=0.25", "facecolor": "#f0f9ff", "edgecolor": "#bae6fd", "alpha": 0.92},
         )
 
     ax1.set_ylabel("Sai số định vị ICP — RMSE 2D (cm)", fontsize=10.5, fontweight="bold")
@@ -915,6 +993,25 @@ def plot_hartley_conditioning_audit(results: Sequence[Dict[str, Any]], out_path:
     plt.close(fig)
 
 
+def _draw_utm_overlay_boxes(
+    ax: Any,
+    boxes: np.ndarray,
+    cx: float,
+    cy: float,
+    color: str,
+    ls: str,
+    lw: float,
+    label: str,
+) -> None:
+    added = False
+    for b in boxes:
+        bc = b.mean(axis=0)
+        if abs(bc[0] - cx) <= 8.5 and abs(bc[1] - cy) <= 6.5:
+            p = MplPolygon(b, closed=True, facecolor="none", edgecolor=color, ls=ls, lw=lw, label=(label if not added else None))
+            ax.add_patch(p)
+            added = True
+
+
 def plot_qualitative_utm_overlay(
     results: Sequence[Dict[str, Any]],
     grid_index: SpatialGridIndex,
@@ -934,31 +1031,19 @@ def plot_qualitative_utm_overlay(
         cx, cy = mv["center_utm"]
         cands = grid_index.get_candidates_in_radius(plant, cx, cy, radius_m=14.5)
 
-        # Vẽ nền Ground Truth .gpkg (màu xám đậm)
         for c in cands:
             poly = MplPolygon(c.corners_utm, closed=True, facecolor="#e2e8f0", edgecolor="#334155", lw=1.0, alpha=0.85)
             ax.add_patch(poly)
 
-        # Lọc các hộp nằm trong cửa sổ zoom 16m x 12m quanh tâm ảnh
-        def _draw_boxes(boxes: np.ndarray, color: str, ls: str, lw: float, label: str):
-            added = False
-            for b in boxes:
-                bc = b.mean(axis=0)
-                if abs(bc[0] - cx) <= 8.5 and abs(bc[1] - cy) <= 6.5:
-                    p = MplPolygon(b, closed=True, facecolor="none", edgecolor=color, ls=ls, lw=lw, label=(label if not added else None))
-                    ax.add_patch(p)
-                    added = True
-
-        _draw_boxes(mv["m1_boxes"], "#94a3b8", ":", 1.1, "M1: GPS/RTK thô")
-        _draw_boxes(mv["m3_boxes"], "#ef4444", "--", 1.25, "M3: 8-DoF Nối chuỗi đơn hướng")
-        _draw_boxes(mv["m5_boxes"], "#10b981", "-", 1.6, "M5: Đề xuất (Bidir Hartley + Mass-Spring)")
+        _draw_utm_overlay_boxes(ax, mv["m1_boxes"], cx, cy, "#94a3b8", ":", 1.1, "M1: GPS/RTK thô")
+        _draw_utm_overlay_boxes(ax, mv["m3_boxes"], cx, cy, "#ef4444", "--", 1.25, "M3: 8-DoF Nối chuỗi đơn hướng")
+        _draw_utm_overlay_boxes(ax, mv["m5_boxes"], cx, cy, "#10b981", "-", 1.6, "M5: Đề xuất (Bidir Hartley + Mass-Spring)")
 
         ax.set_xlim(cx - 8.2, cx + 8.2)
         ax.set_ylim(cy - 6.2, cy + 6.2)
         ax.set_aspect("equal", adjustable="box")
         m5_rmse = res["methods"]["M5_Bidir_Hartley_MassSpring"]["rmse_2d_cm"]
         m5_iou = res["methods"]["M5_Bidir_Hartley_MassSpring"]["mean_iou"]
-        m3_rmse = res["methods"]["M3_Unidir_8DoF_Chain"]["rmse_2d_cm"]
         ax.set_title(
             f"{res['scenario']['scenario_id']} — Giữa dải bay (Frame #{mv['frame_idx']}, 0 landmark biên)\n"
             f"M5: RMSE={m5_rmse:.2f} cm, IoU={m5_iou:.4f}  |  Aisle-Intrusion={mv['aisle_intrusion_pct']:.1f}%  |  CF-ID={res['cross_frame_id_agreement_pct']:.1f}%",

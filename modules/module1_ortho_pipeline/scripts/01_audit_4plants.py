@@ -71,7 +71,20 @@ PLANTS_SPEC = {
 }
 
 XMP_REL_ALT_RE = re.compile(rb'drone-dji:RelativeAltitude="([+-]?[0-9.]+)"')
-XMP_RTK_FLAG_RE = re.compile(rb'drone-dji:RtkFlag="([0-9]+)"')
+XMP_RTK_FLAG_RE = re.compile(rb'drone-dji:RtkFlag="(\d+)"', re.ASCII)
+
+
+def _read_xmp_relative_altitude(jp: Path) -> float | None:
+    try:
+        with open(jp, "rb") as fh:
+            head = fh.read(65536)
+        m = XMP_REL_ALT_RE.search(head)
+        if not m:
+            return None
+        val = float(m.group(1))
+        return val if val > 1.0 else None
+    except Exception:
+        return None
 
 
 def sample_raw_uav_agl(raw_dir: Path, max_per_subfolder: int = 25) -> tuple[str, float | None, float | None]:
@@ -85,17 +98,10 @@ def sample_raw_uav_agl(raw_dir: Path, max_per_subfolder: int = 25) -> tuple[str,
         jpgs = sorted(list(sub.glob("*_T.JPG")) + list(sub.glob("*_W.JPG")))[:max_per_subfolder]
         sub_agls = []
         for jp in jpgs:
-            try:
-                with open(jp, "rb") as fh:
-                    head = fh.read(65536)
-                m = XMP_REL_ALT_RE.search(head)
-                if m:
-                    val = float(m.group(1))
-                    if val > 1.0:
-                        sub_agls.append(val)
-                        all_agls.append(val)
-            except Exception:
-                continue
+            val = _read_xmp_relative_altitude(jp)
+            if val is not None:
+                sub_agls.append(val)
+                all_agls.append(val)
         if sub_agls:
             tier_means.append(f"{sub.name}: {np.mean(sub_agls):.2f}m")
 
@@ -116,14 +122,12 @@ def audit_all():
         epsg = gdf.crs.to_epsg() if gdf.crs else None
 
         gsd_ortho_cm = cfg["ortho_gsd_fallback_cm"]
-        ortho_px = "Embedded GPKG / External GeoTIFF"
         tp = Path(cfg["ortho_tif"])
         if tp.exists():
             with rasterio.open(tp) as src:
                 gsd_ortho_cm = round(abs(src.res[0]) * 100.0, 2)
-                ortho_px = f"{src.width}x{src.height}"
 
-        tier_str, min_agl_m, mean_agl_m = sample_raw_uav_agl(Path(cfg["raw_uav_dir"]))
+        tier_str, min_agl_m, _ = sample_raw_uav_agl(Path(cfg["raw_uav_dir"]))
         ref_agl = min_agl_m if min_agl_m is not None else float(str(cfg["low_planned_alts_m"]).split("/")[0].strip())
 
         # GSD RGB tầm thấp (cm/px) & GSD Nhiệt thực tế (cm/px) ở độ cao bay thấp nhất của nhà máy

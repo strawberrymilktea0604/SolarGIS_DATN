@@ -44,13 +44,17 @@ TSDK_LINUX = ["libdirp.so", "libv_dirp.so", "libv_girp.so", "libv_iirp.so", "lib
 TSDK_WIN = ["libdirp.dll", "libv_dirp.dll", "libv_girp.dll", "libv_iirp.dll", "libv_list.ini"]
 
 
-def check_and_sync(from_dir: Path | None = None, init_env: bool = False) -> int:
-    print("=" * 76)
-    print("SOLARGIS DIGITAL TWIN — KIỂM TRA ĐỒNG BỘ DỮ LIỆU & HẠ TẦNG LIÊN MÁY")
-    print("=" * 76)
-    missing_items: list[str] = []
+OPTIONAL_ONNX = [
+    ("AI 1 FP32", "data/artifacts/weights/module1/ai1_ortho_obb_fp32.onnx"),
+    ("AI 1 INT8", "data/artifacts/weights/module1/ai1_ortho_obb_int8.onnx"),
+    ("AI 2A FP32", "data/artifacts/weights/module2/ai2a_rgb_panel_yolo11s_obb_best.onnx"),
+    ("AI 2A INT8", "data/artifacts/weights/module2/ai2a_rgb_panel_yolo11s_obb_best_int8.onnx"),
+    ("AI 2B FP32", "data/artifacts/weights/module2/ai2b_thermal_4class_yolo11s_obb_best.onnx"),
+    ("AI 2B INT8", "data/artifacts/weights/module2/ai2b_thermal_4class_yolo11s_obb_best_int8.onnx"),
+]
 
-    # 1. Kiểm tra .env
+
+def _check_env_file(init_env: bool, missing_items: list[str]) -> None:
     env_file = ROOT / ".env"
     env_example = ROOT / ".env.example"
     if not env_file.exists() and init_env and env_example.exists():
@@ -62,22 +66,24 @@ def check_and_sync(from_dir: Path | None = None, init_env: bool = False) -> int:
         print("[WARN] 1. Chưa có file '.env' -> Chạy: cp .env.example .env (hoặc thêm cờ --init-env)")
         missing_items.append(".env")
 
-    # 2. Kiểm tra DJI Thermal SDK (Linux Docker & Windows Host)
+
+def _check_dji_tsdk(missing_items: list[str]) -> None:
     linux_dir = ROOT / "infra" / "dji_tsdk" / "linux"
     win_dir = ROOT / "infra" / "dji_tsdk" / "windows"
     miss_linux = [f for f in TSDK_LINUX if not (linux_dir / f).exists()]
     miss_win = [f for f in TSDK_WIN if not (win_dir / f).exists()]
     if not miss_linux and not miss_win:
         print("[OK] 2. DJI Thermal SDK (dirp): Đủ 100% binary Linux (.so) & Windows (.dll) + libv_list.ini")
-    else:
-        if miss_linux:
-            print(f"[MISSING] 2a. Thiếu file SDK Linux cho Dockerfile.worker: {miss_linux}")
-            missing_items.extend([f"infra/dji_tsdk/linux/{f}" for f in miss_linux])
-        if miss_win:
-            print(f"[MISSING] 2b. Thiếu file SDK Windows: {miss_win}")
-            missing_items.extend([f"infra/dji_tsdk/windows/{f}" for f in miss_win])
+        return
+    if miss_linux:
+        print(f"[MISSING] 2a. Thiếu file SDK Linux cho Dockerfile.worker: {miss_linux}")
+        missing_items.extend([f"infra/dji_tsdk/linux/{f}" for f in miss_linux])
+    if miss_win:
+        print(f"[MISSING] 2b. Thiếu file SDK Windows: {miss_win}")
+        missing_items.extend([f"infra/dji_tsdk/windows/{f}" for f in miss_win])
 
-    # 3. Kiểm tra & đồng bộ 4 file .gpkg
+
+def _sync_gpkg_files(from_dir: Path | None, missing_items: list[str]) -> None:
     gpkg_dir = ROOT / "data" / "gpkg"
     gpkg_dir.mkdir(parents=True, exist_ok=True)
     gpkg_ok_all = True
@@ -103,75 +109,85 @@ def check_and_sync(from_dir: Path | None = None, init_env: bool = False) -> int:
         tot_exp = sum(x[2] for x in REQUIRED_GPKGS)
         print(f"[OK] 3. Bộ lưới chuẩn 4 trang trại (.gpkg): Đủ 4/4 nhà máy ({tot_exp:,} tấm pin)")
 
-    # 4. Kiểm tra & tự động đồng bộ 4 gói .pmtiles sang cả data/artifacts/ và public/tiles/
+
+def _sync_single_pmtiles(
+    fname: str,
+    art_dir: Path,
+    web_tiles_dir: Path,
+    from_dir: Path | None,
+    missing_items: list[str],
+) -> bool:
+    p_art = art_dir / fname
+    p_web = web_tiles_dir / fname
+    p_ext = (from_dir / fname) if from_dir else None
+
+    src_found = next((p for p in [p_art, p_web, p_ext] if p is not None and p.exists()), None)
+    if src_found is None:
+        print(
+            f"  [MISSING] PMTiles: Chưa có '{fname}' "
+            f"(Cần tải từ Google Drive của TV1 đặt vào data/artifacts/ nếu chạy WebGL Module 3)"
+        )
+        missing_items.append(f"data/artifacts/{fname}")
+        return False
+
+    if not p_art.exists():
+        shutil.copy2(src_found, p_art)
+        print(f"  [SYNCED] {fname} -> data/artifacts/")
+    if not p_web.exists():
+        shutil.copy2(src_found, p_web)
+        print(f"  [SYNCED] {fname} -> crates/solar_frontend/public/tiles/")
+    mb = p_art.stat().st_size / 1e6
+    print(f"  [OK] PMTiles: {fname} ({mb:.2f} MB) — Đã đồng bộ cho cả Axum Backend & Leptos Frontend")
+    return True
+
+
+def _sync_pmtiles_files(from_dir: Path | None, missing_items: list[str]) -> None:
     art_dir = ROOT / "data" / "artifacts"
     web_tiles_dir = ROOT / "modules" / "module3_digital_twin_app" / "crates" / "solar_frontend" / "public" / "tiles"
     art_dir.mkdir(parents=True, exist_ok=True)
     web_tiles_dir.mkdir(parents=True, exist_ok=True)
 
-    pm_ok_all = True
-    for fname in REQUIRED_PMTILES:
-        p_art = art_dir / fname
-        p_web = web_tiles_dir / fname
-        p_ext = (from_dir / fname) if from_dir else None
-
-        src_found = next((p for p in [p_art, p_web, p_ext] if p is not None and p.exists()), None)
-        if src_found is not None:
-            if not p_art.exists():
-                shutil.copy2(src_found, p_art)
-                print(f"  [SYNCED] {fname} -> data/artifacts/")
-            if not p_web.exists():
-                shutil.copy2(src_found, p_web)
-                print(f"  [SYNCED] {fname} -> crates/solar_frontend/public/tiles/")
-            mb = p_art.stat().st_size / 1e6
-            print(f"  [OK] PMTiles: {fname} ({mb:.2f} MB) — Đã đồng bộ cho cả Axum Backend & Leptos Frontend")
-        else:
-            pm_ok_all = False
-            print(
-                f"  [MISSING] PMTiles: Chưa có '{fname}' "
-                f"(Cần tải từ Google Drive của TV1 đặt vào data/artifacts/ nếu chạy WebGL Module 3)"
-            )
-            missing_items.append(f"data/artifacts/{fname}")
-
+    pm_ok_all = all(
+        _sync_single_pmtiles(fname, art_dir, web_tiles_dir, from_dir, missing_items)
+        for fname in REQUIRED_PMTILES
+    )
     if pm_ok_all:
         print("[OK] 4. Bản đồ nền trực giao (.pmtiles): Đủ 4/4 nhà máy")
 
-    # 5. Kiểm tra & tự động đồng bộ 3 bộ trọng số Production (.pt) của AI 1, AI 2A, AI 2B
-    weights_ok_all = True
-    for label, rel_path in REQUIRED_WEIGHTS:
-        dst = ROOT / rel_path
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        fname = dst.name
-        if not dst.exists():
-            legacy_candidate = ROOT / "data" / "artifacts" / fname
-            from_candidate = (from_dir / fname) if from_dir else None
-            src_found = next(
-                (p for p in [legacy_candidate, from_candidate] if p is not None and p.exists()),
-                None,
-            )
-            if src_found is not None:
-                shutil.copy2(src_found, dst)
-                print(f"  [SYNCED] {fname} -> {rel_path}")
-        if dst.exists():
-            mb = dst.stat().st_size / (1024 * 1024)
-            print(f"  [OK] Weights {label}: {rel_path} ({mb:.2f} MB)")
-        else:
-            weights_ok_all = False
-            print(f"  [MISSING] Weights {label}: Chưa có {rel_path} (tải từ Google Drive nhóm)")
-            missing_items.append(rel_path)
 
+def _sync_single_weight(label: str, rel_path: str, from_dir: Path | None, missing_items: list[str]) -> bool:
+    dst = ROOT / rel_path
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    fname = dst.name
+    if not dst.exists():
+        legacy_candidate = ROOT / "data" / "artifacts" / fname
+        from_candidate = (from_dir / fname) if from_dir else None
+        src_found = next(
+            (p for p in [legacy_candidate, from_candidate] if p is not None and p.exists()),
+            None,
+        )
+        if src_found is not None:
+            shutil.copy2(src_found, dst)
+            print(f"  [SYNCED] {fname} -> {rel_path}")
+    if dst.exists():
+        mb = dst.stat().st_size / (1024 * 1024)
+        print(f"  [OK] Weights {label}: {rel_path} ({mb:.2f} MB)")
+        return True
+    print(f"  [MISSING] Weights {label}: Chưa có {rel_path} (tải từ Google Drive nhóm)")
+    missing_items.append(rel_path)
+    return False
+
+
+def _sync_weight_files(from_dir: Path | None, missing_items: list[str]) -> None:
+    weights_ok_all = all(
+        _sync_single_weight(label, rel_path, from_dir, missing_items)
+        for label, rel_path in REQUIRED_WEIGHTS
+    )
     if weights_ok_all:
         print("[OK] 5. Trọng số Production AI (.pt): Đủ 3/3 mô hình (AI 1, AI 2A, AI 2B)")
 
-    # 6. Kiểm tra tùy chọn (khuyến nghị Tuần 5+) trọng số ONNX Production (AI 1, AI 2A, AI 2B)
-    OPTIONAL_ONNX = [
-        ("AI 1 FP32", "data/artifacts/weights/module1/ai1_ortho_obb_fp32.onnx"),
-        ("AI 1 INT8", "data/artifacts/weights/module1/ai1_ortho_obb_int8.onnx"),
-        ("AI 2A FP32", "data/artifacts/weights/module2/ai2a_rgb_panel_yolo11s_obb_best.onnx"),
-        ("AI 2A INT8", "data/artifacts/weights/module2/ai2a_rgb_panel_yolo11s_obb_best_int8.onnx"),
-        ("AI 2B FP32", "data/artifacts/weights/module2/ai2b_thermal_4class_yolo11s_obb_best.onnx"),
-        ("AI 2B INT8", "data/artifacts/weights/module2/ai2b_thermal_4class_yolo11s_obb_best_int8.onnx"),
-    ]
+
+def _check_optional_onnx() -> None:
     onnx_present = 0
     for label, rel_path in OPTIONAL_ONNX:
         p = ROOT / rel_path
@@ -183,6 +199,8 @@ def check_and_sync(from_dir: Path | None = None, init_env: bool = False) -> int:
             print(f"  [OPTIONAL] ONNX {label}: Chưa có {rel_path} (xuất bằng script export ONNX tương ứng)")
     print(f"[INFO] 6. Trọng số tăng tốc ONNX Runtime: {onnx_present}/{len(OPTIONAL_ONNX)} tệp sẵn sàng")
 
+
+def _print_summary(missing_items: list[str]) -> None:
     print("=" * 76)
     if not missing_items:
         print("[READY 100%] Môi trường đã đủ toàn bộ tệp dữ liệu và thư viện liên máy!")
@@ -193,6 +211,21 @@ def check_and_sync(from_dir: Path | None = None, init_env: bool = False) -> int:
         print("Gợi ý: Tải thư mục dữ liệu từ Google Drive về máy rồi chạy:")
         print("   python infra/check_sync_artifacts.py --from-dir <duong_dan_thu_muc_Drive> --init-env")
     print("=" * 76)
+
+
+def check_and_sync(from_dir: Path | None = None, init_env: bool = False) -> int:
+    print("=" * 76)
+    print("SOLARGIS DIGITAL TWIN — KIỂM TRA ĐỒNG BỘ DỮ LIỆU & HẠ TẦNG LIÊN MÁY")
+    print("=" * 76)
+    missing_items: list[str] = []
+
+    _check_env_file(init_env, missing_items)
+    _check_dji_tsdk(missing_items)
+    _sync_gpkg_files(from_dir, missing_items)
+    _sync_pmtiles_files(from_dir, missing_items)
+    _sync_weight_files(from_dir, missing_items)
+    _check_optional_onnx()
+    _print_summary(missing_items)
     return 0
 
 

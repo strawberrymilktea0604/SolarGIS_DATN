@@ -221,6 +221,180 @@ def save_tile_bundle(
     )
 
 
+def _extract_tile_labels(
+    cand_idxs,
+    geoms,
+    is_recovered: np.ndarray,
+    w_box,
+    inv_tf,
+    rgb: np.ndarray,
+) -> tuple[list[str], list[str]]:
+    label_lines: list[str] = []
+    meta_lines: list[str] = []
+    kept_centers: list[tuple[float, float]] = []
+
+    for idx in cand_idxs:
+        g = geoms[idx]
+        vis_ratio = g.intersection(w_box).area / max(g.area, 1e-6)
+        if vis_ratio < MIN_VISIBLE_RATIO:
+            continue
+        res = geom_to_yolo_obb_and_pts(g, inv_tf)
+        if res is None:
+            continue
+        line, pts_px = res
+        if not is_box_on_valid_pixels(rgb, pts_px):
+            continue
+        cx = float(pts_px[:, 0].mean())
+        cy = float(pts_px[:, 1].mean())
+        if any(np.hypot(cx - ox, cy - oy) < MIN_GT_CENTROID_DIST_PX for ox, oy in kept_centers):
+            continue
+        kept_centers.append((cx, cy))
+        label_lines.append(line)
+        meta_lines.append("1" if is_recovered[idx] else "0")
+
+    return label_lines, meta_lines
+
+
+def _is_valid_non_empty_tile(rgb: np.ndarray) -> bool:
+    band_sum = rgb.sum(axis=2)
+    return float(((band_sum > 15) & (band_sum < 755)).mean()) >= 0.20
+
+
+def _try_collect_sliver_negative(
+    rgb: np.ndarray,
+    cand_idxs,
+    geoms,
+    w_tf,
+    split: str,
+    inter_aoi_ratio: float,
+) -> bool:
+    if split != "train" or inter_aoi_ratio < NEG_MIN_AOI_RATIO:
+        return False
+    sliver_geoms = [geoms[idx].buffer(FOREIGN_BUFFER_M) for idx in cand_idxs]
+    sliver_mask = geometry_mask(
+        sliver_geoms, out_shape=(TILE_SIZE, TILE_SIZE), transform=w_tf, invert=True
+    )
+    rgb[sliver_mask] = 0
+    return _is_valid_non_empty_tile(rgb)
+
+
+def _read_masked_tile_rgb(
+    src: rasterio.DatasetReader,
+    win: Window,
+    aoi_union,
+    inter_aoi_ratio: float,
+) -> tuple[np.ndarray, object] | None:
+    img_arr = src.read([1, 2, 3], window=win, boundless=True, fill_value=0)
+    rgb = np.transpose(img_arr, (1, 2, 0)).copy()
+    if not _is_valid_non_empty_tile(rgb):
+        return None
+    w_tf = win_transform(win, src.transform)
+    if inter_aoi_ratio < 0.999:
+        outside_mask = geometry_mask(
+            [aoi_union], out_shape=(TILE_SIZE, TILE_SIZE), transform=w_tf, invert=False
+        )
+        rgb[outside_mask] = 0
+    return rgb, w_tf
+
+
+def _is_mixed_boundary_window(w_box, tree: STRtree, panel_splits: np.ndarray) -> bool:
+    cand_buf_idxs = tree.query(w_box.buffer(FOREIGN_BUFFER_M), predicate="intersects")
+    if len(cand_buf_idxs) == 0:
+        return False
+    touched_splits = {str(panel_splits[idx]) for idx in cand_buf_idxs}
+    return "buffer" in touched_splits or len(touched_splits) > 1
+
+
+def _process_slice_window(
+    win: Window,
+    src: rasterio.DatasetReader,
+    plant_code: str,
+    aoi_union,
+    tree: STRtree,
+    geoms,
+    panel_splits: np.ndarray,
+    is_recovered: np.ndarray,
+    raw_pos: dict,
+    raw_neg: list,
+) -> int:
+    """Xử lý 1 cửa sổ trượt; trả về 1 nếu bị loại do chạm biên hỗn hợp, ngược lại 0."""
+    r_off, c_off = int(win.row_off), int(win.col_off)
+    w_box = box(*win_bounds(win, src.transform))
+
+    if not w_box.intersects(aoi_union):
+        return 0
+    inter_aoi_ratio = w_box.intersection(aoi_union).area / w_box.area
+    if inter_aoi_ratio < 0.15:
+        return 0
+    if _is_mixed_boundary_window(w_box, tree, panel_splits):
+        return 1
+
+    tile_res = _read_masked_tile_rgb(src, win, aoi_union, inter_aoi_ratio)
+    if tile_res is None:
+        return 0
+    rgb, w_tf = tile_res
+
+    cand_idxs = tree.query(w_box, predicate="intersects")
+    tile_name = f"{plant_code.lower()}_r{r_off}_c{c_off}"
+
+    if len(cand_idxs) == 0:
+        if inter_aoi_ratio >= NEG_MIN_AOI_RATIO and _is_valid_non_empty_tile(rgb):
+            raw_neg.append(((r_off, c_off), tile_name, rgb))
+        return 0
+
+    split = str(panel_splits[cand_idxs[0]])
+    if split not in ("train", "val", "test"):
+        return 0
+
+    label_lines, meta_lines = _extract_tile_labels(cand_idxs, geoms, is_recovered, w_box, ~w_tf, rgb)
+    if not label_lines:
+        if _try_collect_sliver_negative(rgb, cand_idxs, geoms, w_tf, split, inter_aoi_ratio):
+            raw_neg.append(((r_off, c_off), tile_name, rgb))
+        return 0
+
+    raw_pos[split].append(((r_off, c_off), tile_name, rgb, label_lines, meta_lines))
+    return 0
+
+
+def _filter_non_overlapping_splits(raw_pos: dict, raw_neg: list):
+    final_val = raw_pos["val"]
+    val_rcs = [item[0] for item in final_val]
+
+    final_test = [
+        item for item in raw_pos["test"] if not any(windows_overlap(item[0], vrc) for vrc in val_rcs)
+    ]
+    eval_rcs = val_rcs + [item[0] for item in final_test]
+
+    final_train = [
+        item for item in raw_pos["train"] if not any(windows_overlap(item[0], erc) for erc in eval_rcs)
+    ]
+    valid_neg = [
+        item for item in raw_neg if not any(windows_overlap(item[0], erc) for erc in eval_rcs)
+    ]
+    dropped_win_overlap = (
+        (len(raw_pos["test"]) - len(final_test))
+        + (len(raw_pos["train"]) - len(final_train))
+        + (len(raw_neg) - len(valid_neg))
+    )
+    return final_train, final_val, final_test, valid_neg, dropped_win_overlap
+
+
+def _save_sliced_splits(final_train: list, final_val: list, final_test: list, valid_neg: list, rng: random.Random) -> dict:
+    counts = {"train": 0, "val": 0, "test": 0, "neg": 0}
+    for split, items in [("train", final_train), ("val", final_val), ("test", final_test)]:
+        for _, tile_name, rgb, label_lines, meta_lines in items:
+            save_tile_bundle(split, tile_name, rgb, label_lines, meta_lines)
+            counts[split] += 1
+
+    # Bổ sung ảnh nền âm tính vào tập train (~10%)
+    n_neg = min(len(valid_neg), int(round(counts["train"] * NEG_SAMPLE_RATIO)))
+    if n_neg > 0:
+        for _, tile_name, rgb in rng.sample(valid_neg, n_neg):
+            save_tile_bundle("train", f"{tile_name}_neg", rgb, [], [])
+            counts["neg"] += 1
+    return counts
+
+
 def slice_plant(plant_code: str, cfg: dict, rng: random.Random) -> dict:
     comp_path = Path(cfg["completed_gpkg"])
     if not comp_path.exists():
@@ -267,129 +441,14 @@ def slice_plant(plant_code: str, cfg: dict, rng: random.Random) -> dict:
         ]
 
         for win in tqdm(windows, desc=f"Slicing {plant_code}"):
-            r_off, c_off = int(win.row_off), int(win.col_off)
-            w_minx, w_miny, w_maxx, w_maxy = win_bounds(win, src.transform)
-            w_box = box(w_minx, w_miny, w_maxx, w_maxy)
+            dropped_boundary_mixed += _process_slice_window(
+                win, src, plant_code, aoi_union, tree, geoms, panel_splits, is_recovered, raw_pos, raw_neg
+            )
 
-            if not w_box.intersects(aoi_union):
-                continue
-            inter_aoi_ratio = w_box.intersection(aoi_union).area / w_box.area
-            if inter_aoi_ratio < 0.15:
-                continue
-
-            # Kiểm tra chạm đa giác khác tập (kèm vùng đệm 0.15m): loại bỏ hẳn ô cắt vùng biên tiếp giáp
-            cand_buf_idxs = tree.query(w_box.buffer(FOREIGN_BUFFER_M), predicate="intersects")
-            if len(cand_buf_idxs) > 0:
-                touched_splits = {str(panel_splits[idx]) for idx in cand_buf_idxs}
-                if "buffer" in touched_splits or len(touched_splits) > 1:
-                    dropped_boundary_mixed += 1
-                    continue
-
-            # Đọc ảnh RGB 1024x1024
-            img_arr = src.read([1, 2, 3], window=win, boundless=True, fill_value=0)
-            rgb = np.transpose(img_arr, (1, 2, 0)).copy()  # (H, W, 3)
-
-            # Bỏ qua ô gần như đen/trắng rỗng
-            non_empty_ratio = ((rgb.sum(axis=2) > 15) & (rgb.sum(axis=2) < 755)).mean()
-            if non_empty_ratio < 0.20:
-                continue
-
-            # MASKING: Tô đen toàn bộ pixel nằm NGOÀI aoi_boundary để không rò rỉ tấm pin chưa vẽ nhãn
-            w_tf = win_transform(win, src.transform)
-            if inter_aoi_ratio < 0.999:
-                outside_mask = geometry_mask(
-                    [aoi_union], out_shape=(TILE_SIZE, TILE_SIZE), transform=w_tf, invert=False
-                )
-                rgb[outside_mask] = 0
-
-            cand_idxs = tree.query(w_box, predicate="intersects")
-            inv_tf = ~w_tf
-            tile_name = f"{plant_code.lower()}_r{r_off}_c{c_off}"
-
-            if len(cand_idxs) == 0:
-                # Ứng viên ảnh nền âm tính hoàn toàn không chứa tấm pin (inter_aoi_ratio >= 0.25)
-                if inter_aoi_ratio >= NEG_MIN_AOI_RATIO:
-                    valid_after_mask = ((rgb.sum(axis=2) > 15) & (rgb.sum(axis=2) < 755)).mean()
-                    if valid_after_mask >= 0.20:
-                        raw_neg.append(((r_off, c_off), tile_name, rgb))
-                continue
-
-            split = str(panel_splits[cand_idxs[0]])
-            if split not in ("train", "val", "test"):
-                continue
-
-            label_lines: list[str] = []
-            meta_lines: list[str] = []
-            kept_centers: list[tuple[float, float]] = []
-
-            for idx in cand_idxs:
-                g = geoms[idx]
-                vis_ratio = g.intersection(w_box).area / max(g.area, 1e-6)
-                if vis_ratio < MIN_VISIBLE_RATIO:
-                    continue
-                res = geom_to_yolo_obb_and_pts(g, inv_tf)
-                if res is None:
-                    continue
-                line, pts_px = res
-                if not is_box_on_valid_pixels(rgb, pts_px):
-                    continue
-                cx = float(pts_px[:, 0].mean())
-                cy = float(pts_px[:, 1].mean())
-                if any(np.hypot(cx - ox, cy - oy) < MIN_GT_CENTROID_DIST_PX for ox, oy in kept_centers):
-                    continue
-                kept_centers.append((cx, cy))
-                label_lines.append(line)
-                meta_lines.append("1" if is_recovered[idx] else "0")
-
-            if not label_lines:
-                # Nếu ô chỉ mấp mé tấm pin < 60% ở sát rìa, tô đen phần mấp mé + đệm 0.15m trước khi xét làm ảnh âm tính
-                if split == "train" and inter_aoi_ratio >= NEG_MIN_AOI_RATIO:
-                    sliver_geoms = [geoms[idx].buffer(FOREIGN_BUFFER_M) for idx in cand_idxs]
-                    sliver_mask = geometry_mask(
-                        sliver_geoms, out_shape=(TILE_SIZE, TILE_SIZE), transform=w_tf, invert=True
-                    )
-                    rgb[sliver_mask] = 0
-                    valid_after_mask = ((rgb.sum(axis=2) > 15) & (rgb.sum(axis=2) < 755)).mean()
-                    if valid_after_mask >= 0.20:
-                        raw_neg.append(((r_off, c_off), tile_name, rgb))
-                continue
-
-            raw_pos[split].append(((r_off, c_off), tile_name, rgb, label_lines, meta_lines))
-
-    # Đảm bảo 0 ô val/test chồng lấn không gian với nhau và 0 ô train (cả pos lẫn neg) chồng lấn với val/test
-    final_val = raw_pos["val"]
-    val_rcs = [item[0] for item in final_val]
-
-    final_test = [
-        item for item in raw_pos["test"] if not any(windows_overlap(item[0], vrc) for vrc in val_rcs)
-    ]
-    eval_rcs = val_rcs + [item[0] for item in final_test]
-
-    final_train = [
-        item for item in raw_pos["train"] if not any(windows_overlap(item[0], erc) for erc in eval_rcs)
-    ]
-    valid_neg = [
-        item for item in raw_neg if not any(windows_overlap(item[0], erc) for erc in eval_rcs)
-    ]
-
-    dropped_win_overlap = (
-        (len(raw_pos["test"]) - len(final_test))
-        + (len(raw_pos["train"]) - len(final_train))
-        + (len(raw_neg) - len(valid_neg))
+    final_train, final_val, final_test, valid_neg, dropped_win_overlap = _filter_non_overlapping_splits(
+        raw_pos, raw_neg
     )
-
-    counts = {"train": 0, "val": 0, "test": 0, "neg": 0}
-    for split, items in [("train", final_train), ("val", final_val), ("test", final_test)]:
-        for _, tile_name, rgb, label_lines, meta_lines in items:
-            save_tile_bundle(split, tile_name, rgb, label_lines, meta_lines)
-            counts[split] += 1
-
-    # Bổ sung ảnh nền âm tính vào tập train (~10%)
-    n_neg = min(len(valid_neg), int(round(counts["train"] * NEG_SAMPLE_RATIO)))
-    if n_neg > 0:
-        for _, tile_name, rgb in rng.sample(valid_neg, n_neg):
-            save_tile_bundle("train", f"{tile_name}_neg", rgb, [], [])
-            counts["neg"] += 1
+    counts = _save_sliced_splits(final_train, final_val, final_test, valid_neg, rng)
 
     print(
         f"  => Xong {plant_code}: {counts} | "

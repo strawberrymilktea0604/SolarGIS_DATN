@@ -36,6 +36,8 @@ from iec_62446_3_classifier import (
 from spatial_split_15m import read_dji_metadata_native
 from thermal_label_standardizer import validate_single_thermal_obb_file
 
+PLANT_TN19_DIR = "Thuận Nam 19"
+
 
 def run_unit_tests() -> dict:
     print("[TEST 1] Kiểm thử cấu trúc C struct dirp_measurement_params_t & kẹp trần 25.0m...")
@@ -125,149 +127,116 @@ def run_unit_tests() -> dict:
     }
 
 
-def run_real_thermal_audit_and_3method_benchmark(
-    raw_uav_root: str, fig_dir: str, met_dir: str
-) -> dict:
-    """
-    Khảo sát thực tế trên các ảnh `_T.JPG` gốc của 4 nhà máy:
-      1. Bảng GSD nhiệt thực tế & kiểm chuẩn 5x5 px/cell (Phụ lục A.1 IEC TS 62446-3).
-      2. Bảng đối sánh 3 phương pháp đọc nhiệt độ (APP3 thô vs eps=0.95 vs IEC 4-param eps=0.85)
-         kèm chứng minh triệt tiêu bậc nhất sai số nhiệt độ phản xạ nền trời `reflected_temp_c`
-         khi tính hiệu số vi sai ΔT_measured = T_max - T_median_string.
-    """
-    decoder = DJIDirpDecoder()
-    sdk_deps = decoder.check_dependencies()
-    sdk_deps["sdk_dir"] = "infra/dji_tsdk"
-    print(f"[INFO] Trạng thái DJI Thermal SDK cục bộ: {sdk_deps}")
+def _audit_single_campaign(
+    decoder: DJIDirpDecoder,
+    plant: str,
+    label: str,
+    folder: str,
+    need_plot_sample: bool,
+):
+    if not os.path.isdir(folder):
+        return None
+    t_files = sorted([f for f in os.listdir(folder) if f.upper().endswith("_T.JPG")])
+    if not t_files:
+        return None
 
-    campaigns = [
-        ("TN19", "TN19_31M_T1", os.path.join(raw_uav_root, "Thuận Nam 19", "31M T1")),
-        ("TN19", "TN19_35M_T1", os.path.join(raw_uav_root, "Thuận Nam 19", "35M T1")),
-        ("TN19", "TN19_42M_T1", os.path.join(raw_uav_root, "Thuận Nam 19", "42M T1")),
-        ("TNDL", "TNDL_GSD3_T1_30M", os.path.join(raw_uav_root, "Thuận Nam Đức Long", "GSD3 T1")),
-        ("TNDL", "TNDL_GSD3_T2_35M", os.path.join(raw_uav_root, "Thuận Nam Đức Long", "GSD3 T2")),
-        ("BIM2", "BIM2_20M", os.path.join(raw_uav_root, "BIM2", "20M")),
-        ("BIM2", "BIM2_GSD3_T1_30M", os.path.join(raw_uav_root, "BIM2", "GSD3 T1")),
-        ("TT12", "TT12_GSD1_T1", os.path.join(raw_uav_root, "Thiên Tân", "GSD1 T1")),
-    ]
-
-    gsd_rows: List[dict] = []
-    method_rows: List[dict] = []
+    # Lấy mẫu đại diện (5 ảnh rải đều trong dải bay để tính thống kê ổn định)
+    idxs = np.linspace(0, len(t_files) - 1, min(5, len(t_files)), dtype=int)
+    agls, gsds, px_cells = [], [], []
+    cam_model = "DJI_ZH20T"
+    m1_maxs, m2_maxs, m3_maxs = [], [], []
+    m1_meds, m2_meds, m3_meds = [], [], []
     sample_for_plot = None
 
-    for plant, label, folder in campaigns:
-        if not os.path.isdir(folder):
-            continue
-        t_files = sorted([f for f in os.listdir(folder) if f.upper().endswith("_T.JPG")])
-        if not t_files:
-            continue
+    for k_idx in idxs:
+        p = os.path.join(folder, t_files[int(k_idx)])
+        meta = read_dji_metadata_native(p)
+        cam_model = meta["uav_camera_model"]
+        agl = float(meta["agl_m"])
+        audit = evaluate_thermal_gsd(cam_model, agl)
+        agls.append(agl)
+        gsds.append(audit.gsd_thermal_cm_px)
+        px_cells.append(audit.pixels_per_cell)
 
-        # Lấy mẫu đại diện (5 ảnh rải đều trong dải bay để tính thống kê ổn định)
-        idxs = np.linspace(0, len(t_files) - 1, min(5, len(t_files)), dtype=int)
-        agls, gsds, px_cells = [], [], []
-        cam_model = "DJI_ZH20T"
-        m1_maxs, m2_maxs, m3_maxs = [], [], []
-        m1_meds, m2_meds, m3_meds = [], [], []
+        # Phương pháp (1): Dịch byte APP3 tuyến tính thô
+        t_m1 = decode_app3_linear_naive(p)
+        # Phương pháp (2): SDK / Radiometric với emissivity = 0.95 (mặc định backsheet)
+        env_m2 = ThermalEnvParams(recorded_agl_m=agl, emissivity=0.95, relative_humidity_pct=70.0, reflected_temp_c=5.0)
+        t_m2, _ = decoder.measure_celsius(p, env_m2, allow_physics_fallback=True)
+        # Phương pháp (3): SDK / Radiometric đủ 4 trường chuẩn IEC (emissivity=0.85, d<=25.0m, RH=70%, T_refl=5°C)
+        env_m3 = ThermalEnvParams(recorded_agl_m=agl, emissivity=0.85, relative_humidity_pct=70.0, reflected_temp_c=5.0)
+        t_m3, m3_meta = decoder.measure_celsius(p, env_m3, allow_physics_fallback=True)
 
-        for k_idx in idxs:
-            p = os.path.join(folder, t_files[int(k_idx)])
-            meta = read_dji_metadata_native(p)
-            cam_model = meta["uav_camera_model"]
-            agl = float(meta["agl_m"])
-            audit = evaluate_thermal_gsd(cam_model, agl)
-            agls.append(agl)
-            gsds.append(audit.gsd_thermal_cm_px)
-            px_cells.append(audit.pixels_per_cell)
+        m1_maxs.append(float(np.percentile(t_m1, 99.8)))
+        m2_maxs.append(float(np.percentile(t_m2, 99.8)))
+        m3_maxs.append(float(np.percentile(t_m3, 99.8)))
+        m1_meds.append(float(np.median(t_m1)))
+        m2_meds.append(float(np.median(t_m2)))
+        m3_meds.append(float(np.median(t_m3)))
 
-            # Phương pháp (1): Dịch byte APP3 tuyến tính thô
-            t_m1 = decode_app3_linear_naive(p)
-            # Phương pháp (2): SDK / Radiometric với emissivity = 0.95 (mặc định backsheet)
-            env_m2 = ThermalEnvParams(recorded_agl_m=agl, emissivity=0.95, relative_humidity_pct=70.0, reflected_temp_c=5.0)
-            t_m2, _ = decoder.measure_celsius(p, env_m2, allow_physics_fallback=True)
-            # Phương pháp (3): SDK / Radiometric đủ 4 trường chuẩn IEC (emissivity=0.85, d<=25.0m, RH=70%, T_refl=5°C)
-            env_m3 = ThermalEnvParams(recorded_agl_m=agl, emissivity=0.85, relative_humidity_pct=70.0, reflected_temp_c=5.0)
-            t_m3, m3_meta = decoder.measure_celsius(p, env_m3, allow_physics_fallback=True)
+        if need_plot_sample and sample_for_plot is None:
+            sample_for_plot = (p, t_files[int(k_idx)], agl, t_m1, t_m2, t_m3, m3_meta["decoder_backend"])
 
-            m1_maxs.append(float(np.percentile(t_m1, 99.8)))
-            m2_maxs.append(float(np.percentile(t_m2, 99.8)))
-            m3_maxs.append(float(np.percentile(t_m3, 99.8)))
-            m1_meds.append(float(np.median(t_m1)))
-            m2_meds.append(float(np.median(t_m2)))
-            m3_meds.append(float(np.median(t_m3)))
+    mean_agl = float(np.mean(agls))
+    mean_audit = evaluate_thermal_gsd(cam_model, mean_agl)
+    gsd_row = {
+        "plant_code": plant,
+        "campaign_strip": label,
+        "uav_camera_model": cam_model,
+        "num_t_images_in_folder": len(t_files),
+        "mean_recorded_agl_m": round(mean_agl, 2),
+        "sdk_clamped_distance_m": min(round(mean_agl, 2), 25.0),
+        "gsd_thermal_cm_px": mean_audit.gsd_thermal_cm_px,
+        "pixels_per_cell_156mm": mean_audit.pixels_per_cell,
+        "passes_iec_5x5_cell_level": mean_audit.passes_iec_5x5_cell_level,
+        "assessment_level": mean_audit.assessment_level,
+    }
 
-            if label == "TN19_31M_T1" and sample_for_plot is None:
-                sample_for_plot = (p, t_files[int(k_idx)], agl, t_m1, t_m2, t_m3, m3_meta["decoder_backend"])
+    m1_dt = float(np.mean(np.array(m1_maxs) - np.array(m1_meds)))
+    m2_dt = float(np.mean(np.array(m2_maxs) - np.array(m2_meds)))
+    m3_dt = float(np.mean(np.array(m3_maxs) - np.array(m3_meds)))
+    method_row = {
+        "campaign_strip": label,
+        "uav_camera_model": cam_model,
+        "mean_agl_m": round(mean_agl, 2),
+        "m1_app3_naive_t998_c": round(float(np.mean(m1_maxs)), 2),
+        "m2_eps095_t998_c": round(float(np.mean(m2_maxs)), 2),
+        "m3_iec_eps085_t998_c": round(float(np.mean(m3_maxs)), 2),
+        "m1_app3_naive_delta_t_c": round(m1_dt, 2),
+        "m2_eps095_delta_t_c": round(m2_dt, 2),
+        "m3_iec_eps085_delta_t_c": round(m3_dt, 2),
+        "delta_t_gain_m3_vs_m1_c": round(m3_dt - m1_dt, 2),
+    }
+    return gsd_row, method_row, sample_for_plot
 
-        mean_agl = float(np.mean(agls))
-        mean_audit = evaluate_thermal_gsd(cam_model, mean_agl)
-        gsd_rows.append(
-            {
-                "plant_code": plant,
-                "campaign_strip": label,
-                "uav_camera_model": cam_model,
-                "num_t_images_in_folder": len(t_files),
-                "mean_recorded_agl_m": round(mean_agl, 2),
-                "sdk_clamped_distance_m": min(round(mean_agl, 2), 25.0),
-                "gsd_thermal_cm_px": mean_audit.gsd_thermal_cm_px,
-                "pixels_per_cell_156mm": mean_audit.pixels_per_cell,
-                "passes_iec_5x5_cell_level": mean_audit.passes_iec_5x5_cell_level,
-                "assessment_level": mean_audit.assessment_level,
-            }
-        )
 
-        m1_dt = float(np.mean(np.array(m1_maxs) - np.array(m1_meds)))
-        m2_dt = float(np.mean(np.array(m2_maxs) - np.array(m2_meds)))
-        m3_dt = float(np.mean(np.array(m3_maxs) - np.array(m3_meds)))
-        method_rows.append(
-            {
-                "campaign_strip": label,
-                "uav_camera_model": cam_model,
-                "mean_agl_m": round(mean_agl, 2),
-                "m1_app3_naive_t998_c": round(float(np.mean(m1_maxs)), 2),
-                "m2_eps095_t998_c": round(float(np.mean(m2_maxs)), 2),
-                "m3_iec_eps085_t998_c": round(float(np.mean(m3_maxs)), 2),
-                "m1_app3_naive_delta_t_c": round(m1_dt, 2),
-                "m2_eps095_delta_t_c": round(m2_dt, 2),
-                "m3_iec_eps085_delta_t_c": round(m3_dt, 2),
-                "delta_t_gain_m3_vs_m1_c": round(m3_dt - m1_dt, 2),
-            }
-        )
-
-    # Chứng minh triệt tiêu bậc nhất sai số `reflected_temp_c` bằng CHÍNH DJI Thermal SDK native (libdirp)
+def _compute_reflection_sensitivity(decoder: DJIDirpDecoder, sample_for_plot) -> List[dict]:
+    if sample_for_plot is None:
+        return []
+    sample_path_s, _, agl_s, _, _, _, _ = sample_for_plot
     refl_sensitivity = []
-    if sample_for_plot is not None:
-        sample_path_s, _, agl_s, _, _, _, _ = sample_for_plot
-        for t_refl in [-20.0, -5.0, 5.0, 15.0, 25.0]:
-            env_r = ThermalEnvParams(
-                recorded_agl_m=agl_s,
-                emissivity=0.85,
-                relative_humidity_pct=70.0,
-                reflected_temp_c=t_refl,
-            )
-            t_corr, _ = decoder.measure_celsius(sample_path_s, env_r, allow_physics_fallback=True)
-            t_hi = float(np.percentile(t_corr, 99.8))
-            t_med = float(np.median(t_corr))
-            refl_sensitivity.append(
-                {
-                    "reflected_temp_c": t_refl,
-                    "t_p998_abs_c": round(t_hi, 2),
-                    "t_median_abs_c": round(t_med, 2),
-                    "delta_t_measured_c": round(t_hi - t_med, 2),
-                }
-            )
+    for t_refl in [-20.0, -5.0, 5.0, 15.0, 25.0]:
+        env_r = ThermalEnvParams(
+            recorded_agl_m=agl_s,
+            emissivity=0.85,
+            relative_humidity_pct=70.0,
+            reflected_temp_c=t_refl,
+        )
+        t_corr, _ = decoder.measure_celsius(sample_path_s, env_r, allow_physics_fallback=True)
+        t_hi = float(np.percentile(t_corr, 99.8))
+        t_med = float(np.median(t_corr))
+        refl_sensitivity.append(
+            {
+                "reflected_temp_c": t_refl,
+                "t_p998_abs_c": round(t_hi, 2),
+                "t_median_abs_c": round(t_med, 2),
+                "delta_t_measured_c": round(t_hi - t_med, 2),
+            }
+        )
+    return refl_sensitivity
 
-    # Xuất CSV bảng GSD và bảng so sánh 3 phương pháp
-    with open(os.path.join(met_dir, "thermal_gsd_audit_4plants.csv"), "w", newline="", encoding="utf-8-sig") as fh:
-        w = csv.DictWriter(fh, fieldnames=list(gsd_rows[0].keys()))
-        w.writeheader()
-        w.writerows(gsd_rows)
 
-    with open(os.path.join(met_dir, "thermal_3method_comparison.csv"), "w", newline="", encoding="utf-8-sig") as fh:
-        w = csv.DictWriter(fh, fieldnames=list(method_rows[0].keys()))
-        w.writeheader()
-        w.writerows(method_rows)
-
-    # Biểu đồ 1: Ngưỡng GSD nhiệt 5x5 px/cell theo Phụ lục A.1 IEC TS 62446-3
+def _plot_gsd_audit(gsd_rows: List[dict], fig_dir: str) -> None:
     fig, ax = plt.subplots(figsize=(11, 5.2), dpi=160)
     labels_x = [r["campaign_strip"] for r in gsd_rows]
     px_vals = [r["pixels_per_cell_156mm"] for r in gsd_rows]
@@ -300,61 +269,123 @@ def run_real_thermal_audit_and_3method_benchmark(
     plt.close(fig)
     print(f"[OK] Đã xuất biểu đồ GSD nhiệt: {gsd_png}")
 
-    # Biểu đồ 2: So sánh 3 phương pháp giải mã nhiệt độ + Triệt tiêu sai số T_refl
-    if sample_for_plot is not None:
-        _, fname, agl_s, t_m1_s, t_m2_s, t_m3_s, backend = sample_for_plot
-        vmin_cal = float(min(np.percentile(t_m2_s, 2), np.percentile(t_m3_s, 2)))
-        vmax_cal = float(max(np.percentile(t_m2_s, 99.8), np.percentile(t_m3_s, 99.8)))
 
-        fig, axes = plt.subplots(1, 4, figsize=(20, 4.8), dpi=150)
-        axes[0].imshow(t_m1_s, cmap="inferno")
-        axes[0].set_title(
-            f"(1) APP3 Tuyến tính thô (SAI LỆCH)\nP99.8={np.percentile(t_m1_s,99.8):.1f}°C | Med={np.median(t_m1_s):.1f}°C\n(ADC thô chưa qua SDK!)",
-            fontsize=9,
-            fontweight="bold",
-            color="#b91c1c",
+def _plot_3method_comparison(sample_for_plot, refl_sensitivity: List[dict], fig_dir: str) -> None:
+    if sample_for_plot is None:
+        return
+    _, fname, agl_s, t_m1_s, t_m2_s, t_m3_s, backend = sample_for_plot
+    vmin_cal = float(min(np.percentile(t_m2_s, 2), np.percentile(t_m3_s, 2)))
+    vmax_cal = float(max(np.percentile(t_m2_s, 99.8), np.percentile(t_m3_s, 99.8)))
+
+    fig, axes = plt.subplots(1, 4, figsize=(20, 4.8), dpi=150)
+    axes[0].imshow(t_m1_s, cmap="inferno")
+    axes[0].set_title(
+        f"(1) APP3 Tuyến tính thô (SAI LỆCH)\nP99.8={np.percentile(t_m1_s,99.8):.1f}°C | Med={np.median(t_m1_s):.1f}°C\n(ADC thô chưa qua SDK!)",
+        fontsize=9,
+        fontweight="bold",
+        color="#b91c1c",
+    )
+    axes[0].axis("off")
+
+    for ax, mat, title in zip(
+        axes[1:3],
+        [t_m2_s, t_m3_s],
+        [
+            f"(2) DJI SDK (emissivity=0.95)\nP99.8={np.percentile(t_m2_s,99.8):.1f}°C | Med={np.median(t_m2_s):.1f}°C\nΔT={np.percentile(t_m2_s,99.8)-np.median(t_m2_s):.2f}°C",
+            f"(3) DJI SDK IEC 4-Param (eps=0.85, d≤25m)\nP99.8={np.percentile(t_m3_s,99.8):.1f}°C | Med={np.median(t_m3_s):.1f}°C\nΔT={np.percentile(t_m3_s,99.8)-np.median(t_m3_s):.2f}°C",
+        ],
+    ):
+        ax.imshow(mat, cmap="inferno", vmin=vmin_cal, vmax=vmax_cal)
+        ax.set_title(title, fontsize=9, fontweight="bold")
+        ax.axis("off")
+
+    # Panel 4: Chứng minh triệt tiêu bậc nhất sai số T_refl trên ΔT
+    t_refls = [r["reflected_temp_c"] for r in refl_sensitivity]
+    t_abs = [r["t_p998_abs_c"] for r in refl_sensitivity]
+    t_dts = [r["delta_t_measured_c"] for r in refl_sensitivity]
+    ax4 = axes[3]
+    ax4.plot(t_refls, t_abs, "o-", color="#dc2626", linewidth=2, label="T_max tuyệt đối (°C)")
+    ax4.plot(t_refls, t_dts, "s-", color="#2563eb", linewidth=2, label="ΔT = T_max - T_median (°C)")
+    ax4.set_xlabel("Nhiệt độ phản xạ nền trời T_refl (°C)", fontsize=8.5)
+    ax4.set_ylabel("Nhiệt độ (°C)", fontsize=8.5)
+    ax4.set_title(
+        f"Triệt tiêu bậc nhất sai số T_refl\n|ΔT(-20°C) - ΔT(+25°C)| = {abs(t_dts[0]-t_dts[-1]):.2f}°C",
+        fontsize=9,
+        fontweight="bold",
+    )
+    ax4.grid(True, linestyle="--", alpha=0.4)
+    ax4.legend(fontsize=8)
+
+    fig.suptitle(
+        f"Đầu việc 1.5: Đối sánh 3 Phương pháp Giải mã Nhiệt độ — {fname} (TN19, AGL={agl_s:.1f}m, Backend: {backend})",
+        fontsize=11.5,
+        fontweight="bold",
+    )
+    plt.tight_layout(rect=[0, 0, 1, 0.92])
+    comp_png = os.path.join(fig_dir, "thermal_3method_comparison.png")
+    plt.savefig(comp_png)
+    plt.close(fig)
+    print(f"[OK] Đã xuất biểu đồ so sánh 3 phương pháp: {comp_png}")
+
+
+def run_real_thermal_audit_and_3method_benchmark(
+    raw_uav_root: str, fig_dir: str, met_dir: str
+) -> dict:
+    """
+    Khảo sát thực tế trên các ảnh `_T.JPG` gốc của 4 nhà máy:
+      1. Bảng GSD nhiệt thực tế & kiểm chuẩn 5x5 px/cell (Phụ lục A.1 IEC TS 62446-3).
+      2. Bảng đối sánh 3 phương pháp đọc nhiệt độ (APP3 thô vs eps=0.95 vs IEC 4-param eps=0.85)
+         kèm chứng minh triệt tiêu bậc nhất sai số nhiệt độ phản xạ nền trời `reflected_temp_c`
+         khi tính hiệu số vi sai ΔT_measured = T_max - T_median_string.
+    """
+    decoder = DJIDirpDecoder()
+    sdk_deps = decoder.check_dependencies()
+    sdk_deps["sdk_dir"] = "infra/dji_tsdk"
+    print(f"[INFO] Trạng thái DJI Thermal SDK cục bộ: {sdk_deps}")
+
+    campaigns = [
+        ("TN19", "TN19_31M_T1", os.path.join(raw_uav_root, PLANT_TN19_DIR, "31M T1")),
+        ("TN19", "TN19_35M_T1", os.path.join(raw_uav_root, PLANT_TN19_DIR, "35M T1")),
+        ("TN19", "TN19_42M_T1", os.path.join(raw_uav_root, PLANT_TN19_DIR, "42M T1")),
+        ("TNDL", "TNDL_GSD3_T1_30M", os.path.join(raw_uav_root, "Thuận Nam Đức Long", "GSD3 T1")),
+        ("TNDL", "TNDL_GSD3_T2_35M", os.path.join(raw_uav_root, "Thuận Nam Đức Long", "GSD3 T2")),
+        ("BIM2", "BIM2_20M", os.path.join(raw_uav_root, "BIM2", "20M")),
+        ("BIM2", "BIM2_GSD3_T1_30M", os.path.join(raw_uav_root, "BIM2", "GSD3 T1")),
+        ("TT12", "TT12_GSD1_T1", os.path.join(raw_uav_root, "Thiên Tân", "GSD1 T1")),
+    ]
+
+    gsd_rows: List[dict] = []
+    method_rows: List[dict] = []
+    sample_for_plot = None
+
+    for plant, label, folder in campaigns:
+        res = _audit_single_campaign(
+            decoder, plant, label, folder, need_plot_sample=(label == "TN19_31M_T1" and sample_for_plot is None)
         )
-        axes[0].axis("off")
+        if res is None:
+            continue
+        gsd_row, method_row, camp_sample = res
+        gsd_rows.append(gsd_row)
+        method_rows.append(method_row)
+        if camp_sample is not None:
+            sample_for_plot = camp_sample
 
-        for ax, mat, title in zip(
-            axes[1:3],
-            [t_m2_s, t_m3_s],
-            [
-                f"(2) DJI SDK (emissivity=0.95)\nP99.8={np.percentile(t_m2_s,99.8):.1f}°C | Med={np.median(t_m2_s):.1f}°C\nΔT={np.percentile(t_m2_s,99.8)-np.median(t_m2_s):.2f}°C",
-                f"(3) DJI SDK IEC 4-Param (eps=0.85, d≤25m)\nP99.8={np.percentile(t_m3_s,99.8):.1f}°C | Med={np.median(t_m3_s):.1f}°C\nΔT={np.percentile(t_m3_s,99.8)-np.median(t_m3_s):.2f}°C",
-            ],
-        ):
-            ax.imshow(mat, cmap="inferno", vmin=vmin_cal, vmax=vmax_cal)
-            ax.set_title(title, fontsize=9, fontweight="bold")
-            ax.axis("off")
+    # Chứng minh triệt tiêu bậc nhất sai số `reflected_temp_c` bằng CHÍNH DJI Thermal SDK native (libdirp)
+    refl_sensitivity = _compute_reflection_sensitivity(decoder, sample_for_plot)
 
-        # Panel 4: Chứng minh triệt tiêu bậc nhất sai số T_refl trên ΔT
-        t_refls = [r["reflected_temp_c"] for r in refl_sensitivity]
-        t_abs = [r["t_p998_abs_c"] for r in refl_sensitivity]
-        t_dts = [r["delta_t_measured_c"] for r in refl_sensitivity]
-        ax4 = axes[3]
-        ax4.plot(t_refls, t_abs, "o-", color="#dc2626", linewidth=2, label="T_max tuyệt đối (°C)")
-        ax4.plot(t_refls, t_dts, "s-", color="#2563eb", linewidth=2, label="ΔT = T_max - T_median (°C)")
-        ax4.set_xlabel("Nhiệt độ phản xạ nền trời T_refl (°C)", fontsize=8.5)
-        ax4.set_ylabel("Nhiệt độ (°C)", fontsize=8.5)
-        ax4.set_title(
-            f"Triệt tiêu bậc nhất sai số T_refl\n|ΔT(-20°C) - ΔT(+25°C)| = {abs(t_dts[0]-t_dts[-1]):.2f}°C",
-            fontsize=9,
-            fontweight="bold",
-        )
-        ax4.grid(True, linestyle="--", alpha=0.4)
-        ax4.legend(fontsize=8)
+    # Xuất CSV bảng GSD và bảng so sánh 3 phương pháp
+    with open(os.path.join(met_dir, "thermal_gsd_audit_4plants.csv"), "w", newline="", encoding="utf-8-sig") as fh:
+        w = csv.DictWriter(fh, fieldnames=list(gsd_rows[0].keys()))
+        w.writeheader()
+        w.writerows(gsd_rows)
 
-        fig.suptitle(
-            f"Đầu việc 1.5: Đối sánh 3 Phương pháp Giải mã Nhiệt độ — {fname} (TN19, AGL={agl_s:.1f}m, Backend: {backend})",
-            fontsize=11.5,
-            fontweight="bold",
-        )
-        plt.tight_layout(rect=[0, 0, 1, 0.92])
-        comp_png = os.path.join(fig_dir, "thermal_3method_comparison.png")
-        plt.savefig(comp_png)
-        plt.close(fig)
-        print(f"[OK] Đã xuất biểu đồ so sánh 3 phương pháp: {comp_png}")
+    with open(os.path.join(met_dir, "thermal_3method_comparison.csv"), "w", newline="", encoding="utf-8-sig") as fh:
+        w = csv.DictWriter(fh, fieldnames=list(method_rows[0].keys()))
+        w.writeheader()
+        w.writerows(method_rows)
+
+    _plot_gsd_audit(gsd_rows, fig_dir)
+    _plot_3method_comparison(sample_for_plot, refl_sensitivity, fig_dir)
 
     return {
         "sdk_dependencies": sdk_deps,

@@ -127,6 +127,71 @@ def load_gt_obb_test(test_dir: Path) -> Tuple[Dict[int, Dict[str, List[np.ndarra
     return gts_by_cls, img_paths
 
 
+def _find_best_gt_match(
+    p_poly: np.ndarray,
+    g_polys: List[np.ndarray],
+    used_flags: List[bool],
+) -> Tuple[float, int]:
+    px0, py0 = float(p_poly[:, 0].min()), float(p_poly[:, 1].min())
+    px1, py1 = float(p_poly[:, 0].max()), float(p_poly[:, 1].max())
+    best_iou = 0.0
+    best_gi = -1
+    for gi, g_poly in enumerate(g_polys):
+        if used_flags[gi]:
+            continue
+        gx0, gy0 = float(g_poly[:, 0].min()), float(g_poly[:, 1].min())
+        gx1, gy1 = float(g_poly[:, 0].max()), float(g_poly[:, 1].max())
+        if px1 < gx0 or px0 > gx1 or py1 < gy0 or py0 > gy1:
+            continue
+        iou = polygon_skew_iou(p_poly, g_poly)
+        if iou > best_iou:
+            best_iou = iou
+            best_gi = gi
+    return best_iou, best_gi
+
+
+def _compute_class_curves_on_grid(
+    preds: List[Tuple[str, float, np.ndarray]],
+    gt_map: Dict[str, List[np.ndarray]],
+    iou_thresh: float,
+    conf_grid: np.ndarray,
+) -> Tuple[np.ndarray, np.ndarray]:
+    rec_row = np.zeros(len(conf_grid), dtype=np.float64)
+    f1_row = np.zeros(len(conf_grid), dtype=np.float64)
+    if not preds:
+        return rec_row, f1_row
+
+    n_gt = sum(len(v) for v in gt_map.values())
+    used = {stem: [False] * len(polys) for stem, polys in gt_map.items()}
+    tp = np.zeros(len(preds), dtype=np.float64)
+    fp = np.zeros(len(preds), dtype=np.float64)
+    scores = np.array([p[1] for p in preds], dtype=np.float64)
+
+    for i, (stem, _sc, p_poly) in enumerate(preds):
+        g_polys = gt_map.get(stem, [])
+        if not g_polys:
+            fp[i] = 1.0
+            continue
+        best_iou, best_gi = _find_best_gt_match(p_poly, g_polys, used[stem])
+        if best_iou >= iou_thresh and best_gi >= 0:
+            tp[i] = 1.0
+            used[stem][best_gi] = True
+        else:
+            fp[i] = 1.0
+
+    tp_cum = np.cumsum(tp)
+    fp_cum = np.cumsum(fp)
+    rec_c = tp_cum / float(n_gt)
+    prec_c = tp_cum / np.maximum(tp_cum + fp_cum, 1e-9)
+    f1_c = 2.0 * prec_c * rec_c / np.maximum(prec_c + rec_c, 1e-9)
+
+    ks = np.searchsorted(-scores, -conf_grid, side="right")
+    valid_mask = ks > 0
+    rec_row[valid_mask] = rec_c[ks[valid_mask] - 1]
+    f1_row[valid_mask] = f1_c[ks[valid_mask] - 1]
+    return rec_row, f1_row
+
+
 def compute_macro_skew_iou50_recall(
     preds_by_cls: Dict[int, List[Tuple[str, float, np.ndarray]]],
     gts_by_cls: Dict[int, Dict[str, List[np.ndarray]]],
@@ -145,87 +210,55 @@ def compute_macro_skew_iou50_recall(
     f1_grid = np.zeros((len(active_classes), len(conf_grid)), dtype=np.float64)
 
     for c_idx, cid in enumerate(active_classes):
-        gt_map = gts_by_cls[cid]
-        n_gt = sum(len(v) for v in gt_map.values())
         preds = sorted(preds_by_cls.get(cid, []), key=lambda x: x[1], reverse=True)
-        if not preds:
-            continue
-
-        used = {stem: [False] * len(polys) for stem, polys in gt_map.items()}
-        tp = np.zeros(len(preds), dtype=np.float64)
-        fp = np.zeros(len(preds), dtype=np.float64)
-        scores = np.array([p[1] for p in preds], dtype=np.float64)
-
-        for i, (stem, _sc, p_poly) in enumerate(preds):
-            g_polys = gt_map.get(stem, [])
-            if not g_polys:
-                fp[i] = 1.0
-                continue
-            px0, py0 = float(p_poly[:, 0].min()), float(p_poly[:, 1].min())
-            px1, py1 = float(p_poly[:, 0].max()), float(p_poly[:, 1].max())
-            best_iou = 0.0
-            best_gi = -1
-            for gi, g_poly in enumerate(g_polys):
-                if used[stem][gi]:
-                    continue
-                gx0, gy0 = float(g_poly[:, 0].min()), float(g_poly[:, 1].min())
-                gx1, gy1 = float(g_poly[:, 0].max()), float(g_poly[:, 1].max())
-                if px1 < gx0 or px0 > gx1 or py1 < gy0 or py0 > gy1:
-                    continue
-                iou = polygon_skew_iou(p_poly, g_poly)
-                if iou > best_iou:
-                    best_iou = iou
-                    best_gi = gi
-            if best_iou >= iou_thresh and best_gi >= 0:
-                tp[i] = 1.0
-                used[stem][best_gi] = True
-            else:
-                fp[i] = 1.0
-
-        tp_cum = np.cumsum(tp)
-        fp_cum = np.cumsum(fp)
-        rec_c = tp_cum / float(n_gt)
-        prec_c = tp_cum / np.maximum(tp_cum + fp_cum, 1e-9)
-        f1_c = 2.0 * prec_c * rec_c / np.maximum(prec_c + rec_c, 1e-9)
-
-        ks = np.searchsorted(-scores, -conf_grid, side="right")
-        valid_mask = ks > 0
-        rec_grid[c_idx, valid_mask] = rec_c[ks[valid_mask] - 1]
-        f1_grid[c_idx, valid_mask] = f1_c[ks[valid_mask] - 1]
+        rec_grid[c_idx], f1_grid[c_idx] = _compute_class_curves_on_grid(
+            preds, gts_by_cls[cid], iou_thresh, conf_grid
+        )
 
     best_j = int(np.argmax(f1_grid.mean(axis=0)))
     return round(100.0 * float(rec_grid[:, best_j].mean()), 2)
 
 
-def eval_non_obb_skew_recalls(device: str) -> Dict[str, float]:
-    gts_by_cls, img_paths = load_gt_obb_test(AI2B_SUBSET_DS / "test")
-    out: Dict[str, float] = {}
-    if str(device) == "cpu":
-        torch.set_num_threads(max(4, os.cpu_count() or 4))
+def _eval_ultralytics_hbb_model(
+    model_cls,
+    weights_path: Path,
+    img_paths: List[Path],
+    gts_by_cls: Dict[int, Dict[str, List[np.ndarray]]],
+    device: str,
+) -> float:
+    model = model_cls(str(weights_path))
+    preds: Dict[int, List[Tuple[str, float, np.ndarray]]] = defaultdict(list)
+    stream = model.predict(
+        source=[str(p) for p in img_paths],
+        imgsz=640,
+        batch=16,
+        conf=0.05,
+        max_det=300,
+        device=device,
+        stream=True,
+        verbose=False,
+    )
+    for img_p, res in zip(img_paths, stream):
+        if res.boxes is None or len(res.boxes) == 0:
+            continue
+        for b, cf, cid in zip(
+            res.boxes.xyxy.cpu().numpy(),
+            res.boxes.conf.cpu().numpy(),
+            res.boxes.cls.cpu().numpy().astype(int),
+        ):
+            x1, y1, x2, y2 = float(b[0]), float(b[1]), float(b[2]), float(b[3])
+            preds[int(cid)].append((img_p.stem, float(cf), np.array([[x1, y1], [x2, y1], [x2, y2], [x1, y2]], dtype=np.float32)))
+    score = compute_macro_skew_iou50_recall(preds, gts_by_cls)
+    del model
+    return score
 
-    # 1. Họ 1: YOLOv8s-HBB
-    print("  [1/3] Đang suy luận YOLOv8s-HBB trên 147 ảnh Subset Test...", flush=True)
-    m_hbb = YOLO(str(RUNS_AI2B_AB / "fam1_yv8s_hbb/weights/best.pt"))
-    preds_hbb: Dict[int, List[Tuple[str, float, np.ndarray]]] = defaultdict(list)
-    for img_p, res in zip(
-        img_paths,
-        m_hbb.predict(source=[str(p) for p in img_paths], imgsz=640, batch=16, conf=0.05, max_det=300, device=device, stream=True, verbose=False),
-    ):
-        if res.boxes is not None and len(res.boxes) > 0:
-            for b, cf, cid in zip(
-                res.boxes.xyxy.cpu().numpy(),
-                res.boxes.conf.cpu().numpy(),
-                res.boxes.cls.cpu().numpy().astype(int),
-            ):
-                x1, y1, x2, y2 = float(b[0]), float(b[1]), float(b[2]), float(b[3])
-                preds_hbb[int(cid)].append((img_p.stem, float(cf), np.array([[x1, y1], [x2, y1], [x2, y2], [x1, y2]], dtype=np.float32)))
-    out["fam1_yv8s_hbb"] = compute_macro_skew_iou50_recall(preds_hbb, gts_by_cls)
-    del m_hbb
-    print(f"    -> YOLOv8s-HBB Macro Skew-IoU@50 Recall = {out['fam1_yv8s_hbb']:.2f}%", flush=True)
 
-    # 2. Họ 2: RetinaNet R50-FPN v2
-    print("  [2/3] Đang suy luận RetinaNet R50-FPN v2 trên 147 ảnh Subset Test...", flush=True)
-    ret_pth = RUNS_AI2B_AB / "fam2_retinanet/retinanet_best.pth"
+def _eval_retinanet_hbb_model(
+    ret_pth: Path,
+    img_paths: List[Path],
+    gts_by_cls: Dict[int, Dict[str, List[np.ndarray]]],
+    device: str,
+) -> float:
     t_dev = torch.device("cuda:0" if str(device) != "cpu" and torch.cuda.is_available() else "cpu")
     ret_model = torchvision.models.detection.retinanet_resnet50_fpn_v2(
         weights=None,
@@ -245,48 +278,69 @@ def eval_non_obb_skew_recalls(device: str) -> Dict[str, float]:
     with torch.no_grad():
         for i0 in range(0, len(img_paths), b_step):
             chunk = img_paths[i0 : i0 + b_step]
-            inps = []
-            metas = []
-            for img_p in chunk:
-                bgr = cv2.imread(str(img_p))
-                orig_h, orig_w = bgr.shape[:2]
-                rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
-                scale = 640.0 / float(max(orig_h, orig_w))
-                nh, nw = int(round(orig_h * scale)), int(round(orig_w * scale))
-                if (nh, nw) != (orig_h, orig_w):
-                    rgb = cv2.resize(rgb, (nw, nh), interpolation=cv2.INTER_LINEAR)
-                sx, sy = float(orig_w) / float(nw), float(orig_h) / float(nh)
-                inps.append((torch.from_numpy(rgb).permute(2, 0, 1).float() / 255.0).to(t_dev))
-                metas.append((img_p.stem, sx, sy))
+            inps, metas = _prepare_retinanet_batch(chunk, t_dev)
             dets = ret_model(inps)
-            for (stem, sx, sy), det in zip(metas, dets):
-                for box, sc, lb in zip(det["boxes"].cpu().numpy(), det["scores"].cpu().numpy(), det["labels"].cpu().numpy() - 1):
-                    if sc < 0.05 or lb < 0 or lb >= 4:
-                        continue
-                    x1, y1, x2, y2 = float(box[0] * sx), float(box[1] * sy), float(box[2] * sx), float(box[3] * sy)
-                    preds_ret[int(lb)].append((stem, float(sc), np.array([[x1, y1], [x2, y1], [x2, y2], [x1, y2]], dtype=np.float32)))
-    out["fam2_retinanet"] = compute_macro_skew_iou50_recall(preds_ret, gts_by_cls)
+            _collect_retinanet_preds(metas, dets, preds_ret)
+    score = compute_macro_skew_iou50_recall(preds_ret, gts_by_cls)
     del ret_model
+    return score
+
+
+def _prepare_retinanet_batch(chunk: List[Path], t_dev: torch.device):
+    inps = []
+    metas = []
+    for img_p in chunk:
+        bgr = cv2.imread(str(img_p))
+        orig_h, orig_w = bgr.shape[:2]
+        rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+        scale = 640.0 / float(max(orig_h, orig_w))
+        nh, nw = int(round(orig_h * scale)), int(round(orig_w * scale))
+        if (nh, nw) != (orig_h, orig_w):
+            rgb = cv2.resize(rgb, (nw, nh), interpolation=cv2.INTER_LINEAR)
+        sx, sy = float(orig_w) / float(nw), float(orig_h) / float(nh)
+        inps.append((torch.from_numpy(rgb).permute(2, 0, 1).float() / 255.0).to(t_dev))
+        metas.append((img_p.stem, sx, sy))
+    return inps, metas
+
+
+def _collect_retinanet_preds(
+    metas: List[Tuple[str, float, float]],
+    dets: List[dict],
+    preds_ret: Dict[int, List[Tuple[str, float, np.ndarray]]],
+) -> None:
+    for (stem, sx, sy), det in zip(metas, dets):
+        for box, sc, lb in zip(det["boxes"].cpu().numpy(), det["scores"].cpu().numpy(), det["labels"].cpu().numpy() - 1):
+            if sc < 0.05 or lb < 0 or lb >= 4:
+                continue
+            x1, y1, x2, y2 = float(box[0] * sx), float(box[1] * sy), float(box[2] * sx), float(box[3] * sy)
+            preds_ret[int(lb)].append((stem, float(sc), np.array([[x1, y1], [x2, y1], [x2, y2], [x1, y2]], dtype=np.float32)))
+
+
+def eval_non_obb_skew_recalls(device: str) -> Dict[str, float]:
+    gts_by_cls, img_paths = load_gt_obb_test(AI2B_SUBSET_DS / "test")
+    out: Dict[str, float] = {}
+    if str(device) == "cpu":
+        torch.set_num_threads(max(4, os.cpu_count() or 4))
+
+    # 1. Họ 1: YOLOv8s-HBB
+    print("  [1/3] Đang suy luận YOLOv8s-HBB trên 147 ảnh Subset Test...", flush=True)
+    out["fam1_yv8s_hbb"] = _eval_ultralytics_hbb_model(
+        YOLO, RUNS_AI2B_AB / "fam1_yv8s_hbb/weights/best.pt", img_paths, gts_by_cls, device
+    )
+    print(f"    -> YOLOv8s-HBB Macro Skew-IoU@50 Recall = {out['fam1_yv8s_hbb']:.2f}%", flush=True)
+
+    # 2. Họ 2: RetinaNet R50-FPN v2
+    print("  [2/3] Đang suy luận RetinaNet R50-FPN v2 trên 147 ảnh Subset Test...", flush=True)
+    out["fam2_retinanet"] = _eval_retinanet_hbb_model(
+        RUNS_AI2B_AB / "fam2_retinanet/retinanet_best.pth", img_paths, gts_by_cls, device
+    )
     print(f"    -> RetinaNet Macro Skew-IoU@50 Recall = {out['fam2_retinanet']:.2f}%", flush=True)
 
     # 3. Họ 3: RT-DETR-L
     print("  [3/3] Đang suy luận RT-DETR-L trên 147 ảnh Subset Test...", flush=True)
-    m_detr = RTDETR(str(RUNS_AI2B_AB / "fam3_rtdetr_l/weights/best.pt"))
-    preds_detr: Dict[int, List[Tuple[str, float, np.ndarray]]] = defaultdict(list)
-    for img_p, res in zip(
-        img_paths,
-        m_detr.predict(source=[str(p) for p in img_paths], imgsz=640, batch=16, conf=0.05, max_det=300, device=device, stream=True, verbose=False),
-    ):
-        if res.boxes is not None and len(res.boxes) > 0:
-            for b, cf, cid in zip(
-                res.boxes.xyxy.cpu().numpy(),
-                res.boxes.conf.cpu().numpy(),
-                res.boxes.cls.cpu().numpy().astype(int),
-            ):
-                x1, y1, x2, y2 = float(b[0]), float(b[1]), float(b[2]), float(b[3])
-                preds_detr[int(cid)].append((img_p.stem, float(cf), np.array([[x1, y1], [x2, y1], [x2, y2], [x1, y2]], dtype=np.float32)))
-    out["fam3_rtdetr_l"] = compute_macro_skew_iou50_recall(preds_detr, gts_by_cls)
-    del m_detr
+    out["fam3_rtdetr_l"] = _eval_ultralytics_hbb_model(
+        RTDETR, RUNS_AI2B_AB / "fam3_rtdetr_l/weights/best.pt", img_paths, gts_by_cls, device
+    )
     print(f"    -> RT-DETR-L Macro Skew-IoU@50 Recall = {out['fam3_rtdetr_l']:.2f}%", flush=True)
 
     print(f"[OK] Đã đo chuẩn hóa Macro Skew-IoU@50 Recall cho 3 mô hình không xoay: {out}", flush=True)
@@ -298,8 +352,7 @@ def update_ai2b_csv_tables(non_obb_skew: Dict[str, float]) -> Tuple[List[dict], 
     ab_csv = MET_DIR / "task2_3_ai2b_4families_and_init_ablation.csv"
     raw_ab_rows: List[dict] = []
     with ab_csv.open("r", encoding="utf-8-sig") as fh:
-        for r in csv.DictReader(fh):
-            raw_ab_rows.append(r)
+        raw_ab_rows.extend(csv.DictReader(fh))
 
     new_ab_rows: List[dict] = []
     for r in raw_ab_rows:
@@ -351,8 +404,7 @@ def update_ai2b_csv_tables(non_obb_skew: Dict[str, float]) -> Tuple[List[dict], 
     alt_csv = MET_DIR / "task2_3_ai2b_full_4class_altitude_metrics.csv"
     raw_alt_rows: List[dict] = []
     with alt_csv.open("r", encoding="utf-8-sig") as fh:
-        for r in csv.DictReader(fh):
-            raw_alt_rows.append(r)
+        raw_alt_rows.extend(csv.DictReader(fh))
 
     tier_rename = {
         "CrossPlant_39M_TT12": "HardAGC_39M_TT12",
@@ -595,7 +647,7 @@ def main() -> None:
         print(f"[CACHE] Dùng lại kết quả Macro Skew-IoU@50 Recall đã kiểm định: {non_obb_skew}", flush=True)
     else:
         non_obb_skew = eval_non_obb_skew_recalls(device=args.device)
-    ab_rows, alt_rows = update_ai2b_csv_tables(non_obb_skew)
+    ab_rows, _ = update_ai2b_csv_tables(non_obb_skew)
 
     plot_ai2b_4families_benchmark(ab_rows, FIG_DIR / "ai2b_4families_benchmark_chart.png")
     pred_proof = plot_ai2b_multialtitude_test_predictions(FIG_DIR / "ai2b_multialtitude_test_predictions.png", device=args.device)

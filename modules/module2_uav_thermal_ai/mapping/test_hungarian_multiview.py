@@ -158,8 +158,10 @@ def test_hungarian_dummy_columns_never_force_invalid_match_and_respect_qc_gates(
     res = matcher.match_frame("TN19", dets)
     assert res.n_matched == 1
     assert res.n_unmatched == 1
-    assert res.matches[0].is_matched and res.matches[0].module_id == cands[0].module_id
-    assert not res.matches[1].is_matched and res.matches[1].qc_status == "PENDING_QC"
+    assert res.matches[0].is_matched
+    assert res.matches[0].module_id == cands[0].module_id
+    assert not res.matches[1].is_matched
+    assert res.matches[1].qc_status == "PENDING_QC"
 
     # Kiểm tra cổng Aisle-Intrusion > 8% tự động đẩy toàn bộ khung sang PENDING_QC
     res_aisle = matcher.match_frame("TN19", [dets[0]], frame_aisle_intrusion_rate=0.11)
@@ -299,33 +301,36 @@ def test_dynamic_ironbow_and_radiometric_fault_temperature_extraction():
     assert abs(dt - 22.0) < 1.0
 
 
+def _read_dsn_from_dotenv() -> str | None:
+    env_path = REPO_ROOT / ".env"
+    if not env_path.exists():
+        return None
+    kv: dict[str, str] = {}
+    for raw_line in env_path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if line and not line.startswith("#") and "=" in line:
+            k, v = line.split("=", 1)
+            kv[k.strip()] = v.strip().strip('"').strip("'")
+    if "POSTGRES_PASSWORD" not in kv:
+        return None
+    user = kv.get("POSTGRES_USER", "solargis")
+    pw = kv["POSTGRES_PASSWORD"]
+    port = kv.get("POSTGRES_PORT", "5433")
+    db = kv.get("POSTGRES_DB", "solargis_db")
+    return f"postgresql://{user}:{pw}@localhost:{port}/{db}"
+
+
 def _get_live_postgis_dsn() -> str | None:
-    dsn = os.environ.get("TEST_DATABASE_URL") or os.environ.get("DATABASE_URL")
-    if not dsn:
-        env_path = REPO_ROOT / ".env"
-        if env_path.exists():
-            kv = {}
-            for line in env_path.read_text(encoding="utf-8").splitlines():
-                line = line.strip()
-                if line and not line.startswith("#") and "=" in line:
-                    k, v = line.split("=", 1)
-                    kv[k.strip()] = v.strip().strip('"').strip("'")
-            if "POSTGRES_PASSWORD" in kv:
-                user = kv.get("POSTGRES_USER", "solargis")
-                pw = kv["POSTGRES_PASSWORD"]
-                port = kv.get("POSTGRES_PORT", "5433")
-                db = kv.get("POSTGRES_DB", "solargis_db")
-                dsn = f"postgresql://{user}:{pw}@localhost:{port}/{db}"
+    dsn = os.environ.get("TEST_DATABASE_URL") or os.environ.get("DATABASE_URL") or _read_dsn_from_dotenv()
     if not dsn:
         return None
     try:
         import psycopg
 
-        with psycopg.connect(dsn, connect_timeout=2) as conn:
-            with conn.cursor() as cur:
-                cur.execute("SELECT 1 FROM pg_trigger WHERE tgname = 'trg_sync_module_health_after_inspection'")
-                if cur.fetchone() is None:
-                    return None
+        with psycopg.connect(dsn, connect_timeout=2) as conn, conn.cursor() as cur:
+            cur.execute("SELECT 1 FROM pg_trigger WHERE tgname = 'trg_sync_module_health_after_inspection'")
+            if cur.fetchone() is None:
+                return None
         return dsn
     except Exception:
         return None

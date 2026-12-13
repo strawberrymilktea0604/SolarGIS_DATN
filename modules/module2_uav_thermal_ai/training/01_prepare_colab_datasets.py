@@ -58,6 +58,12 @@ THERMAL_CLASS_NAMES = {
     3: "ModuleOpenCircuit",
 }
 
+IMAGE_EXTENSIONS = (".jpg", ".jpeg", ".png")
+BANNER_LINE = "=" * 65
+TRAIN_IMAGES_REL = "train/images"
+VALID_IMAGES_REL = "valid/images"
+TEST_IMAGES_REL = "test/images"
+
 
 @dataclass
 class OBBPatchDonor:
@@ -88,7 +94,6 @@ def compute_ironbow_luminance(bgr: np.ndarray) -> np.ndarray:
 def estimate_healthy_panel_luminance(bgr_img: np.ndarray) -> float:
     """Ước lượng độ chói Ironbow trung vị của bề mặt kính tấm pin bình thường trên khung hình."""
     y = compute_ironbow_luminance(bgr_img)
-    b = bgr_img[:, :, 0].astype(np.float32)
     g = bgr_img[:, :, 1].astype(np.float32)
     r = bgr_img[:, :, 2].astype(np.float32)
     # Loại bỏ viền đen (Y <= 32) và nền đất trống/điểm nóng bão hòa (G > 145 & R > 205)
@@ -110,7 +115,7 @@ def build_empirical_ironbow_lut(train_img_dir: Path, max_sample_imgs: int = 80) 
     """
     img_paths = [
         p for p in sorted(train_img_dir.glob("*"))
-        if p.suffix.lower() in (".jpg", ".jpeg", ".png")
+        if p.suffix.lower() in IMAGE_EXTENSIONS
     ]
     if len(img_paths) > max_sample_imgs:
         step = max(1, len(img_paths) // max_sample_imgs)
@@ -146,7 +151,7 @@ def build_empirical_ironbow_lut(train_img_dir: Path, max_sample_imgs: int = 80) 
         lut[255] = np.array([225, 255, 255], dtype=np.uint8)
         filled_mask[255] = True
 
-    valid_idx = np.where(filled_mask)[0]
+    valid_idx = np.nonzero(filled_mask)[0]
     all_idx = np.arange(256)
     for c in range(3):
         lut[:, c] = np.interp(all_idx, valid_idx, lut[valid_idx, c].astype(np.float32)).round().astype(np.uint8)
@@ -320,6 +325,92 @@ def canonicalize_rect_corners_long_short(pts: np.ndarray) -> Tuple[np.ndarray, f
     return canon, long_side, short_side, long_ang
 
 
+def _extract_donors_from_image(
+    img_p: Path,
+    lbl_p: Path,
+    meta_by_filename: Dict[str, dict],
+    target_classes: Tuple[int, ...],
+    donors: Dict[int, List[OBBPatchDonor]],
+) -> None:
+    raw_txt = lbl_p.read_text(encoding="utf-8").strip()
+    if not raw_txt:
+        return
+    has_target = any(int(line.split()[0]) in target_classes for line in raw_txt.splitlines() if len(line.split()) == 9)
+    if not has_target:
+        return
+
+    img = cv2.imread(str(img_p))
+    if img is None:
+        return
+    h, w = img.shape[:2]
+    src_panel_y = estimate_healthy_panel_luminance(img)
+    items = parse_yolo_obb_file(lbl_p, w, h)
+    meta = meta_by_filename.get(img_p.name, {})
+    plant_code = meta.get("plant_code", "TN19")
+    cam_model = meta.get("uav_camera_model", "DJI_ZH20T")
+    agl_m = float(meta.get("recorded_agl_m", 35.0))
+
+    for cls_id, pts in items:
+        if cls_id not in target_classes:
+            continue
+        donor = _build_donor_from_obb(img, img_p.stem, cls_id, pts, w, h, plant_code, cam_model, agl_m, src_panel_y)
+        if donor is not None:
+            donors[cls_id].append(donor)
+
+
+def _build_donor_from_obb(
+    img: np.ndarray,
+    src_stem: str,
+    cls_id: int,
+    pts: np.ndarray,
+    w: int,
+    h: int,
+    plant_code: str,
+    cam_model: str,
+    agl_m: float,
+    src_panel_y: float,
+) -> Optional[OBBPatchDonor]:
+    nx = pts[:, 0] / float(w)
+    ny = pts[:, 1] / float(h)
+    if nx.min() < 0.015 or nx.max() > 0.985 or ny.min() < 0.015 or ny.max() > 0.985:
+        return None
+
+    canon_pts, long_s, short_s, _ = canonicalize_rect_corners_long_short(pts)
+    if short_s < 10.0 or long_s < 16.0:
+        return None
+
+    pad = 6
+    x0 = max(0, int(math.floor(canon_pts[:, 0].min())) - pad)
+    y0 = max(0, int(math.floor(canon_pts[:, 1].min())) - pad)
+    x1 = min(w, int(math.ceil(canon_pts[:, 0].max())) + pad)
+    y1 = min(h, int(math.ceil(canon_pts[:, 1].max())) + pad)
+    if (x1 - x0) < 8 or (y1 - y0) < 8:
+        return None
+
+    patch_bgr = img[y0:y1, x0:x1].copy()
+    local_pts = canon_pts - np.array([[x0, y0]], dtype=np.float32)
+
+    mask = np.zeros((y1 - y0, x1 - x0), dtype=np.uint8)
+    cv2.fillConvexPoly(mask, np.round(local_pts).astype(np.int32), 255)
+    alpha = cv2.GaussianBlur(mask.astype(np.float32) / 255.0, (5, 5), 1.4)
+    core_mask = cv2.erode(mask, np.ones((3, 3), np.uint8), iterations=1)
+    alpha[core_mask > 0] = 1.0
+
+    return OBBPatchDonor(
+        cls_id=cls_id,
+        src_stem=src_stem,
+        plant_code=plant_code,
+        camera_model=cam_model,
+        agl_m=agl_m,
+        src_panel_y=src_panel_y,
+        patch_bgr=patch_bgr,
+        patch_alpha=alpha,
+        local_corners_px=local_pts,
+        box_w_px=long_s,
+        box_h_px=short_s,
+    )
+
+
 def extract_rare_class_donors(
     train_img_dir: Path,
     train_lbl_dir: Path,
@@ -338,79 +429,13 @@ def extract_rare_class_donors(
         rng = random.Random(SEED)
 
     donors: Dict[int, List[OBBPatchDonor]] = {c: [] for c in target_classes}
-    img_paths = sorted(train_img_dir.glob("*"))
-
-    for img_p in img_paths:
-        if img_p.suffix.lower() not in (".jpg", ".jpeg", ".png"):
+    for img_p in sorted(train_img_dir.glob("*")):
+        if img_p.suffix.lower() not in IMAGE_EXTENSIONS:
             continue
         lbl_p = train_lbl_dir / f"{img_p.stem}.txt"
         if not lbl_p.exists():
             continue
-
-        raw_txt = lbl_p.read_text(encoding="utf-8").strip()
-        if not raw_txt:
-            continue
-        has_target = any(int(line.split()[0]) in target_classes for line in raw_txt.splitlines() if len(line.split()) == 9)
-        if not has_target:
-            continue
-
-        img = cv2.imread(str(img_p))
-        if img is None:
-            continue
-        h, w = img.shape[:2]
-        src_panel_y = estimate_healthy_panel_luminance(img)
-        items = parse_yolo_obb_file(lbl_p, w, h)
-        meta = meta_by_filename.get(img_p.name, {})
-        plant_code = meta.get("plant_code", "TN19")
-        cam_model = meta.get("uav_camera_model", "DJI_ZH20T")
-        agl_m = float(meta.get("recorded_agl_m", 35.0))
-
-        for cls_id, pts in items:
-            if cls_id not in target_classes:
-                continue
-            # Lọc bỏ hộp chạm viền ảnh
-            nx = pts[:, 0] / float(w)
-            ny = pts[:, 1] / float(h)
-            if nx.min() < 0.015 or nx.max() > 0.985 or ny.min() < 0.015 or ny.max() > 0.985:
-                continue
-
-            canon_pts, long_s, short_s, _ = canonicalize_rect_corners_long_short(pts)
-            if short_s < 10.0 or long_s < 16.0:
-                continue
-
-            pad = 6
-            x0 = max(0, int(math.floor(canon_pts[:, 0].min())) - pad)
-            y0 = max(0, int(math.floor(canon_pts[:, 1].min())) - pad)
-            x1 = min(w, int(math.ceil(canon_pts[:, 0].max())) + pad)
-            y1 = min(h, int(math.ceil(canon_pts[:, 1].max())) + pad)
-            if (x1 - x0) < 8 or (y1 - y0) < 8:
-                continue
-
-            patch_bgr = img[y0:y1, x0:x1].copy()
-            local_pts = canon_pts - np.array([[x0, y0]], dtype=np.float32)
-
-            mask = np.zeros((y1 - y0, x1 - x0), dtype=np.uint8)
-            cv2.fillConvexPoly(mask, np.round(local_pts).astype(np.int32), 255)
-            alpha = cv2.GaussianBlur(mask.astype(np.float32) / 255.0, (5, 5), 1.4)
-            # Giữ phần lõi bên trong tấm pin đậm đặc 1.0, chỉ làm mềm 2-3px rìa ngoài
-            core_mask = cv2.erode(mask, np.ones((3, 3), np.uint8), iterations=1)
-            alpha[core_mask > 0] = 1.0
-
-            donors[cls_id].append(
-                OBBPatchDonor(
-                    cls_id=cls_id,
-                    src_stem=img_p.stem,
-                    plant_code=plant_code,
-                    camera_model=cam_model,
-                    agl_m=agl_m,
-                    src_panel_y=src_panel_y,
-                    patch_bgr=patch_bgr,
-                    patch_alpha=alpha,
-                    local_corners_px=local_pts,
-                    box_w_px=long_s,
-                    box_h_px=short_s,
-                )
-            )
+        _extract_donors_from_image(img_p, lbl_p, meta_by_filename, target_classes, donors)
 
     if len(donors.get(1, [])) > max_multihotspot_donors:
         donors[1] = rng.sample(donors[1], max_multihotspot_donors)
@@ -492,20 +517,20 @@ def _warp_and_blend_calibrated_donor(
     if bw_sub <= 2 or bh_sub <= 2:
         return False
 
-    M_sub = M.copy()
-    M_sub[0, 2] -= float(bx0)
-    M_sub[1, 2] -= float(by0)
+    m_sub = M.copy()
+    m_sub[0, 2] -= float(bx0)
+    m_sub[1, 2] -= float(by0)
 
     warped_bgr = cv2.warpAffine(
         donor.patch_bgr,
-        M_sub,
+        m_sub,
         (bw_sub, bh_sub),
         flags=cv2.INTER_LINEAR,
         borderMode=cv2.BORDER_REPLICATE,
     )
     warped_alpha = cv2.warpAffine(
         donor.patch_alpha,
-        M_sub,
+        m_sub,
         (bw_sub, bh_sub),
         flags=cv2.INTER_LINEAR,
         borderMode=cv2.BORDER_CONSTANT,
@@ -539,6 +564,91 @@ def _warp_and_blend_calibrated_donor(
     dst_img[by0:by1, bx0:bx1] = np.clip(blended, 0.0, 255.0).astype(np.uint8)
     assert max_orthogonal_angle_deviation_deg(dst_pts) < 1e-2, "Vi phạm góc vuông 90° OBB!"
     return True
+
+
+def _build_paste_candidate_centers(
+    existing_items: List[Tuple[int, np.ndarray]],
+    dst_long: float,
+    dst_short: float,
+    u_vec: np.ndarray,
+    v_vec: np.ndarray,
+    w: int,
+    h: int,
+    max_trials: int,
+    rng: random.Random,
+) -> List[Tuple[float, float]]:
+    candidate_centers: List[Tuple[float, float]] = []
+    if existing_items:
+        anchor_centers = [pts.mean(axis=0) for _, pts in existing_items]
+        for _ in range(max_trials // 2 + 12):
+            ac = anchor_centers[rng.randrange(len(anchor_centers))]
+            k_col = rng.choice([-6, -5, -4, -3, -2, 2, 3, 4, 5, 6])
+            m_row = rng.choice([0, 0, -1, 1])
+            step_v = float(k_col) * dst_short * float(rng.uniform(1.03, 1.07))
+            step_u = float(m_row) * dst_long * float(rng.uniform(1.01, 1.05))
+            pos = ac + step_v * v_vec + step_u * u_vec
+            candidate_centers.append((float(pos[0] + rng.uniform(-1.2, 1.2)), float(pos[1] + rng.uniform(-1.2, 1.2))))
+
+    while len(candidate_centers) < max_trials:
+        candidate_centers.append((float(rng.uniform(0.14 * w, 0.86 * w)), float(rng.uniform(0.14 * h, 0.86 * h))))
+    return candidate_centers
+
+
+def _find_valid_cluster_slots(
+    dst_img: np.ndarray,
+    base_c: np.ndarray,
+    req_k: int,
+    col_pitch: float,
+    v_vec: np.ndarray,
+    dst_long: float,
+    dst_short: float,
+    dst_ang: float,
+    w: int,
+    h: int,
+    expanded_existing: List[np.ndarray],
+) -> Optional[List[Tuple[np.ndarray, float]]]:
+    slot_specs: List[Tuple[np.ndarray, float]] = []
+    for j in range(req_k):
+        cj = base_c + float(j) * col_pitch * v_vec
+        pts_j = build_oriented_rect_points(float(cj[0]), float(cj[1]), dst_long, dst_short, dst_ang)
+        if (
+            pts_j[:, 0].min() < 4.0
+            or pts_j[:, 0].max() > (w - 5.0)
+            or pts_j[:, 1].min() < 4.0
+            or pts_j[:, 1].max() > (h - 5.0)
+        ):
+            return None
+
+        exp_j = expand_polygon_from_center(pts_j, scale=1.08)
+        if any(polygons_intersect(exp_j, ex_poly) for ex_poly in expanded_existing):
+            return None
+
+        ok_surf, panel_y = is_valid_ironbow_panel_surface(dst_img, pts_j)
+        if not ok_surf:
+            return None
+        slot_specs.append((pts_j, panel_y))
+    return slot_specs if len(slot_specs) >= req_k else None
+
+
+def _apply_cluster_paste(
+    dst_img: np.ndarray,
+    slot_specs: List[Tuple[np.ndarray, float]],
+    lead_donor: OBBPatchDonor,
+    donors_pool: Sequence[OBBPatchDonor],
+    ironbow_lut: np.ndarray,
+    rng: random.Random,
+    np_rng: np.random.Generator,
+    existing_items: List[Tuple[int, np.ndarray]],
+    expanded_existing: List[np.ndarray],
+) -> int:
+    pasted_now = 0
+    for j, (pts_j, panel_y) in enumerate(slot_specs):
+        d_j = lead_donor if j == 0 else rng.choice(donors_pool)
+        if _warp_and_blend_calibrated_donor(dst_img, pts_j, panel_y, d_j, ironbow_lut, np_rng):
+            existing_items.append((d_j.cls_id, pts_j))
+            expanded_existing.append(expand_polygon_from_center(pts_j, scale=1.14))
+            pasted_now += 1
+    return pasted_now
 
 
 def paste_obb_donor_onto_image(
@@ -577,21 +687,9 @@ def paste_obb_donor_onto_image(
     u_vec = np.array([math.cos(rad), math.sin(rad)], dtype=np.float32)    # trục cạnh dài tấm pin
     v_vec = np.array([-math.sin(rad), math.cos(rad)], dtype=np.float32)   # trục kéo dài của hàng pin
 
-    candidate_centers: List[Tuple[float, float]] = []
-    if existing_items:
-        anchor_centers = [pts.mean(axis=0) for _, pts in existing_items]
-        for _ in range(max_trials // 2 + 12):
-            ac = anchor_centers[rng.randrange(len(anchor_centers))]
-            k_col = rng.choice([-6, -5, -4, -3, -2, 2, 3, 4, 5, 6])
-            m_row = rng.choice([0, 0, -1, 1])
-            step_v = float(k_col) * dst_short * float(rng.uniform(1.03, 1.07))
-            step_u = float(m_row) * dst_long * float(rng.uniform(1.01, 1.05))
-            pos = ac + step_v * v_vec + step_u * u_vec
-            candidate_centers.append((float(pos[0] + rng.uniform(-1.2, 1.2)), float(pos[1] + rng.uniform(-1.2, 1.2))))
-
-    while len(candidate_centers) < max_trials:
-        candidate_centers.append((float(rng.uniform(0.14 * w, 0.86 * w)), float(rng.uniform(0.14 * h, 0.86 * h))))
-
+    candidate_centers = _build_paste_candidate_centers(
+        existing_items, dst_long, dst_short, u_vec, v_vec, w, h, max_trials, rng
+    )
     expanded_existing = [expand_polygon_from_center(pts, scale=1.14) for _, pts in existing_items]
     col_pitch = dst_short * float(rng.uniform(1.03, 1.07))
 
@@ -599,43 +697,15 @@ def paste_obb_donor_onto_image(
     target_sizes = [cluster_size, 1] if cluster_size > 1 else [1]
     for req_k in target_sizes:
         for cx, cy in candidate_centers[:max_trials]:
-            base_c = np.array([cx, cy], dtype=np.float32)
-            slot_specs: List[Tuple[np.ndarray, float]] = []
-            valid_cluster = True
-
-            for j in range(req_k):
-                cj = base_c + float(j) * col_pitch * v_vec
-                pts_j = build_oriented_rect_points(float(cj[0]), float(cj[1]), dst_long, dst_short, dst_ang)
-                if (
-                    pts_j[:, 0].min() < 4.0
-                    or pts_j[:, 0].max() > (w - 5.0)
-                    or pts_j[:, 1].min() < 4.0
-                    or pts_j[:, 1].max() > (h - 5.0)
-                ):
-                    valid_cluster = False
-                    break
-
-                exp_j = expand_polygon_from_center(pts_j, scale=1.08)
-                if any(polygons_intersect(exp_j, ex_poly) for ex_poly in expanded_existing):
-                    valid_cluster = False
-                    break
-
-                ok_surf, panel_y = is_valid_ironbow_panel_surface(dst_img, pts_j)
-                if not ok_surf:
-                    valid_cluster = False
-                    break
-                slot_specs.append((pts_j, panel_y))
-
-            if not valid_cluster or len(slot_specs) < req_k:
+            slot_specs = _find_valid_cluster_slots(
+                dst_img, np.array([cx, cy], dtype=np.float32), req_k, col_pitch,
+                v_vec, dst_long, dst_short, dst_ang, w, h, expanded_existing,
+            )
+            if slot_specs is None:
                 continue
-
-            pasted_now = 0
-            for j, (pts_j, panel_y) in enumerate(slot_specs):
-                d_j = lead_donor if j == 0 else rng.choice(donors_pool)
-                if _warp_and_blend_calibrated_donor(dst_img, pts_j, panel_y, d_j, ironbow_lut, np_rng):
-                    existing_items.append((d_j.cls_id, pts_j))
-                    expanded_existing.append(expand_polygon_from_center(pts_j, scale=1.14))
-                    pasted_now += 1
+            pasted_now = _apply_cluster_paste(
+                dst_img, slot_specs, lead_donor, donors_pool, ironbow_lut, rng, np_rng, existing_items, expanded_existing
+            )
             if pasted_now > 0:
                 return pasted_now
 
@@ -720,7 +790,7 @@ def create_rescaled_42m_rgb_eval(
 
 def count_split_boxes(lbl_dir: Path, num_classes: int) -> dict:
     img_files = (
-        [p for p in (lbl_dir.parent / "images").iterdir() if p.is_file() and p.suffix.lower() in (".jpg", ".jpeg", ".png")]
+        [p for p in (lbl_dir.parent / "images").iterdir() if p.is_file() and p.suffix.lower() in IMAGE_EXTENSIONS]
         if (lbl_dir.parent / "images").exists()
         else []
     )
@@ -775,10 +845,46 @@ def zip_directory(folder: Path, zip_path: Path) -> float:
     return size_mb
 
 
+def _copy_and_stratify_ai2a_split(
+    split: str,
+    meta_by_name: Dict[str, dict],
+    full_dir: Path,
+    sub_dir: Path,
+    rng: random.Random,
+    tn19_test_31m_imgs: List[Path],
+) -> None:
+    img_files = sorted((AI2A_SRC_DIR / split / "images").glob("*"))
+    lbl_dir = AI2A_SRC_DIR / split / "labels"
+
+    strata: Dict[Tuple[str, str], List[Path]] = defaultdict(list)
+    for img_p in img_files:
+        m = meta_by_name.get(img_p.name, {})
+        plant = m.get("plant_code", "UNK")
+        agl = float(m.get("recorded_agl_m", 31.0))
+        alt_tier = "31m" if agl < 33.0 else "35m"
+        strata[(plant, alt_tier)].append(img_p)
+
+        # Copy vào bản Full
+        copy_split_pair(img_p, lbl_dir / f"{img_p.stem}.txt", full_dir / split)
+
+        if split == "test":
+            copy_split_pair(img_p, lbl_dir / f"{img_p.stem}.txt", full_dir / f"test_{alt_tier}")
+            if plant == "TN19" and alt_tier == "31m":
+                tn19_test_31m_imgs.append(img_p)
+
+    # Lấy mẫu Stratified Subset 30% cố định seed=42
+    for key in sorted(strata.keys()):
+        grp = strata[key]
+        k = max(1, int(round(len(grp) * SUBSET_RATIO)))
+        chosen = sorted(rng.sample(grp, min(k, len(grp))))
+        for img_p in chosen:
+            copy_split_pair(img_p, lbl_dir / f"{img_p.stem}.txt", sub_dir / split)
+
+
 def prepare_ai2a_rgb(out_base: Path, make_zips: bool = True) -> dict:
-    print("\n=================================================================")
+    print(f"\n{BANNER_LINE}")
     print("[1/2] Chuẩn bị bộ dữ liệu AI 2A (RGB Panel YOLO-OBB, 1024x1024)")
-    print("=================================================================")
+    print(BANNER_LINE)
     rng = random.Random(SEED)
 
     meta_by_name: Dict[str, dict] = {}
@@ -794,34 +900,8 @@ def prepare_ai2a_rgb(out_base: Path, make_zips: bool = True) -> dict:
         d.mkdir(parents=True, exist_ok=True)
 
     tn19_test_31m_imgs: List[Path] = []
-
     for split in ("train", "valid", "test"):
-        img_files = sorted((AI2A_SRC_DIR / split / "images").glob("*"))
-        lbl_dir = AI2A_SRC_DIR / split / "labels"
-
-        strata: Dict[Tuple[str, str], List[Path]] = defaultdict(list)
-        for img_p in img_files:
-            m = meta_by_name.get(img_p.name, {})
-            plant = m.get("plant_code", "UNK")
-            agl = float(m.get("recorded_agl_m", 31.0))
-            alt_tier = "31m" if agl < 33.0 else "35m"
-            strata[(plant, alt_tier)].append(img_p)
-
-            # Copy vào bản Full
-            copy_split_pair(img_p, lbl_dir / f"{img_p.stem}.txt", full_dir / split)
-
-            if split == "test":
-                copy_split_pair(img_p, lbl_dir / f"{img_p.stem}.txt", full_dir / f"test_{alt_tier}")
-                if plant == "TN19" and alt_tier == "31m":
-                    tn19_test_31m_imgs.append(img_p)
-
-        # Lấy mẫu Stratified Subset 30% cố định seed=42
-        for key in sorted(strata.keys()):
-            grp = strata[key]
-            k = max(1, int(round(len(grp) * SUBSET_RATIO)))
-            chosen = sorted(rng.sample(grp, min(k, len(grp))))
-            for img_p in chosen:
-                copy_split_pair(img_p, lbl_dir / f"{img_p.stem}.txt", sub_dir / split)
+        _copy_and_stratify_ai2a_split(split, meta_by_name, full_dir, sub_dir, rng, tn19_test_31m_imgs)
 
     n_42m_sim = create_rescaled_42m_rgb_eval(
         [full_dir / "test_31m" / "images" / p.name for p in tn19_test_31m_imgs],
@@ -833,25 +913,25 @@ def prepare_ai2a_rgb(out_base: Path, make_zips: bool = True) -> dict:
     write_colab_yaml(
         sub_dir / "colab_subset30.yaml",
         "/content/ai2a_rgb_subset30",
-        "train/images",
-        "valid/images",
-        "test/images",
+        TRAIN_IMAGES_REL,
+        VALID_IMAGES_REL,
+        TEST_IMAGES_REL,
         ["solar_panel"],
     )
     write_colab_yaml(
         full_dir / "colab_full.yaml",
         "/content/ai2a_rgb_full",
-        "train/images",
-        "valid/images",
-        "test/images",
+        TRAIN_IMAGES_REL,
+        VALID_IMAGES_REL,
+        TEST_IMAGES_REL,
         ["solar_panel"],
     )
     for tier in ("31m", "35m", "42m"):
         write_colab_yaml(
             full_dir / f"colab_eval_{tier}.yaml",
             "/content/ai2a_rgb_full",
-            "train/images",
-            "valid/images",
+            TRAIN_IMAGES_REL,
+            VALID_IMAGES_REL,
             f"test_{tier}/images",
             ["solar_panel"],
         )
@@ -870,6 +950,202 @@ def prepare_ai2a_rgb(out_base: Path, make_zips: bool = True) -> dict:
         "test_42m_note": f"GSD-rescaled 42m (scale=31/42) from {n_42m_sim} TN19 31m nadir test frames",
         "zips": zips,
     }
+
+
+def _classify_agl_tier(agl: float) -> str:
+    if agl < 33.0:
+        return "31m"
+    if agl < 38.5:
+        return "35m"
+    return "42m"
+
+
+def _select_cp_recipients(
+    img_files: List[Path],
+    meta_by_name: Dict[str, dict],
+    n_aug_images: int,
+    seed: int,
+    rng: random.Random,
+) -> List[Path]:
+    recipients_by_tier: Dict[str, List[Path]] = defaultdict(list)
+    for img_p in img_files:
+        m = meta_by_name.get(img_p.name, {})
+        if m.get("uav_camera_model", "DJI_ZH20T") != "DJI_ZH20T":
+            continue
+        if int(m.get("num_fault_boxes", 0)) > 8:
+            continue
+        tier = _classify_agl_tier(float(m.get("recorded_agl_m", 35.0)))
+        recipients_by_tier[tier].append(img_p)
+
+    # Phân bổ trọng số ưu tiên tầng 42m (45%) & 35m (35%) & 31m (20%) khớp phân bố quy mô vật lý
+    tier_weights = [("42m", 0.45), ("35m", 0.35), ("31m", 0.20)]
+    chosen_recipients: List[Path] = []
+    for t_name, w_ratio in tier_weights:
+        pool = recipients_by_tier.get(t_name, [])
+        if not pool:
+            continue
+        q = max(1, int(round(n_aug_images * w_ratio)))
+        for i in range(q + 4):
+            chosen_recipients.append(pool[(i * 7 + seed) % len(pool)])
+    rng.shuffle(chosen_recipients)
+    return chosen_recipients[:n_aug_images]
+
+
+def _augment_single_cp_recipient(
+    idx: int,
+    rec_img_p: Path,
+    src_train_lbl_dir: Path,
+    dst_train_dir: Path,
+    meta_by_name: Dict[str, dict],
+    oc_donors: Sequence[OBBPatchDonor],
+    mh_donors: Sequence[OBBPatchDonor],
+    bp_donors: Sequence[OBBPatchDonor],
+    ironbow_lut: np.ndarray,
+    rng: random.Random,
+    np_rng: np.random.Generator,
+    pasted_counts: Counter,
+) -> bool:
+    img = cv2.imread(str(rec_img_p))
+    if img is None:
+        return False
+    h, w = img.shape[:2]
+    items = parse_yolo_obb_file(src_train_lbl_dir / f"{rec_img_p.stem}.txt", w, h)
+    dom_ang = estimate_dominant_long_edge_angle_deg(items)
+    dst_agl = float(meta_by_name.get(rec_img_p.name, {}).get("recorded_agl_m", 35.0))
+
+    pasted_any = False
+    # Dán 1 cụm liền kề 2 tấm (hoặc 3 tấm ở 42m) cho ModuleOpenCircuit trên 75% ảnh CP
+    if rng.random() < 0.78:
+        c_sz = rng.choice([2, 2, 3]) if dst_agl >= 34.0 else rng.choice([1, 2])
+        n_added_oc = paste_obb_donor_onto_image(
+            img, items, oc_donors, dst_agl, dom_ang, ironbow_lut, rng, np_rng, cluster_size=c_sz
+        )
+        if n_added_oc > 0:
+            pasted_counts[3] += n_added_oc
+            pasted_any = True
+
+    # Dán bổ trợ 1 mẫu MultiHotSpot (lớp khó dễ nhầm với SingleHotSpot)
+    if mh_donors and rng.random() < 0.75:
+        n_added_mh = paste_obb_donor_onto_image(
+            img, items, mh_donors, dst_agl, dom_ang, ironbow_lut, rng, np_rng, cluster_size=1
+        )
+        if n_added_mh > 0:
+            pasted_counts[1] += n_added_mh
+            pasted_any = True
+
+    # Dán nhẹ 0-1 mẫu Bypass
+    if bp_donors and rng.random() < 0.55:
+        n_added_bp = paste_obb_donor_onto_image(
+            img, items, bp_donors, dst_agl, dom_ang, ironbow_lut, rng, np_rng, cluster_size=1
+        )
+        if n_added_bp > 0:
+            pasted_counts[2] += n_added_bp
+            pasted_any = True
+
+    if not pasted_any:
+        return False
+
+    out_stem = f"{rec_img_p.stem}_cpaug{idx:04d}"
+    cv2.imwrite(str(dst_train_dir / "images" / f"{out_stem}.jpg"), img, [int(cv2.IMWRITE_JPEG_QUALITY), 95])
+    (dst_train_dir / "labels" / f"{out_stem}.txt").write_text(format_yolo_obb_lines(items, w, h), encoding="utf-8")
+    return True
+
+
+def _build_agc_jobs(
+    img_files: List[Path],
+    src_train_lbl_dir: Path,
+    meta_by_name: Dict[str, dict],
+    n_agc_images: int,
+    seed: int,
+    rng: random.Random,
+) -> List[Tuple[Path, bool]]:
+    empty_pool: List[Path] = []
+    pos_dark_pool: List[Path] = []
+    for img_p in img_files:
+        lbl_p = src_train_lbl_dir / f"{img_p.stem}.txt"
+        has_lbl = lbl_p.exists() and bool(lbl_p.read_text(encoding="utf-8").strip())
+        if not has_lbl:
+            empty_pool.append(img_p)
+        else:
+            m = meta_by_name.get(img_p.name, {})
+            if int(m.get("cnt_SingleHotSpot", 0)) + int(m.get("cnt_MultiHotSpot", 0)) > 0:
+                pos_dark_pool.append(img_p)
+
+    n_empty_target = n_agc_images // 2 if empty_pool else 0
+    n_pos_target = n_agc_images - n_empty_target
+
+    agc_jobs: List[Tuple[Path, bool]] = [
+        (empty_pool[(i * 3 + seed) % len(empty_pool)], True) for i in range(n_empty_target)
+    ]
+    if pos_dark_pool:
+        rng.shuffle(pos_dark_pool)
+        for i in range(n_pos_target):
+            agc_jobs.append((pos_dark_pool[i % len(pos_dark_pool)], False))
+    return agc_jobs
+
+
+def _flip_obb_items(
+    aug_im: np.ndarray,
+    items: List[Tuple[int, np.ndarray]],
+    w: int,
+    h: int,
+    do_fliplr: bool,
+    do_flipud: bool,
+) -> np.ndarray:
+    if do_fliplr:
+        aug_im = cv2.flip(aug_im, 1)
+        for k_it, (cid, pts) in enumerate(items):
+            p2 = pts.copy()
+            p2[:, 0] = float(w) - p2[:, 0]
+            items[k_it] = (cid, order_box_points_clockwise(p2))
+    if do_flipud:
+        aug_im = cv2.flip(aug_im, 0)
+        for k_it, (cid, pts) in enumerate(items):
+            p2 = pts.copy()
+            p2[:, 1] = float(h) - p2[:, 1]
+            items[k_it] = (cid, order_box_points_clockwise(p2))
+    return aug_im
+
+
+def _run_agc_window_shift_augmentation(
+    img_files: List[Path],
+    src_train_lbl_dir: Path,
+    dst_train_dir: Path,
+    meta_by_name: Dict[str, dict],
+    ironbow_lut: np.ndarray,
+    n_agc_images: int,
+    seed: int,
+    rng: random.Random,
+) -> int:
+    if n_agc_images <= 0:
+        return 0
+    agc_jobs = _build_agc_jobs(img_files, src_train_lbl_dir, meta_by_name, n_agc_images, seed, rng)
+    created_agc_imgs = 0
+    for idx, (src_p, is_empty_frame) in enumerate(agc_jobs):
+        im = cv2.imread(str(src_p))
+        if im is None:
+            continue
+        h, w = im.shape[:2]
+        items = [] if is_empty_frame else parse_yolo_obb_file(src_train_lbl_dir / f"{src_p.stem}.txt", w, h)
+
+        gamma = float(rng.uniform(0.54, 0.72))
+        gain = float(rng.uniform(0.80, 0.92))
+        offset = float(rng.uniform(0.13, 0.24))
+        aug_im = apply_ironbow_agc_window_shift(im, ironbow_lut, gamma=gamma, gain=gain, offset=offset)
+
+        # Lật gương bảo toàn tuyệt đối góc vuông 90° OBB để đa dạng hóa bố cục dãy pin
+        do_fliplr = rng.random() < 0.5
+        do_flipud = rng.random() < 0.5
+        aug_im = _flip_obb_items(aug_im, items, w, h, do_fliplr, do_flipud)
+
+        out_stem = f"{src_p.stem}_agcaug{idx:04d}"
+        cv2.imwrite(str(dst_train_dir / "images" / f"{out_stem}.jpg"), aug_im, [int(cv2.IMWRITE_JPEG_QUALITY), 95])
+        (dst_train_dir / "labels" / f"{out_stem}.txt").write_text(
+            format_yolo_obb_lines(items, w, h) if items else "",
+            encoding="utf-8",
+        )
+        created_agc_imgs += 1
+    return created_agc_imgs
 
 
 def generate_copypaste_train_set(
@@ -896,7 +1172,7 @@ def generate_copypaste_train_set(
 
     img_files = [
         p for p in sorted(src_train_img_dir.glob("*"))
-        if p.suffix.lower() in (".jpg", ".jpeg", ".png")
+        if p.suffix.lower() in IMAGE_EXTENSIONS
     ]
     for img_p in img_files:
         copy_split_pair(img_p, src_train_lbl_dir / f"{img_p.stem}.txt", dst_train_dir)
@@ -912,144 +1188,22 @@ def generate_copypaste_train_set(
     )
 
     created_cp_imgs = 0
-    created_agc_imgs = 0
     pasted_counts = Counter()
 
     # --- PHẦN 1: IRONBOW ΔY CONTIGUOUS OBB COPY-PASTE ---
     if oc_donors and n_aug_images > 0:
-        recipients_by_tier: Dict[str, List[Path]] = defaultdict(list)
-        for img_p in img_files:
-            m = meta_by_name.get(img_p.name, {})
-            if m.get("uav_camera_model", "DJI_ZH20T") != "DJI_ZH20T":
-                continue
-            n_boxes = int(m.get("num_fault_boxes", 0))
-            if n_boxes > 8:
-                continue
-            agl = float(m.get("recorded_agl_m", 35.0))
-            tier = "31m" if agl < 33.0 else ("35m" if agl < 38.5 else "42m")
-            recipients_by_tier[tier].append(img_p)
-
-        # Phân bổ trọng số ưu tiên tầng 42m (45%) & 35m (35%) & 31m (20%) khớp phân bố quy mô vật lý
-        tier_weights = [("42m", 0.45), ("35m", 0.35), ("31m", 0.20)]
-        chosen_recipients: List[Path] = []
-        for t_name, w_ratio in tier_weights:
-            pool = recipients_by_tier.get(t_name, [])
-            if not pool:
-                continue
-            q = max(1, int(round(n_aug_images * w_ratio)))
-            for i in range(q + 4):
-                chosen_recipients.append(pool[(i * 7 + seed) % len(pool)])
-        rng.shuffle(chosen_recipients)
-        chosen_recipients = chosen_recipients[:n_aug_images]
-
+        chosen_recipients = _select_cp_recipients(img_files, meta_by_name, n_aug_images, seed, rng)
         for idx, rec_img_p in enumerate(chosen_recipients):
-            img = cv2.imread(str(rec_img_p))
-            if img is None:
-                continue
-            h, w = img.shape[:2]
-            lbl_p = src_train_lbl_dir / f"{rec_img_p.stem}.txt"
-            items = parse_yolo_obb_file(lbl_p, w, h)
-            dom_ang = estimate_dominant_long_edge_angle_deg(items)
-            dst_agl = float(meta_by_name.get(rec_img_p.name, {}).get("recorded_agl_m", 35.0))
-
-            pasted_any = False
-            # Dán 1 cụm liền kề 2 tấm (hoặc 3 tấm ở 42m) cho ModuleOpenCircuit trên 75% ảnh CP
-            if rng.random() < 0.78:
-                c_sz = rng.choice([2, 2, 3]) if dst_agl >= 34.0 else rng.choice([1, 2])
-                n_added_oc = paste_obb_donor_onto_image(
-                    img, items, oc_donors, dst_agl, dom_ang, ironbow_lut, rng, np_rng, cluster_size=c_sz
-                )
-                if n_added_oc > 0:
-                    pasted_counts[3] += n_added_oc
-                    pasted_any = True
-
-            # Dán bổ trợ 1 mẫu MultiHotSpot (lớp khó dễ nhầm với SingleHotSpot)
-            if mh_donors and rng.random() < 0.75:
-                n_added_mh = paste_obb_donor_onto_image(
-                    img, items, mh_donors, dst_agl, dom_ang, ironbow_lut, rng, np_rng, cluster_size=1
-                )
-                if n_added_mh > 0:
-                    pasted_counts[1] += n_added_mh
-                    pasted_any = True
-
-            # Dán nhẹ 0-1 mẫu Bypass
-            if bp_donors and rng.random() < 0.55:
-                n_added_bp = paste_obb_donor_onto_image(
-                    img, items, bp_donors, dst_agl, dom_ang, ironbow_lut, rng, np_rng, cluster_size=1
-                )
-                if n_added_bp > 0:
-                    pasted_counts[2] += n_added_bp
-                    pasted_any = True
-
-            if pasted_any:
-                out_stem = f"{rec_img_p.stem}_cpaug{idx:04d}"
-                out_img_p = dst_train_dir / "images" / f"{out_stem}.jpg"
-                out_lbl_p = dst_train_dir / "labels" / f"{out_stem}.txt"
-                cv2.imwrite(str(out_img_p), img, [int(cv2.IMWRITE_JPEG_QUALITY), 95])
-                out_lbl_p.write_text(format_yolo_obb_lines(items, w, h), encoding="utf-8")
+            if _augment_single_cp_recipient(
+                idx, rec_img_p, src_train_lbl_dir, dst_train_dir, meta_by_name,
+                oc_donors, mh_donors, bp_donors, ironbow_lut, rng, np_rng, pasted_counts,
+            ):
                 created_cp_imgs += 1
 
     # --- PHẦN 2: IRONBOW AGC WINDOW-SHIFT AUGMENTATION (CHỐNG BÁO ĐỘNG GIẢ VÙNG CĂNG MÀU AGC) ---
-    if n_agc_images > 0:
-        empty_pool: List[Path] = []
-        pos_dark_pool: List[Path] = []
-        for img_p in img_files:
-            lbl_p = src_train_lbl_dir / f"{img_p.stem}.txt"
-            has_lbl = lbl_p.exists() and bool(lbl_p.read_text(encoding="utf-8").strip())
-            if not has_lbl:
-                empty_pool.append(img_p)
-            else:
-                m = meta_by_name.get(img_p.name, {})
-                # Ưu tiên các khung hình có SingleHotSpot / MultiHotSpot ở nền tím/đỏ cam (TN19 35M/42M, TT12, BIM2)
-                if int(m.get("cnt_SingleHotSpot", 0)) + int(m.get("cnt_MultiHotSpot", 0)) > 0:
-                    pos_dark_pool.append(img_p)
-
-        n_empty_target = n_agc_images // 2 if empty_pool else 0
-        n_pos_target = n_agc_images - n_empty_target
-
-        agc_jobs: List[Tuple[Path, bool]] = []
-        for i in range(n_empty_target):
-            agc_jobs.append((empty_pool[(i * 3 + seed) % len(empty_pool)], True))
-        if pos_dark_pool:
-            rng.shuffle(pos_dark_pool)
-            for i in range(n_pos_target):
-                agc_jobs.append((pos_dark_pool[i % len(pos_dark_pool)], False))
-
-        for idx, (src_p, is_empty_frame) in enumerate(agc_jobs):
-            im = cv2.imread(str(src_p))
-            if im is None:
-                continue
-            h, w = im.shape[:2]
-            items = [] if is_empty_frame else parse_yolo_obb_file(src_train_lbl_dir / f"{src_p.stem}.txt", w, h)
-
-            gamma = float(rng.uniform(0.54, 0.72))
-            gain = float(rng.uniform(0.80, 0.92))
-            offset = float(rng.uniform(0.13, 0.24))
-            aug_im = apply_ironbow_agc_window_shift(im, ironbow_lut, gamma=gamma, gain=gain, offset=offset)
-
-            # Lật gương bảo toàn tuyệt đối góc vuông 90° OBB để đa dạng hóa bố cục dãy pin
-            do_fliplr = rng.random() < 0.5
-            do_flipud = rng.random() < 0.5
-            if do_fliplr:
-                aug_im = cv2.flip(aug_im, 1)
-                for k_it, (cid, pts) in enumerate(items):
-                    p2 = pts.copy()
-                    p2[:, 0] = float(w) - p2[:, 0]
-                    items[k_it] = (cid, order_box_points_clockwise(p2))
-            if do_flipud:
-                aug_im = cv2.flip(aug_im, 0)
-                for k_it, (cid, pts) in enumerate(items):
-                    p2 = pts.copy()
-                    p2[:, 1] = float(h) - p2[:, 1]
-                    items[k_it] = (cid, order_box_points_clockwise(p2))
-
-            out_stem = f"{src_p.stem}_agcaug{idx:04d}"
-            cv2.imwrite(str(dst_train_dir / "images" / f"{out_stem}.jpg"), aug_im, [int(cv2.IMWRITE_JPEG_QUALITY), 95])
-            (dst_train_dir / "labels" / f"{out_stem}.txt").write_text(
-                format_yolo_obb_lines(items, w, h) if items else "",
-                encoding="utf-8",
-            )
-            created_agc_imgs += 1
+    created_agc_imgs = _run_agc_window_shift_augmentation(
+        img_files, src_train_lbl_dir, dst_train_dir, meta_by_name, ironbow_lut, n_agc_images, seed, rng
+    )
 
     return {
         "augmented_copypaste_images": created_cp_imgs,
@@ -1061,10 +1215,71 @@ def generate_copypaste_train_set(
     }
 
 
+def _route_ai2b_test_tier_folder(agl: float, plant: str) -> str:
+    if agl < 25.0:
+        return "test_20m"
+    if agl < 33.0:
+        return "test_31m"
+    if agl < 38.0:
+        return "test_35m"
+    return "test_39m_tt12" if plant == "TT12" else "test_42m"
+
+
+def _copy_ai2b_full_val_test(full_dir: Path, meta_by_name: Dict[str, dict]) -> None:
+    for split in ("valid", "test"):
+        img_files = sorted((AI2B_SRC_DIR / split / "images").glob("*"))
+        lbl_dir = AI2B_SRC_DIR / split / "labels"
+        for img_p in img_files:
+            copy_split_pair(img_p, lbl_dir / f"{img_p.stem}.txt", full_dir / split)
+            if split == "test":
+                m_info = meta_by_name.get(img_p.name, {})
+                agl = float(m_info.get("recorded_agl_m", 35.0))
+                plant = m_info.get("plant_code", "TN19")
+                tier_dir = _route_ai2b_test_tier_folder(agl, plant)
+                copy_split_pair(img_p, lbl_dir / f"{img_p.stem}.txt", full_dir / tier_dir)
+
+
+def _classify_ai2b_rare_tag(m: dict) -> str:
+    if int(m.get("cnt_Bypass", 0)) > 0:
+        return "bypass"
+    if int(m.get("num_fault_boxes", 0)) == 0:
+        return "normal"
+    return "hotspot"
+
+
+def _build_ai2b_stratified_subset(
+    sub_dir: Path, meta_by_name: Dict[str, dict], rng: random.Random
+) -> None:
+    for split, sub_target_name in [("train", "train_raw"), ("valid", "valid"), ("test", "test")]:
+        img_files = sorted((AI2B_SRC_DIR / split / "images").glob("*"))
+        lbl_dir = AI2B_SRC_DIR / split / "labels"
+
+        must_keep: List[Path] = []
+        strata: Dict[Tuple[str, str, str], List[Path]] = defaultdict(list)
+
+        for img_p in img_files:
+            m = meta_by_name.get(img_p.name, {})
+            if int(m.get("cnt_ModuleOpenCircuit", 0)) > 0:
+                must_keep.append(img_p)
+                continue
+            rare_tag = _classify_ai2b_rare_tag(m)
+            key = (m.get("plant_code", "TN19"), m.get("flight_tier", "UNK"), rare_tag)
+            strata[key].append(img_p)
+
+        chosen: List[Path] = list(must_keep)
+        for key in sorted(strata.keys()):
+            grp = strata[key]
+            k = max(1, int(round(len(grp) * SUBSET_RATIO)))
+            chosen.extend(rng.sample(grp, min(k, len(grp))))
+
+        for img_p in sorted(chosen):
+            copy_split_pair(img_p, lbl_dir / f"{img_p.stem}.txt", sub_dir / sub_target_name)
+
+
 def prepare_ai2b_thermal(out_base: Path, make_zips: bool = True) -> dict:
-    print("\n=================================================================")
+    print(f"\n{BANNER_LINE}")
     print("[2/2] Chuẩn bị bộ dữ liệu AI 2B (Thermal 4-Class OBB + Ironbow ΔY Copy-Paste)")
-    print("=================================================================")
+    print(BANNER_LINE)
     rng = random.Random(SEED)
 
     meta_by_name: Dict[str, dict] = {}
@@ -1083,55 +1298,10 @@ def prepare_ai2b_thermal(out_base: Path, make_zips: bool = True) -> dict:
     #    - 3 độ cao chuẩn cùng cảm biến DJI_ZH20T: `test_31m` (272 ảnh), `test_35m` (65 ảnh), `test_42m` (72 ảnh TN19 42M)
     #    - 2 tập kiểm thử chéo trang trại / chéo cảm biến: `test_39m_tt12` (56 ảnh TT12 39M), `test_20m` (11 ảnh BIM2 M2EA 20M)
     #    Tổng cộng: 11 + 272 + 65 + 72 + 56 = 476 ảnh (bao phủ 100% tập Test độc lập cách ly 15m).
-    for split in ("valid", "test"):
-        img_files = sorted((AI2B_SRC_DIR / split / "images").glob("*"))
-        lbl_dir = AI2B_SRC_DIR / split / "labels"
-        for img_p in img_files:
-            copy_split_pair(img_p, lbl_dir / f"{img_p.stem}.txt", full_dir / split)
-            if split == "test":
-                m_info = meta_by_name.get(img_p.name, {})
-                agl = float(m_info.get("recorded_agl_m", 35.0))
-                plant = m_info.get("plant_code", "TN19")
-                if agl < 25.0:
-                    copy_split_pair(img_p, lbl_dir / f"{img_p.stem}.txt", full_dir / "test_20m")
-                elif 25.0 <= agl < 33.0:
-                    copy_split_pair(img_p, lbl_dir / f"{img_p.stem}.txt", full_dir / "test_31m")
-                elif 33.0 <= agl < 38.0:
-                    copy_split_pair(img_p, lbl_dir / f"{img_p.stem}.txt", full_dir / "test_35m")
-                elif plant == "TT12":
-                    copy_split_pair(img_p, lbl_dir / f"{img_p.stem}.txt", full_dir / "test_39m_tt12")
-                else:
-                    copy_split_pair(img_p, lbl_dir / f"{img_p.stem}.txt", full_dir / "test_42m")
+    _copy_ai2b_full_val_test(full_dir, meta_by_name)
 
     # 2. Tạo Stratified Subset 30% (bảo toàn 100% ảnh chứa lớp hiếm ModuleOpenCircuit trong train & test)
-    for split, sub_target_name in [("train", "train_raw"), ("valid", "valid"), ("test", "test")]:
-        img_files = sorted((AI2B_SRC_DIR / split / "images").glob("*"))
-        lbl_dir = AI2B_SRC_DIR / split / "labels"
-
-        must_keep: List[Path] = []
-        strata: Dict[Tuple[str, str, str], List[Path]] = defaultdict(list)
-
-        for img_p in img_files:
-            m = meta_by_name.get(img_p.name, {})
-            if int(m.get("cnt_ModuleOpenCircuit", 0)) > 0:
-                must_keep.append(img_p)
-                continue
-            rare_tag = (
-                "bypass"
-                if int(m.get("cnt_Bypass", 0)) > 0
-                else ("normal" if int(m.get("num_fault_boxes", 0)) == 0 else "hotspot")
-            )
-            key = (m.get("plant_code", "TN19"), m.get("flight_tier", "UNK"), rare_tag)
-            strata[key].append(img_p)
-
-        chosen: List[Path] = list(must_keep)
-        for key in sorted(strata.keys()):
-            grp = strata[key]
-            k = max(1, int(round(len(grp) * SUBSET_RATIO)))
-            chosen.extend(rng.sample(grp, min(k, len(grp))))
-
-        for img_p in sorted(chosen):
-            copy_split_pair(img_p, lbl_dir / f"{img_p.stem}.txt", sub_dir / sub_target_name)
+    _build_ai2b_stratified_subset(sub_dir, meta_by_name, rng)
 
     # 3. Sinh Ironbow ΔY Contiguous Copy-Paste + AGC Window-Shift cho cả Subset30 và Full
     print("  -> Đang sinh Ironbow ΔY Copy-Paste + AGC Shift cho Subset 30% (`train_copypaste`)...")
@@ -1161,24 +1331,24 @@ def prepare_ai2b_thermal(out_base: Path, make_zips: bool = True) -> dict:
         sub_dir / "colab_subset30_raw.yaml",
         "/content/ai2b_thermal_subset30",
         "train_raw/images",
-        "valid/images",
-        "test/images",
+        VALID_IMAGES_REL,
+        TEST_IMAGES_REL,
         cls_names,
     )
     write_colab_yaml(
         sub_dir / "colab_subset30_copypaste.yaml",
         "/content/ai2b_thermal_subset30",
         "train_copypaste/images",
-        "valid/images",
-        "test/images",
+        VALID_IMAGES_REL,
+        TEST_IMAGES_REL,
         cls_names,
     )
     write_colab_yaml(
         full_dir / "colab_full_copypaste.yaml",
         "/content/ai2b_thermal_full_copypaste",
-        "train/images",
-        "valid/images",
-        "test/images",
+        TRAIN_IMAGES_REL,
+        VALID_IMAGES_REL,
+        TEST_IMAGES_REL,
         cls_names,
     )
     eval_tiers = ("20m", "31m", "35m", "42m", "39m_tt12")
@@ -1186,8 +1356,8 @@ def prepare_ai2b_thermal(out_base: Path, make_zips: bool = True) -> dict:
         write_colab_yaml(
             full_dir / f"colab_eval_{tier}.yaml",
             "/content/ai2b_thermal_full_copypaste",
-            "train/images",
-            "valid/images",
+            TRAIN_IMAGES_REL,
+            VALID_IMAGES_REL,
             f"test_{tier}/images",
             cls_names,
         )
@@ -1253,10 +1423,10 @@ def main() -> None:
     out_json.write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
     TRACKED_SUMMARY_JSON.write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
 
-    print("\n=================================================================")
+    print(f"\n{BANNER_LINE}")
     print(f"[HOÀN TẤT] Đã xuất báo cáo chuẩn bị dữ liệu tại: {out_json}")
     print(f"Các gói .zip sẵn sàng upload lên Google Drive nằm tại: {args.out_dir.resolve()}")
-    print("=================================================================")
+    print(BANNER_LINE)
 
 
 if __name__ == "__main__":

@@ -51,25 +51,25 @@ def load_yolo_obb_polygons(txt_path: str, w: int, h: int) -> List[np.ndarray]:
 
 
 def apply_synthetic_distortion_to_points(
-    pts_undist_px: np.ndarray, K: np.ndarray, dist_coeffs: np.ndarray
+    pts_undist_px: np.ndarray, k_mat: np.ndarray, dist_coeffs: np.ndarray
 ) -> np.ndarray:
     """
     Áp dụng phép biến dạng ống kính Brown-Conrady thuận (từ tọa độ phẳng chuẩn sang ảnh méo)
     bằng cv2.projectPoints để tạo ca kiểm thử khép kín cho cv2.undistortPoints(..., P=K).
     """
-    fx, fy = K[0, 0], K[1, 1]
-    cx, cy = K[0, 2], K[1, 2]
+    fx, fy = k_mat[0, 0], k_mat[1, 1]
+    cx, cy = k_mat[0, 2], k_mat[1, 2]
     x_norm = (pts_undist_px[:, 0] - cx) / fx
     y_norm = (pts_undist_px[:, 1] - cy) / fy
     obj_pts = np.stack([x_norm, y_norm, np.ones_like(x_norm)], axis=-1).astype(np.float64)
     rvec = np.zeros((3, 1), dtype=np.float64)
     tvec = np.zeros((3, 1), dtype=np.float64)
-    proj, _ = cv2.projectPoints(obj_pts, rvec, tvec, K, dist_coeffs)
+    proj, _ = cv2.projectPoints(obj_pts, rvec, tvec, k_mat, dist_coeffs)
     return proj.reshape(-1, 2)
 
 
 def apply_synthetic_distortion_to_image(
-    img_undist: np.ndarray, K: np.ndarray, dist_coeffs: np.ndarray
+    img_undist: np.ndarray, k_mat: np.ndarray, dist_coeffs: np.ndarray
 ) -> np.ndarray:
     """
     Tạo ảnh méo ống kính thuận từ ảnh phẳng (dùng bản đồ ánh xạ ngược thông qua cv2.undistortPoints)
@@ -78,7 +78,7 @@ def apply_synthetic_distortion_to_image(
     h, w = img_undist.shape[:2]
     grid_x, grid_y = np.meshgrid(np.arange(w, dtype=np.float32), np.arange(h, dtype=np.float32))
     pts = np.stack([grid_x.ravel(), grid_y.ravel()], axis=-1).reshape(-1, 1, 2)
-    undist_pts = cv2.undistortPoints(pts, K, dist_coeffs, R=None, P=K).reshape(h, w, 2)
+    undist_pts = cv2.undistortPoints(pts, k_mat, dist_coeffs, R=None, P=k_mat).reshape(h, w, 2)
     map_x = undist_pts[:, :, 0].astype(np.float32)
     map_y = undist_pts[:, :, 1].astype(np.float32)
     return cv2.remap(img_undist, map_x, map_y, interpolation=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT)
@@ -95,8 +95,8 @@ def draw_obb_on_image(img_bgr: np.ndarray, polys_px: List[np.ndarray], color: Tu
 def run_unit_tests() -> dict:
     print("[TEST 1] Kiểm thử DewarpFlag == 1 (dewarp_applied_in_camera=True)...")
     dummy = np.zeros((768, 1024, 3), dtype=np.uint8)
-    out_img, applied, K_s, d_c = undistort_image_if_needed(dummy, 1, None, 4056, 3040)
-    assert applied is True and K_s is None and d_c is None and out_img is dummy
+    out_img, applied, k_s, d_c = undistort_image_if_needed(dummy, 1, None, 4056, 3040)
+    assert applied is True and k_s is None and d_c is None and out_img is dummy
 
     print("[TEST 2] Kiểm thử quy đổi gốc tâm ảnh (W/2, H/2) & co tỉ lệ ma trận K...")
     dewarp_str = "2026-04-11;2912.45,2911.88,4.15,-1.60,-0.0412,0.0185,-0.0003,0.0002,-0.0061"
@@ -104,8 +104,8 @@ def run_unit_tests() -> dict:
     assert abs(params["cx_opencv"] - (4056 / 2.0 + 4.15)) < 1e-6
     assert abs(params["cy_opencv"] - (3040 / 2.0 - 1.60)) < 1e-6
 
-    K_scaled, dist = scale_dewarp_matrix_to_resized_image(dewarp_str, 4056, 3040, 1024, 768)
-    assert abs(K_scaled[0, 0] - 2912.45 * (1024 / 4056.0)) < 1e-6
+    k_scaled, dist = scale_dewarp_matrix_to_resized_image(dewarp_str, 4056, 3040, 1024, 768)
+    assert abs(k_scaled[0, 0] - 2912.45 * (1024 / 4056.0)) < 1e-6
     assert abs(dist[0] - (-0.0412)) < 1e-9
 
     print("[TEST 3] Kiểm thử nguồn dự phòng SonarPanel.xml...")
@@ -128,17 +128,17 @@ def run_unit_tests() -> dict:
 
     print("[TEST 4] Kiểm thử vòng lặp khử méo cv2.undistortPoints(..., P=K) vs P=None...")
     pts_gt_px = np.array([[120.0, 110.0], [900.0, 120.0], [910.0, 660.0], [110.0, 650.0]], dtype=np.float64)
-    pts_dist_px = apply_synthetic_distortion_to_points(pts_gt_px, K_scaled, dist)
+    pts_dist_px = apply_synthetic_distortion_to_points(pts_gt_px, k_scaled, dist)
     pts_dist_norm = pts_dist_px / np.array([1024.0, 768.0])
 
     # Với P=K (chuẩn Đầu việc 1.4)
-    pts_rec_norm = undistort_obb_normalized_points(pts_dist_norm, 1024, 768, K_scaled, dist)
+    pts_rec_norm = undistort_obb_normalized_points(pts_dist_norm, 1024, 768, k_scaled, dist)
     pts_rec_px = pts_rec_norm * np.array([1024.0, 768.0])
     rmse_with_pk = float(np.sqrt(np.mean(np.sum((pts_rec_px - pts_gt_px) ** 2, axis=1))))
 
     # Nếu quên truyền P=K (P=None -> trả về tọa độ chuẩn hóa camera [-0.5, 0.5])
     pts_bug_px = cv2.undistortPoints(
-        pts_dist_px.reshape(-1, 1, 2), K_scaled, dist, R=None, P=None
+        pts_dist_px.reshape(-1, 1, 2), k_scaled, dist, R=None, P=None
     ).reshape(-1, 2)
     rmse_without_pk = float(np.sqrt(np.mean(np.sum((pts_bug_px - pts_gt_px) ** 2, axis=1))))
 
@@ -156,7 +156,7 @@ def run_unit_tests() -> dict:
 
 
 def generate_spatial_split_map(records: List[dict], sens_report: dict, out_png: str) -> None:
-    plants = sorted(set(r["plant_code"] for r in records))
+    plants = sorted({r["plant_code"] for r in records})
     fig, axes = plt.subplots(1, len(plants), figsize=(18, 6), dpi=160)
     if len(plants) == 1:
         axes = [axes]
@@ -236,18 +236,18 @@ def generate_dewarp_pk_visual_proof(sample_img_path: str, sample_lbl_path: str, 
     # Dùng hệ số méo rõ nét (k1=-0.18) để minh họa trực quan bằng mắt thường sự uốn cong ống kính
     # và kiểm chứng sai số < 0.05 px khi khử méo bằng P=K
     demo_dewarp = "2026-04-11;2912.45,2911.88,4.15,-1.60,-0.1800,0.0450,-0.0005,0.0004,-0.0120"
-    K_scaled, dist = scale_dewarp_matrix_to_resized_image(demo_dewarp, 4056, 3040, w, h)
+    k_scaled, dist = scale_dewarp_matrix_to_resized_image(demo_dewarp, 4056, 3040, w, h)
 
-    img_dist = apply_synthetic_distortion_to_image(img_orig, K_scaled, dist)
-    polys_dist_px = [apply_synthetic_distortion_to_points(p, K_scaled, dist) for p in polys_gt_px]
+    img_dist = apply_synthetic_distortion_to_image(img_orig, k_scaled, dist)
+    polys_dist_px = [apply_synthetic_distortion_to_points(p, k_scaled, dist) for p in polys_gt_px]
 
     # Khử méo ảnh và nhãn OBB với P=K (ĐÚNG)
-    img_undist, _, K_u, d_u = undistort_image_if_needed(img_dist, 0, demo_dewarp, 4056, 3040)
+    img_undist, _, k_u, d_u = undistort_image_if_needed(img_dist, 0, demo_dewarp, 4056, 3040)
     polys_undist_pk_px = []
     sq_errs = []
     for p_dist, p_gt in zip(polys_dist_px, polys_gt_px):
         p_norm = p_dist / np.array([float(w), float(h)])
-        u_norm = undistort_obb_normalized_points(p_norm, w, h, K_u, d_u)
+        u_norm = undistort_obb_normalized_points(p_norm, w, h, k_u, d_u)
         u_px = u_norm * np.array([float(w), float(h)])
         polys_undist_pk_px.append(u_px)
         sq_errs.append(np.sum((u_px - p_gt) ** 2, axis=1))
@@ -256,7 +256,7 @@ def generate_dewarp_pk_visual_proof(sample_img_path: str, sample_lbl_path: str, 
     # Khử méo nhãn nếu QUÊN truyền P=K (P=None -> SAI)
     polys_bug_px = []
     for p_dist in polys_dist_px:
-        bug_px = cv2.undistortPoints(p_dist.reshape(-1, 1, 2), K_u, d_u, R=None, P=None).reshape(-1, 2)
+        bug_px = cv2.undistortPoints(p_dist.reshape(-1, 1, 2), k_u, d_u, R=None, P=None).reshape(-1, 2)
         polys_bug_px.append(bug_px)
 
     vis_dist = cv2.cvtColor(draw_obb_on_image(img_dist, polys_dist_px, (0, 165, 255), 2), cv2.COLOR_BGR2RGB)

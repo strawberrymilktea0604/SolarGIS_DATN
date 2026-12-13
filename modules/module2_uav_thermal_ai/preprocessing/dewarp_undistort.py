@@ -113,7 +113,7 @@ def build_camera_matrices_from_params(
     sx = cw / float(orig_w)
     sy = ch / float(orig_h)
 
-    K_scaled = np.array(
+    k_scaled = np.array(
         [
             [dewarp_params["fx"] * sx, 0.0, dewarp_params["cx_opencv"] * sx],
             [0.0, dewarp_params["fy"] * sy, dewarp_params["cy_opencv"] * sy],
@@ -132,7 +132,7 @@ def build_camera_matrices_from_params(
         ],
         dtype=np.float64,
     )
-    return K_scaled, dist_coeffs
+    return k_scaled, dist_coeffs
 
 
 def scale_dewarp_matrix_to_resized_image(
@@ -155,18 +155,18 @@ def undistort_obb_normalized_points(
     pts_norm: np.ndarray,
     curr_w: int,
     curr_h: int,
-    K_scaled: np.ndarray,
+    k_scaled: np.ndarray,
     dist_coeffs: np.ndarray,
 ) -> np.ndarray:
     """
     Khử méo tọa độ các đỉnh nhãn YOLO-OBB đang ở miền chuẩn hóa [0, 1].
-    Bắt buộc truyền P=K_scaled vào cv2.undistortPoints để giữ miền tọa độ pixel
+    Bắt buộc truyền P=k_scaled vào cv2.undistortPoints để giữ miền tọa độ pixel
     trước khi chuẩn hóa lại về [0, 1].
 
     Args:
         pts_norm: Mảng shape (N, 2) hoặc (N, 4, 2) chứa tọa độ (x_norm, y_norm) trong [0, 1].
         curr_w, curr_h: Kích thước ảnh hiện tại (ví dụ 1024, 767).
-        K_scaled: Ma trận nội tại 3x3 đã co tỉ lệ về (curr_w, curr_h).
+        k_scaled: Ma trận nội tại 3x3 đã co tỉ lệ về (curr_w, curr_h).
         dist_coeffs: Vector 5 hệ số méo [k1, k2, p1, p2, k3].
 
     Returns:
@@ -179,10 +179,10 @@ def undistort_obb_normalized_points(
     pts_px = pts_flat * scale_wh
     pts_undist_px = cv2.undistortPoints(
         pts_px.reshape(-1, 1, 2),
-        cameraMatrix=K_scaled,
+        cameraMatrix=k_scaled,
         distCoeffs=dist_coeffs,
         R=None,
-        P=K_scaled,
+        P=k_scaled,
     ).reshape(-1, 2)
 
     pts_undist_norm = np.clip(pts_undist_px / scale_wh, 0.0, 1.0)
@@ -201,23 +201,23 @@ def undistort_image_if_needed(
     Kiểm tra cờ DewarpFlag:
     - Nếu dewarp_flag == 1: trả về (img, dewarp_applied_in_camera=True, None, None).
     - Nếu dewarp_flag == 0: dùng DewarpData (hoặc fallback_xml_path) để chạy cv2.undistort
-      với K_scaled và trả về (img_undist, False, K_scaled, dist_coeffs).
+      với k_scaled và trả về (img_undist, False, k_scaled, dist_coeffs).
     """
     if dewarp_flag == 1:
         return img, True, None, None
 
     curr_h, curr_w = img.shape[:2]
     if dewarp_str:
-        K_scaled, dist_coeffs = scale_dewarp_matrix_to_resized_image(
+        k_scaled, dist_coeffs = scale_dewarp_matrix_to_resized_image(
             dewarp_str, orig_w, orig_h, curr_w, curr_h
         )
     elif fallback_xml_path:
         params = parse_calibration_xml(fallback_xml_path, orig_w=orig_w, orig_h=orig_h)
-        K_scaled, dist_coeffs = build_camera_matrices_from_params(
+        k_scaled, dist_coeffs = build_camera_matrices_from_params(
             params, orig_w, orig_h, curr_w, curr_h
         )
     else:
         return img, True, None, None
 
-    img_undist = cv2.undistort(img, K_scaled, dist_coeffs, None, K_scaled)
-    return img_undist, False, K_scaled, dist_coeffs
+    img_undist = cv2.undistort(img, k_scaled, dist_coeffs, None, k_scaled)
+    return img_undist, False, k_scaled, dist_coeffs

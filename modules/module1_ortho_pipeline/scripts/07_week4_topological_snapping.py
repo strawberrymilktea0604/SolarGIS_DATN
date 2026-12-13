@@ -25,6 +25,10 @@ REPORT_DIR = Path("docs/report/module-1/task4_1_topological_snapping_mass_spring
 FIG_DIR = REPORT_DIR / "figures"
 MET_DIR = REPORT_DIR / "metrics"
 
+LABEL_MASS_SPRING = "+ Mass-Spring (Sparse CG)"
+LABEL_TOPO_SNAP = "+ Topological Grid Snap"
+LEGEND_UPPER_RIGHT = "upper right"
+
 PLANTS = [
     ("TN19", "thuannam19_completed.gpkg", "tn19_ai1_preds.gpkg"),
     ("TNDL", "thuannamduclong_completed.gpkg", "tndl_ai1_preds.gpkg"),
@@ -103,7 +107,7 @@ def evaluate_plant_snapping(sgi: SpatialGridIndex, plant_code: str, gt_gpkg: Pat
         p_arr = np.asarray(idx_list, dtype=np.int64)
         sub_pts = pred_pts[p_arr]
         sub_sc = pred_scores[p_arr]
-        s_mods, ms_pts, sn_pts, a_rows = snap_cluster_detections_to_lattice(
+        _, ms_pts, sn_pts, a_rows = snap_cluster_detections_to_lattice(
             lattice=lat,
             pred_indices=p_arr,
             pred_centers_utm=sub_pts,
@@ -194,15 +198,15 @@ def plot_4plants_regularization(df_all: pd.DataFrame, df_seam: pd.DataFrame, out
 
     # Subplot 1: Collinearity RMS toàn nhà máy
     b1 = ax1.bar(x - w, df_all["raw_collinearity_rms_cm"], w, label="Trước nắn (AI 1 OBB thô)", color="#dc2626")
-    b2 = ax1.bar(x, df_all["ms_collinearity_rms_cm"], w, label="+ Mass-Spring (Sparse CG)", color="#f59e0b")
-    b3 = ax1.bar(x + w, df_all["snapped_collinearity_rms_cm"], w, label="+ Topological Grid Snap", color="#16a34a")
+    b2 = ax1.bar(x, df_all["ms_collinearity_rms_cm"], w, label=LABEL_MASS_SPRING, color="#f59e0b")
+    b3 = ax1.bar(x + w, df_all["snapped_collinearity_rms_cm"], w, label=LABEL_TOPO_SNAP, color="#16a34a")
     ax1.set_xticks(x)
     ax1.set_xticklabels(labels, fontweight="bold")
     ax1.set_ylabel("Collinearity RMS (cm)")
     ax1.set_ylim(0, float(df_all["raw_collinearity_rms_cm"].max()) * 1.28)
     ax1.set_title("Độ thẳng hàng tâm tấm pin (Toàn nhà máy)", fontsize=10.5, fontweight="bold")
     ax1.grid(axis="y", linestyle="--", alpha=0.35)
-    ax1.legend(loc="upper right", fontsize=8)
+    ax1.legend(loc=LEGEND_UPPER_RIGHT, fontsize=8)
     for bars, col in [(b1, "#991b1b"), (b2, "#92400e"), (b3, "#14532d")]:
         for rect in bars:
             v = rect.get_height()
@@ -210,15 +214,15 @@ def plot_4plants_regularization(df_all: pd.DataFrame, df_seam: pd.DataFrame, out
 
     # Subplot 2: Độ đồng đều bước cột Pitch-U Std (cm) toàn nhà máy
     p1 = ax2.bar(x - w, df_all["raw_pitch_u_std_cm"], w, label="Trước nắn (AI 1 OBB thô)", color="#dc2626")
-    p2 = ax2.bar(x, df_all["ms_pitch_u_std_cm"], w, label="+ Mass-Spring (Sparse CG)", color="#f59e0b")
-    p3 = ax2.bar(x + w, df_all["snapped_pitch_u_std_cm"], w, label="+ Topological Grid Snap", color="#16a34a")
+    p2 = ax2.bar(x, df_all["ms_pitch_u_std_cm"], w, label=LABEL_MASS_SPRING, color="#f59e0b")
+    p3 = ax2.bar(x + w, df_all["snapped_pitch_u_std_cm"], w, label=LABEL_TOPO_SNAP, color="#16a34a")
     ax2.set_xticks(x)
     ax2.set_xticklabels(labels, fontweight="bold")
     ax2.set_ylabel("Độ lệch chuẩn bước cột Δu Std (cm)")
     ax2.set_ylim(0, float(df_all["raw_pitch_u_std_cm"].max()) * 1.28)
     ax2.set_title("Độ đồng đều khoảng cách tấm pin dọc dãy (Δu)", fontsize=10.5, fontweight="bold")
     ax2.grid(axis="y", linestyle="--", alpha=0.35)
-    ax2.legend(loc="upper right", fontsize=8)
+    ax2.legend(loc=LEGEND_UPPER_RIGHT, fontsize=8)
     for bars, col in [(p1, "#991b1b"), (p2, "#92400e"), (p3, "#14532d")]:
         for rect in bars:
             v = rect.get_height()
@@ -226,15 +230,15 @@ def plot_4plants_regularization(df_all: pd.DataFrame, df_seam: pd.DataFrame, out
 
     # Subplot 3: Collinearity RMS riêng trên các dãy có đường ghép ảnh bị méo (Seamline Strings)
     s1 = ax3.bar(x - w, df_seam["seam_raw_collinearity_rms_cm"], w, label="Vùng méo Seamline (Thô)", color="#ef4444")
-    s2 = ax3.bar(x, df_seam["seam_ms_collinearity_rms_cm"], w, label="+ Mass-Spring (Sparse CG)", color="#0284c7")
-    s3 = ax3.bar(x + w, df_seam["seam_snapped_collinearity_rms_cm"], w, label="+ Topological Grid Snap", color="#16a34a")
+    s2 = ax3.bar(x, df_seam["seam_ms_collinearity_rms_cm"], w, label=LABEL_MASS_SPRING, color="#0284c7")
+    s3 = ax3.bar(x + w, df_seam["seam_snapped_collinearity_rms_cm"], w, label=LABEL_TOPO_SNAP, color="#16a34a")
     ax3.set_xticks(x)
     ax3.set_xticklabels(labels, fontweight="bold")
     ax3.set_ylabel("Collinearity RMS vùng méo (cm)")
     ax3.set_ylim(0, float(df_seam["seam_raw_collinearity_rms_cm"].max()) * 1.28)
     ax3.set_title("Riêng trên các String chứa vùng méo Seamline", fontsize=10.5, fontweight="bold")
     ax3.grid(axis="y", linestyle="--", alpha=0.35)
-    ax3.legend(loc="upper right", fontsize=8)
+    ax3.legend(loc=LEGEND_UPPER_RIGHT, fontsize=8)
     for bars, col in [(s1, "#991b1b"), (s2, "#075985"), (s3, "#14532d")]:
         for rect in bars:
             v = rect.get_height()
@@ -312,7 +316,7 @@ def plot_seamline_before_after_demos(demos: List, out_path: Path):
         ax.set_xlabel("Tọa độ dọc dãy bàn pin u (m)")
         ax.set_ylabel("Tọa độ pháp tuyến v (m) [Phóng đại trục đứng để thấy rõ độ lệch cm]")
         ax.grid(True, linestyle=":", alpha=0.4)
-        ax.legend(loc="upper right", fontsize=8.3)
+        ax.legend(loc=LEGEND_UPPER_RIGHT, fontsize=8.3)
 
     plt.tight_layout(rect=[0, 0, 1, 0.95])
     fig.savefig(out_path)

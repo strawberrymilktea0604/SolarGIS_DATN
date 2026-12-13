@@ -37,6 +37,8 @@ PMTILES_FILES = {
     "BIM2": ("data/artifacts/bim2_ortho.pmtiles", 24.85),
 }
 
+LEGEND_UPPER_RIGHT = "upper right"
+
 
 def lonlat_to_xyz(lon_deg: float, lat_deg: float, z: int) -> tuple[int, int]:
     """Quy đổi tọa độ WGS84 (EPSG:4326) sang chỉ số ô XYZ Web Mercator (EPSG:3857)."""
@@ -56,6 +58,33 @@ def xyz_tile_bounds_wgs84(x: int, y: int, z: int) -> tuple[float, float, float, 
     return (lon_min, lat_min, lon_max, lat_max)
 
 
+def _count_raw_tiles_for_zoom_range(
+    min_lon: float, min_lat: float, max_lon: float, max_lat: float, z_start: int, z_end: int
+) -> int:
+    total = 0
+    for z in range(z_start, z_end + 1):
+        x0, y0 = lonlat_to_xyz(min_lon, max_lat, z)
+        x1, y1 = lonlat_to_xyz(max_lon, min_lat, z)
+        total += (x1 - x0 + 1) * (y1 - y0 + 1)
+    return total
+
+
+def _count_z15_21_tiles_with_exclude(
+    aoi_poly, min_lon: float, min_lat: float, max_lon: float, max_lat: float
+) -> tuple[int, int]:
+    bbox_z15_21 = 0
+    kept_z15_21 = 0
+    for z in range(15, 22):
+        x0, y0 = lonlat_to_xyz(min_lon, max_lat, z)
+        x1, y1 = lonlat_to_xyz(max_lon, min_lat, z)
+        bbox_z15_21 += (x1 - x0 + 1) * (y1 - y0 + 1)
+        for tx in range(x0, x1 + 1):
+            for ty in range(y0, y1 + 1):
+                if box(*xyz_tile_bounds_wgs84(tx, ty, z)).intersects(aoi_poly):
+                    kept_z15_21 += 1
+    return bbox_z15_21, kept_z15_21
+
+
 def compute_exclude_zoom_savings() -> pd.DataFrame:
     """
     Tính chính xác số lượng tile XYZ trên 4 nhà máy giữa:
@@ -69,24 +98,12 @@ def compute_exclude_zoom_savings() -> pd.DataFrame:
         min_lon, min_lat, max_lon, max_lat = aoi_poly.bounds
 
         # 1. Tổng số ô chữ nhật bao quanh nếu chạy -z 14-22 KHÔNG bật --exclude
-        raw_z14_22 = 0
-        for z in range(14, 23):
-            x0, y0 = lonlat_to_xyz(min_lon, max_lat, z)
-            x1, y1 = lonlat_to_xyz(max_lon, min_lat, z)
-            raw_z14_22 += (x1 - x0 + 1) * (y1 - y0 + 1)
+        raw_z14_22 = _count_raw_tiles_for_zoom_range(min_lon, min_lat, max_lon, max_lat, 14, 22)
 
         # 2. Tổng số ô chữ nhật ở -z 15-21 trước khi bật --exclude vs sau khi bật --exclude
-        bbox_z15_21 = 0
-        kept_z15_21 = 0
-        for z in range(15, 22):
-            x0, y0 = lonlat_to_xyz(min_lon, max_lat, z)
-            x1, y1 = lonlat_to_xyz(max_lon, min_lat, z)
-            bbox_z15_21 += (x1 - x0 + 1) * (y1 - y0 + 1)
-            for tx in range(x0, x1 + 1):
-                for ty in range(y0, y1 + 1):
-                    t_box = box(*xyz_tile_bounds_wgs84(tx, ty, z))
-                    if t_box.intersects(aoi_poly):
-                        kept_z15_21 += 1
+        bbox_z15_21, kept_z15_21 = _count_z15_21_tiles_with_exclude(
+            aoi_poly, min_lon, min_lat, max_lon, max_lat
+        )
 
         saved_vs_z14_22_pct = round((1.0 - kept_z15_21 / max(raw_z14_22, 1)) * 100.0, 2)
         empty_border_dropped_z15_21_pct = round((1.0 - kept_z15_21 / max(bbox_z15_21, 1)) * 100.0, 2)
@@ -113,6 +130,47 @@ def compute_exclude_zoom_savings() -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+def _count_panel_cuts_in_window(w_box, cands, geoms, areas) -> tuple[int, int, int]:
+    kept = 0
+    cut = 0
+    for idx in cands:
+        vis = geoms[idx].intersection(w_box).area / areas[idx]
+        if vis >= 0.60:
+            kept += 1
+        else:
+            cut += 1
+    return len(cands), kept, cut
+
+
+def _count_window_stats_for_plant(code: str, gpkg_path: str, tile_px: int) -> tuple[int, int, int, int]:
+    gdf = gpd.read_file(gpkg_path, layer="modules")
+    aoi = gpd.read_file(gpkg_path, layer="aoi_boundary")
+    aoi_poly = unary_union(aoi.geometry)
+    geoms = gdf.geometry.values
+    areas = np.array([max(g.area, 1e-6) for g in geoms])
+    tree = STRtree(geoms)
+
+    win_m = tile_px * PLANT_ORTHO_GSD_M[code]
+    stride_m = win_m * 0.80
+    minx, miny, maxx, maxy = aoi_poly.bounds
+
+    windows = isects = kept = cut = 0
+    for x0 in np.arange(minx, maxx, stride_m):
+        for y0 in np.arange(miny, maxy, stride_m):
+            w_box = box(x0, y0, x0 + win_m, y0 + win_m)
+            if not w_box.intersects(aoi_poly) or (w_box.intersection(aoi_poly).area / w_box.area) < 0.15:
+                continue
+            cands = tree.query(w_box, predicate="intersects")
+            if len(cands) == 0:
+                continue
+            windows += 1
+            n_is, n_kp, n_ct = _count_panel_cuts_in_window(w_box, cands, geoms, areas)
+            isects += n_is
+            kept += n_kp
+            cut += n_ct
+    return windows, isects, kept, cut
+
+
 def compute_window_640_vs_1024_comparison() -> pd.DataFrame:
     """
     Khảo sát thực nghiệm trực tiếp trên toàn bộ đa giác tấm pin của 4 nhà máy:
@@ -120,43 +178,13 @@ def compute_window_640_vs_1024_comparison() -> pd.DataFrame:
     """
     rows = []
     for tile_px in [640, 1024]:
-        tot_windows = 0
-        tot_isects = 0
-        tot_kept = 0
-        tot_cut = 0
+        tot_windows = tot_isects = tot_kept = tot_cut = 0
         for code, gpkg_path in PLANTS_GPKG.items():
-            gdf = gpd.read_file(gpkg_path, layer="modules")
-            aoi = gpd.read_file(gpkg_path, layer="aoi_boundary")
-            aoi_poly = unary_union(aoi.geometry)
-            geoms = gdf.geometry.values
-            areas = np.array([max(g.area, 1e-6) for g in geoms])
-            tree = STRtree(geoms)
-
-            gsd_m = PLANT_ORTHO_GSD_M[code]
-            win_m = tile_px * gsd_m
-            stride_m = win_m * 0.80
-            minx, miny, maxx, maxy = aoi_poly.bounds
-
-            xs = np.arange(minx, maxx, stride_m)
-            ys = np.arange(miny, maxy, stride_m)
-            for x0 in xs:
-                for y0 in ys:
-                    w_box = box(x0, y0, x0 + win_m, y0 + win_m)
-                    if not w_box.intersects(aoi_poly):
-                        continue
-                    if (w_box.intersection(aoi_poly).area / w_box.area) < 0.15:
-                        continue
-                    cands = tree.query(w_box, predicate="intersects")
-                    if len(cands) == 0:
-                        continue
-                    tot_windows += 1
-                    for idx in cands:
-                        tot_isects += 1
-                        vis = geoms[idx].intersection(w_box).area / areas[idx]
-                        if vis >= 0.60:
-                            tot_kept += 1
-                        else:
-                            tot_cut += 1
+            w, isec, kp, ct = _count_window_stats_for_plant(code, gpkg_path, tile_px)
+            tot_windows += w
+            tot_isects += isec
+            tot_kept += kp
+            tot_cut += ct
 
         cut_pct = round(tot_cut / max(tot_isects, 1) * 100.0, 2)
         mean_panels = round(tot_kept / max(tot_windows, 1), 1)
@@ -243,7 +271,7 @@ def build_task1_2_report():
         )
         ax.set_aspect("equal", adjustable="box")
         ax.grid(True, linestyle="--", alpha=0.3)
-        ax.legend(loc="upper right", markerscale=5, fontsize=8)
+        ax.legend(loc=LEGEND_UPPER_RIGHT, markerscale=5, fontsize=8)
         ax.tick_params(labelsize=7)
 
     plt.tight_layout(rect=[0, 0, 1, 0.95])
@@ -266,7 +294,7 @@ def build_task1_2_report():
         pad=12,
     )
     ax2.grid(axis="y", linestyle="--", alpha=0.35)
-    ax2.legend(loc="upper right")
+    ax2.legend(loc=LEGEND_UPPER_RIGHT)
     for i, (tot, r) in enumerate(zip(df["total_completed"], rec_tot)):
         ax2.text(
             i,
@@ -346,6 +374,56 @@ python modules\\module1_ortho_pipeline\\scripts\\05_generate_week1_reports.py
     print(f"[OK] Đã cập nhật hoàn chỉnh báo cáo Đầu việc 1.2 tại: {root}")
 
 
+def _load_or_build_tile_split_df(met_dir: Path) -> pd.DataFrame:
+    ds_root = Path("data/artifacts/dataset_ai1_ortho/images")
+    existing_split_csv = met_dir / "tile_slicer_summary.csv"
+    if not (ds_root / "train").exists():
+        return pd.read_csv(existing_split_csv)
+
+    split_rows = []
+    for code in ["TN19", "TNDL", "TT12", "BIM2"]:
+        pref = code.lower() + "_"
+        tr_all = list((ds_root / "train").glob(f"{pref}*.jpg"))
+        tr_neg = [p for p in tr_all if p.stem.endswith("_neg")]
+        tr_pos = len(tr_all) - len(tr_neg)
+        va = len(list((ds_root / "val").glob(f"{pref}*.jpg"))) if (ds_root / "val").exists() else 0
+        te = len(list((ds_root / "test").glob(f"{pref}*.jpg"))) if (ds_root / "test").exists() else 0
+        split_rows.append({
+            "plant_code": code,
+            "train_pos": tr_pos,
+            "train_neg": len(tr_neg),
+            "val": va,
+            "test": te,
+            "total_tiles_1024": tr_pos + len(tr_neg) + va + te,
+        })
+    df_split = pd.DataFrame(split_rows)
+    df_split.to_csv(existing_split_csv, index=False, encoding="utf-8-sig")
+    return df_split
+
+
+def _save_obb_preview_grid(fig_dir: Path) -> None:
+    preview_dir = Path("data/artifacts/preview_obb")
+    obb_fig_path = fig_dir / "obb_tile_samples_4plants.png"
+    if not preview_dir.exists() or not any(preview_dir.glob("check_*.jpg")):
+        return
+
+    fig, axes = plt.subplots(2, 2, figsize=(12, 12), dpi=160)
+    fig.suptitle(
+        "Đầu việc 1.3: Kiểm chứng trực quan nhãn YOLO-OBB trên mảnh cắt Ortho 1024x1024 (4 nhà máy)",
+        fontsize=13,
+        fontweight="bold",
+    )
+    for ax, code in zip(axes.flat, ["TN19", "TNDL", "TT12", "BIM2"]):
+        img_p = preview_dir / f"check_{code.lower()}.jpg"
+        if img_p.exists():
+            ax.imshow(Image.open(img_p))
+            ax.set_title(f"{code} - Mảnh cắt 1024x1024 + Khung nhãn OBB (xanh lá)", fontsize=10, fontweight="bold")
+        ax.axis("off")
+    plt.tight_layout(rect=[0, 0, 1, 0.96])
+    fig.savefig(obb_fig_path)
+    plt.close(fig)
+
+
 def build_task1_3_report():
     root = Path("docs/report/module-1/task1_3_ortho_tiles")
     fig_dir = root / "figures"
@@ -354,29 +432,7 @@ def build_task1_3_report():
     met_dir.mkdir(parents=True, exist_ok=True)
 
     # 1. Thống kê mảnh cắt 1024x1024 (nếu dataset_ai1_ortho đang bị gitignore trên máy hiện tại thì giữ nguyên CSV gốc đã đo)
-    ds_root = Path("data/artifacts/dataset_ai1_ortho/images")
-    existing_split_csv = met_dir / "tile_slicer_summary.csv"
-    if (ds_root / "train").exists():
-        split_rows = []
-        for code in ["TN19", "TNDL", "TT12", "BIM2"]:
-            pref = code.lower() + "_"
-            tr_all = list((ds_root / "train").glob(f"{pref}*.jpg"))
-            tr_neg = [p for p in tr_all if p.stem.endswith("_neg")]
-            tr_pos = len(tr_all) - len(tr_neg)
-            va = len(list((ds_root / "val").glob(f"{pref}*.jpg"))) if (ds_root / "val").exists() else 0
-            te = len(list((ds_root / "test").glob(f"{pref}*.jpg"))) if (ds_root / "test").exists() else 0
-            split_rows.append({
-                "plant_code": code,
-                "train_pos": tr_pos,
-                "train_neg": len(tr_neg),
-                "val": va,
-                "test": te,
-                "total_tiles_1024": tr_pos + len(tr_neg) + va + te,
-            })
-        df_split = pd.DataFrame(split_rows)
-        df_split.to_csv(existing_split_csv, index=False, encoding="utf-8-sig")
-    else:
-        df_split = pd.read_csv(existing_split_csv)
+    df_split = _load_or_build_tile_split_df(met_dir)
 
     # 2. Khảo sát định lượng (A) Tiết kiệm dung lượng/số ô nhờ --exclude -z 15-21 & (B) Đối sánh ô cắt 640 vs 1024
     df_pm = compute_exclude_zoom_savings()
@@ -386,24 +442,7 @@ def build_task1_3_report():
     df_win.to_csv(met_dir / "window_640_vs_1024_comparison.csv", index=False, encoding="utf-8-sig")
 
     # 3. Chỉ vẽ lại obb_tile_samples_4plants.png nếu có thư mục preview_obb cục bộ (bảo toàn ảnh gốc 5.6 MB khi pull từ Git)
-    preview_dir = Path("data/artifacts/preview_obb")
-    obb_fig_path = fig_dir / "obb_tile_samples_4plants.png"
-    if preview_dir.exists() and any(preview_dir.glob("check_*.jpg")):
-        fig, axes = plt.subplots(2, 2, figsize=(12, 12), dpi=160)
-        fig.suptitle(
-            "Đầu việc 1.3: Kiểm chứng trực quan nhãn YOLO-OBB trên mảnh cắt Ortho 1024x1024 (4 nhà máy)",
-            fontsize=13,
-            fontweight="bold",
-        )
-        for ax, code in zip(axes.flat, ["TN19", "TNDL", "TT12", "BIM2"]):
-            img_p = preview_dir / f"check_{code.lower()}.jpg"
-            if img_p.exists():
-                ax.imshow(Image.open(img_p))
-                ax.set_title(f"{code} - Mảnh cắt 1024x1024 + Khung nhãn OBB (xanh lá)", fontsize=10, fontweight="bold")
-            ax.axis("off")
-        plt.tight_layout(rect=[0, 0, 1, 0.96])
-        fig.savefig(obb_fig_path)
-        plt.close(fig)
+    _save_obb_preview_grid(fig_dir)
 
     # 4. Vẽ biểu đồ tổng hợp phân chia dataset & dung lượng PMTiles (fix tràn lề tiêu đề và nhãn 24.9 MB)
     fig2, (ax1, ax2) = plt.subplots(1, 2, figsize=(13.2, 4.9), dpi=180)
@@ -418,7 +457,7 @@ def build_task1_3_report():
     ax1.set_ylim(0, float(df_split["total_tiles_1024"].max()) * 1.16)
     ax1.set_title("Phân chia tập Train / Val / Test (Theo ranh giới Block)", fontsize=10.5, fontweight="bold", pad=10)
     ax1.grid(axis="y", linestyle="--", alpha=0.35)
-    ax1.legend(loc="upper right")
+    ax1.legend(loc=LEGEND_UPPER_RIGHT)
 
     bars = ax2.bar(df_pm["plant_code"], df_pm["size_mb"], color="#0ea5e9")
     ax2.set_ylabel("Dung lượng (MB)")

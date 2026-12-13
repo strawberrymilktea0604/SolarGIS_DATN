@@ -34,6 +34,8 @@ FIG_DIR = REPORT_DIR / "figures"
 MET_DIR = REPORT_DIR / "metrics"
 
 PLANT_CODES = ["TN19", "TNDL", "TT12", "BIM2"]
+JPG_GLOB = "*.jpg"
+BEST_WEIGHTS_NAME = "best.pt"
 
 
 def _poly_to_aabb(poly: np.ndarray) -> Tuple[float, float, float, float]:
@@ -77,6 +79,26 @@ def load_gt_obb_and_meta(dataset_root: Path, split: str, stem: str, w: int = 102
     return polys, flags
 
 
+def _find_best_gt_match(
+    p_poly: np.ndarray,
+    pa: Tuple[float, float, float, float],
+    gt_polys: List[np.ndarray],
+    gt_aabbs: List[Tuple[float, float, float, float]],
+    matched: np.ndarray,
+) -> Tuple[float, int]:
+    best_iou, best_gi = 0.0, -1
+    for gi, ga in enumerate(gt_aabbs):
+        if matched[gi]:
+            continue
+        if pa[2] <= ga[0] or ga[2] <= pa[0] or pa[3] <= ga[1] or ga[3] <= pa[1]:
+            continue
+        iou = polygon_skew_iou(p_poly, gt_polys[gi])
+        if iou > best_iou:
+            best_iou = iou
+            best_gi = gi
+    return best_iou, best_gi
+
+
 def match_obb_predictions(
     pred_items: List[Tuple[float, np.ndarray]],
     gt_polys: List[np.ndarray],
@@ -94,17 +116,7 @@ def match_obb_predictions(
 
     for _sc, p_poly in sorted(pred_items, key=lambda x: x[0], reverse=True):
         pa = _poly_to_aabb(p_poly)
-        best_iou, best_gi = 0.0, -1
-        for gi in range(n_gt):
-            if matched[gi]:
-                continue
-            ga = gt_aabbs[gi]
-            if pa[2] <= ga[0] or ga[2] <= pa[0] or pa[3] <= ga[1] or ga[3] <= pa[1]:
-                continue
-            iou = polygon_skew_iou(p_poly, gt_polys[gi])
-            if iou > best_iou:
-                best_iou = iou
-                best_gi = gi
+        best_iou, best_gi = _find_best_gt_match(p_poly, pa, gt_polys, gt_aabbs, matched)
         if best_gi >= 0 and best_iou >= iou_thresh:
             matched[best_gi] = True
 
@@ -122,13 +134,68 @@ def match_obb_predictions(
     )
 
 
+def _audit_plant_split_row(
+    ds_label: str,
+    ds_root: Path,
+    sp: str,
+    pcode: str,
+    p_imgs: List[Path],
+    subset_test_stems: set,
+) -> Dict:
+    orig_imgs = [x for x in p_imgs if not x.stem.endswith("_seamaug") and not x.stem.endswith("_neg")]
+    seam_imgs = [x for x in p_imgs if x.stem.endswith("_seamaug")]
+    neg_imgs = [x for x in p_imgs if x.stem.endswith("_neg")]
+    tot_boxes = 0
+    dist_boxes = 0
+    untouched_cnt = 0
+    is_full_test = ds_label == "Full_V3" and sp == "test"
+    for im in p_imgs:
+        polys, flags = load_gt_obb_and_meta(ds_root, sp, im.stem)
+        tot_boxes += len(polys)
+        dist_boxes += sum(flags)
+        if is_full_test and im.stem not in subset_test_stems:
+            untouched_cnt += 1
+
+    return {
+        "dataset": ds_label,
+        "split": sp,
+        "plant_code": pcode,
+        "sensor": "DJI_P1 (100m, 1.25 cm/px)" if pcode == "BIM2" else "DJI_ZH20T (87m, 1.05 cm/px)",
+        "total_images": len(p_imgs),
+        "orig_positive_images": len(orig_imgs),
+        "seamaug_images": len(seam_imgs),
+        "negative_bg_images": len(neg_imgs),
+        "strict_untouched_test_images": untouched_cnt if is_full_test else 0,
+        "total_gt_boxes": tot_boxes,
+        "distorted_seamline_boxes_meta1": dist_boxes,
+    }
+
+
+def _audit_single_split_rows(
+    ds_label: str,
+    ds_root: Path,
+    sp: str,
+    subset_test_stems: set,
+) -> List[Dict]:
+    imgs = sorted((ds_root / "images" / sp).glob(JPG_GLOB))
+    by_plant: Dict[str, List[Path]] = {c: [] for c in PLANT_CODES}
+    for im in imgs:
+        pcode = im.name.split("_")[0].upper()
+        if pcode in by_plant:
+            by_plant[pcode].append(im)
+    return [
+        _audit_plant_split_row(ds_label, ds_root, sp, pcode, by_plant[pcode], subset_test_stems)
+        for pcode in PLANT_CODES
+    ]
+
+
 def audit_dataset_splits_by_plant() -> Tuple[pd.DataFrame, set]:
     """Kiểm toán chi tiết số ảnh, hộp OBB và tấm méo thật (meta=1) theo từng trang trại (Vá Lỗ hổng 3 & 1)."""
     subset_test_stems = {
-        p.stem for p in (SUBSET30_DIR / "images" / "test").glob("*.jpg")
+        p.stem for p in (SUBSET30_DIR / "images" / "test").glob(JPG_GLOB)
     } if (SUBSET30_DIR / "images" / "test").exists() else set()
 
-    rows = []
+    rows: List[Dict] = []
     for ds_label, ds_root, splits in [
         ("Full_V3", FULL_DATASET_DIR, ["train", "val", "test"]),
         ("Subset30_V3", SUBSET30_DIR, ["train", "val", "test"]),
@@ -136,43 +203,128 @@ def audit_dataset_splits_by_plant() -> Tuple[pd.DataFrame, set]:
         if not ds_root.exists():
             continue
         for sp in splits:
-            imgs = sorted((ds_root / "images" / sp).glob("*.jpg"))
-            by_plant: Dict[str, List[Path]] = {c: [] for c in PLANT_CODES}
-            for im in imgs:
-                pcode = im.name.split("_")[0].upper()
-                if pcode in by_plant:
-                    by_plant[pcode].append(im)
-
-            for pcode in PLANT_CODES:
-                p_imgs = by_plant[pcode]
-                orig_imgs = [x for x in p_imgs if not x.stem.endswith("_seamaug") and not x.stem.endswith("_neg")]
-                seam_imgs = [x for x in p_imgs if x.stem.endswith("_seamaug")]
-                neg_imgs = [x for x in p_imgs if x.stem.endswith("_neg")]
-                tot_boxes = 0
-                dist_boxes = 0
-                untouched_cnt = 0
-                for im in p_imgs:
-                    polys, flags = load_gt_obb_and_meta(ds_root, sp, im.stem)
-                    tot_boxes += len(polys)
-                    dist_boxes += sum(flags)
-                    if ds_label == "Full_V3" and sp == "test" and im.stem not in subset_test_stems:
-                        untouched_cnt += 1
-
-                rows.append({
-                    "dataset": ds_label,
-                    "split": sp,
-                    "plant_code": pcode,
-                    "sensor": "DJI_P1 (100m, 1.25 cm/px)" if pcode == "BIM2" else "DJI_ZH20T (87m, 1.05 cm/px)",
-                    "total_images": len(p_imgs),
-                    "orig_positive_images": len(orig_imgs),
-                    "seamaug_images": len(seam_imgs),
-                    "negative_bg_images": len(neg_imgs),
-                    "strict_untouched_test_images": untouched_cnt if (ds_label == "Full_V3" and sp == "test") else 0,
-                    "total_gt_boxes": tot_boxes,
-                    "distorted_seamline_boxes_meta1": dist_boxes,
-                })
+            rows.extend(_audit_single_split_rows(ds_label, ds_root, sp, subset_test_stems))
 
     return pd.DataFrame(rows), subset_test_stems
+
+
+def _predict_and_match_images(
+    model: YOLO,
+    split: str,
+    img_paths: List[Path],
+    device,
+) -> Dict[str, Tuple[int, int, int, int, int, int, int]]:
+    per_img: Dict[str, Tuple[int, int, int, int, int, int, int]] = {}
+    for im_p in img_paths:
+        res = model.predict(
+            str(im_p), imgsz=1024, conf=0.25, iou=0.45, max_det=600, device=device, verbose=False
+        )[0]
+        preds = []
+        if res.obb is not None and len(res.obb) > 0:
+            xy = res.obb.xyxyxyxy.cpu().numpy()
+            cf = res.obb.conf.cpu().numpy()
+            preds = [(float(c), pts.astype(np.float32)) for c, pts in zip(cf, xy)]
+        gt_p, gt_f = load_gt_obb_and_meta(FULL_DATASET_DIR, split, im_p.stem, 1024, 1024)
+        per_img[im_p.stem] = match_obb_predictions(preds, gt_p, gt_f, iou_thresh=0.50)
+    return per_img
+
+
+def _summarize_tier_row(
+    label: str,
+    tier_name: str,
+    img_list: List[Path],
+    per_img_test: Dict[str, Tuple[int, int, int, int, int, int, int]],
+) -> Dict:
+    tp_a = np_a = ng_a = tp_d = nd_a = tp_n = nn_a = 0
+    for im_p in img_list:
+        ta, npred, ngt, td, nd, tn, nn = per_img_test[im_p.stem]
+        tp_a += ta
+        np_a += npred
+        ng_a += ngt
+        tp_d += td
+        nd_a += nd
+        tp_n += tn
+        nn_a += nn
+
+    prec = 100.0 * tp_a / max(np_a, 1)
+    rec = 100.0 * tp_a / max(ng_a, 1)
+    f1 = (2.0 * prec * rec / max(prec + rec, 1e-9)) if (prec + rec) > 0 else 0.0
+    return {
+        "model_config": label,
+        "eval_tier": tier_name,
+        "num_images": len(img_list),
+        "gt_boxes": ng_a,
+        "distorted_gt_boxes": nd_a,
+        "skew_precision_pct": round(prec, 2),
+        "skew_recall_all_pct": round(rec, 2),
+        "skew_f1_pct": round(f1, 2),
+        "recall_normal_pct": round(100.0 * tp_n / max(nn_a, 1), 2),
+        "recall_distorted_seamline_pct": round(100.0 * tp_d / max(nd_a, 1), 2),
+        "distorted_matched": tp_d,
+    }
+
+
+def _eval_strict_ultralytics_val(model: YOLO, strict_imgs: List[Path], device) -> Dict:
+    with tempfile.TemporaryDirectory() as tmpd:
+        tmp_root = Path(tmpd)
+        for sub in ["images/test", "labels/test"]:
+            (tmp_root / sub).mkdir(parents=True, exist_ok=True)
+        for im_p in strict_imgs:
+            shutil.copy2(im_p, tmp_root / "images" / "test" / im_p.name)
+            shutil.copy2(
+                FULL_DATASET_DIR / "labels" / "test" / f"{im_p.stem}.txt",
+                tmp_root / "labels" / "test" / f"{im_p.stem}.txt",
+            )
+        yml = tmp_root / "strict.yaml"
+        yml.write_text(
+            f"path: {tmp_root.as_posix()}\ntrain: images/test\nval: images/test\ntest: images/test\nnames:\n  0: solar_panel\n",
+            encoding="utf-8",
+        )
+        vres = model.val(data=str(yml), split="test", imgsz=1024, batch=2, workers=0, max_det=600, device=device, plots=False, verbose=False)
+        rd = getattr(vres, "results_dict", {}) or {}
+        return {
+            "strict_untouched_images": len(strict_imgs),
+            "ultralytics_precision_pct": round(float(rd.get("metrics/precision(B)", 0.0)) * 100.0, 2),
+            "ultralytics_recall_pct": round(float(rd.get("metrics/recall(B)", 0.0)) * 100.0, 2),
+            "ultralytics_map50_pct": round(float(rd.get("metrics/mAP50(B)", 0.0)) * 100.0, 2),
+            "ultralytics_map50_95_pct": round(float(rd.get("metrics/mAP50-95(B)", 0.0)) * 100.0, 2),
+        }
+
+
+def _build_per_plant_eval_rows(
+    val_imgs: List[Path],
+    per_img_val: Dict[str, Tuple[int, int, int, int, int, int, int]],
+    all_test_imgs: List[Path],
+    per_img_test: Dict[str, Tuple[int, int, int, int, int, int, int]],
+) -> List[Dict]:
+    per_plant_rows: List[Dict] = []
+    for sp, sp_imgs, cache_map in [("val", val_imgs, per_img_val), ("test", all_test_imgs, per_img_test)]:
+        for pcode in PLANT_CODES:
+            p_imgs = [x for x in sp_imgs if x.name.split("_")[0].upper() == pcode]
+            tp_a = np_a = ng_a = tp_d = nd_a = 0
+            for im_p in p_imgs:
+                ta, npred, ngt, td, nd, _tn, _nn = cache_map[im_p.stem]
+                tp_a += ta
+                np_a += npred
+                ng_a += ngt
+                tp_d += td
+                nd_a += nd
+            prec = 100.0 * tp_a / max(np_a, 1)
+            rec = 100.0 * tp_a / max(ng_a, 1)
+            f1 = (2.0 * prec * rec / max(prec + rec, 1e-9)) if (prec + rec) > 0 else 0.0
+            per_plant_rows.append({
+                "split": sp,
+                "plant_code": pcode,
+                "sensor": "DJI_P1" if pcode == "BIM2" else "DJI_ZH20T",
+                "num_images": len(p_imgs),
+                "gt_boxes": ng_a,
+                "distorted_gt_boxes": nd_a,
+                "skew_precision_pct": round(prec, 2),
+                "skew_recall_pct": round(rec, 2),
+                "skew_f1_pct": round(f1, 2),
+                "distorted_recall_pct": round(100.0 * tp_d / max(nd_a, 1), 2) if nd_a > 0 else None,
+            })
+    return per_plant_rows
 
 
 def evaluate_strict_test_and_per_plant(subset_test_stems: set) -> Tuple[pd.DataFrame, pd.DataFrame, Dict]:
@@ -183,141 +335,37 @@ def evaluate_strict_test_and_per_plant(subset_test_stems: set) -> Tuple[pd.DataF
     """
     weights_candidates = [
         ("YOLO11s-OBB (Full V3 — Đề xuất)", Path("data/artifacts/weights/module1/ai1_ortho_obb_best.pt")),
-        ("YOLOv8s-OBB (Full V3)", FULL_RUNS_DIR / "yolov8s_obb_full" / "weights" / "best.pt"),
-        ("YOLO11s-OBB (Ablation No-SeamAug)", FULL_RUNS_DIR / "yolo11s_obb_no_seamaug" / "weights" / "best.pt"),
+        ("YOLOv8s-OBB (Full V3)", FULL_RUNS_DIR / "yolov8s_obb_full" / "weights" / BEST_WEIGHTS_NAME),
+        ("YOLO11s-OBB (Ablation No-SeamAug)", FULL_RUNS_DIR / "yolo11s_obb_no_seamaug" / "weights" / BEST_WEIGHTS_NAME),
     ]
     device = 0 if torch.cuda.is_available() else "cpu"
 
-    all_test_imgs = sorted((FULL_DATASET_DIR / "images" / "test").glob("*.jpg"))
+    all_test_imgs = sorted((FULL_DATASET_DIR / "images" / "test").glob(JPG_GLOB))
     strict_imgs = [p for p in all_test_imgs if p.stem not in subset_test_stems]
     overlap_imgs = [p for p in all_test_imgs if p.stem in subset_test_stems]
+    tiers = [
+        ("Full_Test_BlockSplit (137 ảnh)", all_test_imgs),
+        ("Strict_Untouched_Test (96 ảnh khóa độc lập)", strict_imgs),
+        ("Subset30_Overlap_Test (41 ảnh)", overlap_imgs),
+    ]
 
-    strict_rows = []
-    per_plant_rows = []
-    strict_val_map_info = {}
+    strict_rows: List[Dict] = []
+    per_plant_rows: List[Dict] = []
+    strict_val_map_info: Dict = {}
 
     for label, wp in weights_candidates:
         if not wp.exists():
             continue
         model = YOLO(str(wp))
+        per_img_test = _predict_and_match_images(model, "test", all_test_imgs, device)
+        for tier_name, img_list in tiers:
+            strict_rows.append(_summarize_tier_row(label, tier_name, img_list, per_img_test))
 
-        # Chạy suy luận đúng 1 lượt duy nhất trên 137 ảnh Test rồi tổng hợp ra cả 3 tầng + phân rã 4 nhà máy
-        per_img_test: Dict[str, Tuple[int, int, int, int, int, int, int]] = {}
-        for im_p in all_test_imgs:
-            res = model.predict(
-                str(im_p), imgsz=1024, conf=0.25, iou=0.45, max_det=600, device=device, verbose=False
-            )[0]
-            preds = []
-            if res.obb is not None and len(res.obb) > 0:
-                xy = res.obb.xyxyxyxy.cpu().numpy()
-                cf = res.obb.conf.cpu().numpy()
-                preds = [(float(c), pts.astype(np.float32)) for c, pts in zip(cf, xy)]
-            gt_p, gt_f = load_gt_obb_and_meta(FULL_DATASET_DIR, "test", im_p.stem, 1024, 1024)
-            per_img_test[im_p.stem] = match_obb_predictions(preds, gt_p, gt_f, iou_thresh=0.50)
-
-        for tier_name, img_list in [
-            ("Full_Test_BlockSplit (137 ảnh)", all_test_imgs),
-            ("Strict_Untouched_Test (96 ảnh khóa độc lập)", strict_imgs),
-            ("Subset30_Overlap_Test (41 ảnh)", overlap_imgs),
-        ]:
-            tp_a = np_a = ng_a = tp_d = nd_a = tp_n = nn_a = 0
-            for im_p in img_list:
-                ta, npred, ngt, td, nd, tn, nn = per_img_test[im_p.stem]
-                tp_a += ta
-                np_a += npred
-                ng_a += ngt
-                tp_d += td
-                nd_a += nd
-                tp_n += tn
-                nn_a += nn
-
-            prec = 100.0 * tp_a / max(np_a, 1)
-            rec = 100.0 * tp_a / max(ng_a, 1)
-            f1 = (2.0 * prec * rec / max(prec + rec, 1e-9)) if (prec + rec) > 0 else 0.0
-            rec_dist = 100.0 * tp_d / max(nd_a, 1)
-            rec_norm = 100.0 * tp_n / max(nn_a, 1)
-
-            strict_rows.append({
-                "model_config": label,
-                "eval_tier": tier_name,
-                "num_images": len(img_list),
-                "gt_boxes": ng_a,
-                "distorted_gt_boxes": nd_a,
-                "skew_precision_pct": round(prec, 2),
-                "skew_recall_all_pct": round(rec, 2),
-                "skew_f1_pct": round(f1, 2),
-                "recall_normal_pct": round(rec_norm, 2),
-                "recall_distorted_seamline_pct": round(rec_dist, 2),
-                "distorted_matched": tp_d,
-            })
-
-        # Riêng mô hình bàn giao chính YOLO11s-OBB Full V3: chấm thêm mAP@50 Ultralytics trên 96 ảnh Strict Test + phân rã 4 nhà máy
         if "Đề xuất" in label:
-            with tempfile.TemporaryDirectory() as tmpd:
-                tmp_root = Path(tmpd)
-                for sub in ["images/test", "labels/test"]:
-                    (tmp_root / sub).mkdir(parents=True, exist_ok=True)
-                for im_p in strict_imgs:
-                    shutil.copy2(im_p, tmp_root / "images" / "test" / im_p.name)
-                    shutil.copy2(
-                        FULL_DATASET_DIR / "labels" / "test" / f"{im_p.stem}.txt",
-                        tmp_root / "labels" / "test" / f"{im_p.stem}.txt",
-                    )
-                yml = tmp_root / "strict.yaml"
-                yml.write_text(
-                    f"path: {tmp_root.as_posix()}\ntrain: images/test\nval: images/test\ntest: images/test\nnames:\n  0: solar_panel\n",
-                    encoding="utf-8",
-                )
-                vres = model.val(data=str(yml), split="test", imgsz=1024, batch=2, workers=0, max_det=600, device=device, plots=False, verbose=False)
-                rd = getattr(vres, "results_dict", {}) or {}
-                strict_val_map_info = {
-                    "strict_untouched_images": len(strict_imgs),
-                    "ultralytics_precision_pct": round(float(rd.get("metrics/precision(B)", 0.0)) * 100.0, 2),
-                    "ultralytics_recall_pct": round(float(rd.get("metrics/recall(B)", 0.0)) * 100.0, 2),
-                    "ultralytics_map50_pct": round(float(rd.get("metrics/mAP50(B)", 0.0)) * 100.0, 2),
-                    "ultralytics_map50_95_pct": round(float(rd.get("metrics/mAP50-95(B)", 0.0)) * 100.0, 2),
-                }
-
-            val_imgs = sorted((FULL_DATASET_DIR / "images" / "val").glob("*.jpg"))
-            per_img_val: Dict[str, Tuple[int, int, int, int, int, int, int]] = {}
-            for im_p in val_imgs:
-                res = model.predict(
-                    str(im_p), imgsz=1024, conf=0.25, iou=0.45, max_det=600, device=device, verbose=False
-                )[0]
-                preds = []
-                if res.obb is not None and len(res.obb) > 0:
-                    xy = res.obb.xyxyxyxy.cpu().numpy()
-                    cf = res.obb.conf.cpu().numpy()
-                    preds = [(float(c), pts.astype(np.float32)) for c, pts in zip(cf, xy)]
-                gt_p, gt_f = load_gt_obb_and_meta(FULL_DATASET_DIR, "val", im_p.stem, 1024, 1024)
-                per_img_val[im_p.stem] = match_obb_predictions(preds, gt_p, gt_f, iou_thresh=0.50)
-
-            for sp, sp_imgs, cache_map in [("val", val_imgs, per_img_val), ("test", all_test_imgs, per_img_test)]:
-                for pcode in PLANT_CODES:
-                    p_imgs = [x for x in sp_imgs if x.name.split("_")[0].upper() == pcode]
-                    tp_a = np_a = ng_a = tp_d = nd_a = 0
-                    for im_p in p_imgs:
-                        ta, npred, ngt, td, nd, _tn, _nn = cache_map[im_p.stem]
-                        tp_a += ta
-                        np_a += npred
-                        ng_a += ngt
-                        tp_d += td
-                        nd_a += nd
-                    prec = 100.0 * tp_a / max(np_a, 1)
-                    rec = 100.0 * tp_a / max(ng_a, 1)
-                    f1 = (2.0 * prec * rec / max(prec + rec, 1e-9)) if (prec + rec) > 0 else 0.0
-                    per_plant_rows.append({
-                        "split": sp,
-                        "plant_code": pcode,
-                        "sensor": "DJI_P1" if pcode == "BIM2" else "DJI_ZH20T",
-                        "num_images": len(p_imgs),
-                        "gt_boxes": ng_a,
-                        "distorted_gt_boxes": nd_a,
-                        "skew_precision_pct": round(prec, 2),
-                        "skew_recall_pct": round(rec, 2),
-                        "skew_f1_pct": round(f1, 2),
-                        "distorted_recall_pct": round(100.0 * tp_d / max(nd_a, 1), 2) if nd_a > 0 else None,
-                    })
+            strict_val_map_info = _eval_strict_ultralytics_val(model, strict_imgs, device)
+            val_imgs = sorted((FULL_DATASET_DIR / "images" / "val").glob(JPG_GLOB))
+            per_img_val = _predict_and_match_images(model, "val", val_imgs, device)
+            per_plant_rows.extend(_build_per_plant_eval_rows(val_imgs, per_img_val, all_test_imgs, per_img_test))
 
     return pd.DataFrame(strict_rows), pd.DataFrame(per_plant_rows), strict_val_map_info
 
@@ -472,6 +520,28 @@ def build_chapter2_dotav1_and_pmtiles_compression_tables() -> Tuple[pd.DataFrame
     return df_dota, df_comp
 
 
+def _benchmark_eval_model_latency(m_eval: YOLO, dummy: np.ndarray, device) -> Tuple[float, float]:
+    use_cuda = torch.cuda.is_available()
+    for _ in range(3):
+        _ = m_eval.predict(dummy, imgsz=1024, max_det=600, device=device, verbose=False)
+    if use_cuda:
+        torch.cuda.synchronize()
+        torch.cuda.reset_peak_memory_stats()
+
+    times = []
+    for _ in range(8):
+        if use_cuda:
+            torch.cuda.synchronize()
+        t0 = time.perf_counter()
+        _ = m_eval.predict(dummy, imgsz=1024, max_det=600, device=device, verbose=False)
+        if use_cuda:
+            torch.cuda.synchronize()
+        times.append((time.perf_counter() - t0) * 1000.0)
+
+    vram_mb = round(torch.cuda.max_memory_allocated() / (1024 ** 2), 1) if use_cuda else 0.0
+    return round(float(np.median(times)), 2), vram_mb
+
+
 def profile_obb_generations_on_local_gpu() -> pd.DataFrame:
     """Đo cấu hình kiến trúc & tốc độ forward thực tế ở 1024x1024 giữa YOLOv8s-OBB và YOLO11s-OBB."""
     device = 0 if torch.cuda.is_available() else "cpu"
@@ -479,7 +549,7 @@ def profile_obb_generations_on_local_gpu() -> pd.DataFrame:
     dummy = np.zeros((1024, 1024, 3), dtype=np.uint8)
 
     specs = [
-        ("YOLOv8s-OBB", "yolov8s-obb.yaml", FULL_RUNS_DIR / "yolov8s_obb_full" / "weights" / "best.pt"),
+        ("YOLOv8s-OBB", "yolov8s-obb.yaml", FULL_RUNS_DIR / "yolov8s_obb_full" / "weights" / BEST_WEIGHTS_NAME),
         ("YOLO11s-OBB (Đề xuất)", "yolo11s-obb.yaml", Path("data/artifacts/weights/module1/ai1_ortho_obb_best.pt")),
     ]
     rows = []
@@ -494,24 +564,8 @@ def profile_obb_generations_on_local_gpu() -> pd.DataFrame:
         m_eval.fuse()
         fused_p = round(get_num_params(m_eval.model) / 1e6, 2)
         fused_g = round(float(get_flops(m_eval.model, 1024)), 2)
+        median_ms, vram_mb = _benchmark_eval_model_latency(m_eval, dummy, device)
 
-        for _ in range(3):
-            _ = m_eval.predict(dummy, imgsz=1024, max_det=600, device=device, verbose=False)
-        if torch.cuda.is_available():
-            torch.cuda.synchronize()
-            torch.cuda.reset_peak_memory_stats()
-
-        times = []
-        for _ in range(8):
-            if torch.cuda.is_available():
-                torch.cuda.synchronize()
-            t0 = time.perf_counter()
-            _ = m_eval.predict(dummy, imgsz=1024, max_det=600, device=device, verbose=False)
-            if torch.cuda.is_available():
-                torch.cuda.synchronize()
-            times.append((time.perf_counter() - t0) * 1000.0)
-
-        vram_mb = round(torch.cuda.max_memory_allocated() / (1024 ** 2), 1) if torch.cuda.is_available() else 0.0
         rows.append({
             "generation": name,
             "end2end_dual_head": end2end_flag,
@@ -521,7 +575,7 @@ def profile_obb_generations_on_local_gpu() -> pd.DataFrame:
             "fused_eval_params_M": fused_p,
             "fused_eval_gflops_1024": fused_g,
             "field_laptop_gpu": gpu_name,
-            "laptop_infer_ms_b1_1024": round(float(np.median(times)), 2),
+            "laptop_infer_ms_b1_1024": median_ms,
             "laptop_infer_vram_mb": vram_mb,
         })
     return pd.DataFrame(rows)
@@ -539,7 +593,7 @@ def plot_4_1b_summary(df_comp: pd.DataFrame, df_strict: pd.DataFrame, df_plant: 
     # Subplot 1: Raw GeoTIFF vs PMTiles (log scale MB)
     x1 = np.arange(len(df_comp))
     w1 = 0.35
-    b_tif = ax1.bar(x1 - w1 / 2, df_comp["raw_geotiff_mb_decimal"], w1, label="Ảnh Ortho GeoTIFF gốc (MB)", color="#64748b")
+    ax1.bar(x1 - w1 / 2, df_comp["raw_geotiff_mb_decimal"], w1, label="Ảnh Ortho GeoTIFF gốc (MB)", color="#64748b")
     b_pm = ax1.bar(x1 + w1 / 2, df_comp["pmtiles_mb_decimal"], w1, label="Gói PMTiles WebP q=85 (MB)", color="#16a34a")
     ax1.set_yscale("log")
     ax1.set_ylim(5, float(df_comp["raw_geotiff_mb_decimal"].max()) * 3.8)

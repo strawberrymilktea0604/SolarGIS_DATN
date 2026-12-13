@@ -64,7 +64,7 @@ def plot_onnx_benchmark(df_bench: pd.DataFrame, out_png: Path) -> None:
     ax = axes[0, 1]
     w = 0.36
     b1 = ax.bar(x - w / 2, df_ok["mean_latency_ms"], width=w, label="Mean (ms/img)", color=colors)
-    b2 = ax.bar(x + w / 2, df_ok["p95_latency_ms"], width=w, label="P95 (ms/img)", color="#f59e0b", alpha=0.85)
+    ax.bar(x + w / 2, df_ok["p95_latency_ms"], width=w, label="P95 (ms/img)", color="#f59e0b", alpha=0.85)
     ax.set_title("2. Độ trễ suy luận (ms/ảnh — thấp hơn là tốt hơn)", fontweight="bold")
     ax.set_ylabel("ms / ảnh")
     ax.set_xticks(x)
@@ -97,7 +97,7 @@ def plot_onnx_benchmark(df_bench: pd.DataFrame, out_png: Path) -> None:
     # Panel 4: mAP@50 & mAP@50:95 (%)
     ax = axes[1, 1]
     b_m50 = ax.bar(x - w / 2, df_ok["map50_pct"], width=w, label="mAP@50 (%)", color="#10b981")
-    b_m95 = ax.bar(x + w / 2, df_ok["map50_95_pct"], width=w, label="mAP@50:95 (%)", color="#6366f1")
+    ax.bar(x + w / 2, df_ok["map50_95_pct"], width=w, label="mAP@50:95 (%)", color="#6366f1")
     ax.set_title("4. Độ chính xác trên tập Test (mAP@50 & mAP@50:95)", fontweight="bold")
     ax.set_ylabel("%")
     min_y = max(0.0, float(min(df_ok["map50_95_pct"].min(), df_ok["map50_pct"].min())) - 6.0)
@@ -190,7 +190,6 @@ def generate_readme(
     vram_save_fp32 = (1.0 - float(onnx_gpu32["gpu_vram_mb"]) / max(float(pt_gpu["gpu_vram_mb"]), 1e-6)) * 100.0
     vram_save_fp16 = (1.0 - float(onnx_gpu16["gpu_vram_mb"]) / max(float(pt_gpu["gpu_vram_mb"]), 1e-6)) * 100.0
     ram_save_cpu = (1.0 - float(onnx_cpu["peak_ram_mb"]) / max(float(pt_cpu["peak_ram_mb"]), 1e-6)) * 100.0
-    p95_improve_cpu = (1.0 - float(onnx_cpu["p95_latency_ms"]) / max(float(pt_cpu["p95_latency_ms"]), 1e-6)) * 100.0
 
     int8_bullet = ""
     if onnx_int8 is not None:

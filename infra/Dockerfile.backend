@@ -14,16 +14,16 @@ RUN cargo build --release --locked --bin solar_backend
 
 FROM debian:bookworm-slim
 
+# Install runtime dependencies, create non-root user, and install Typst binary
+# for fast PDF compilation inside tokio::task::spawn_blocking
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
-    libssl3 \
     curl \
+    libssl3 \
     xz-utils \
     && rm -rf /var/lib/apt/lists/* \
-    && useradd --create-home --shell /bin/bash appuser
-
-# Install Typst binary for fast PDF compilation inside tokio::task::spawn_blocking
-RUN curl --proto '=https' --tlsv1.2 -fsSL https://github.com/typst/typst/releases/download/v0.12.0/typst-x86_64-unknown-linux-musl.tar.xz \
+    && useradd --create-home --shell /bin/bash appuser \
+    && curl --proto '=https' --tlsv1.2 -fsSL https://github.com/typst/typst/releases/download/v0.12.0/typst-x86_64-unknown-linux-musl.tar.xz \
     | tar -xJ --strip-components=1 -C /usr/local/bin typst-x86_64-unknown-linux-musl/typst
 
 WORKDIR /app

@@ -1,6 +1,6 @@
 //! Trình xem song song Dual-Crop (Ảnh Nhiệt Radiometric vs Ảnh RGB)
 
-use leptos::*;
+use leptos::{component, create_memo, view, IntoView, Signal, SignalGet};
 
 #[component]
 pub fn DualCropViewer(

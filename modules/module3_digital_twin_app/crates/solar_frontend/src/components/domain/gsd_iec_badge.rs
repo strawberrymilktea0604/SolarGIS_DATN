@@ -1,6 +1,6 @@
 //! Kiểm định độ phân giải GSD (5x5 px/cell) & Bức xạ theo IEC TS 62446-3:2017
 
-use leptos::*;
+use leptos::{component, create_memo, view, IntoView, Signal, SignalGet};
 
 #[component]
 pub fn GsdIecBadge(

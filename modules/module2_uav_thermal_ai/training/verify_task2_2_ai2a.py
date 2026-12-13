@@ -55,6 +55,10 @@ REPORT_DIR = REPO_ROOT / "docs/report/task2_2_ai2a_rgb_panel"
 FIG_DIR = REPORT_DIR / "figures"
 MET_DIR = REPORT_DIR / "metrics"
 
+LABEL_TXT_GLOB = "*.txt"
+BOX_REP_OBB = "OBB (5-DoF ProbIoU)"
+MODEL_YOLO11S_OBB = "YOLO11s-OBB (ProbIoU)"
+
 
 def max_corner_angle_error_deg(poly4x2: np.ndarray) -> float:
     """Đo độ lệch góc lớn nhất so với góc vuông 90° của 4 đỉnh đa giác OBB dự đoán."""
@@ -102,6 +106,37 @@ def compute_exact_complexity_map() -> Dict[str, Tuple[float, float, float]]:
     return out
 
 
+def _sanitize_obb_line(ln: str) -> Tuple[str | None, bool]:
+    parts = ln.strip().split()
+    if not parts:
+        return None, False
+    if len(parts) == 9:
+        return " ".join(parts), False
+    if len(parts) == 5:
+        cid = parts[0]
+        xc, yc, bw, bh = [float(v) for v in parts[1:]]
+        x1, y1 = max(0.0, min(1.0, xc - 0.5 * bw)), max(0.0, min(1.0, yc - 0.5 * bh))
+        x2, y2 = max(0.0, min(1.0, xc + 0.5 * bw)), max(0.0, min(1.0, yc + 0.5 * bh))
+        if (x2 - x1) > 1e-4 and (y2 - y1) > 1e-4:
+            return f"{cid} {x1:.6f} {y1:.6f} {x2:.6f} {y1:.6f} {x2:.6f} {y2:.6f} {x1:.6f} {y2:.6f}", True
+        return None, True
+    return None, True
+
+
+def _sanitize_single_label_file(txt_p: Path) -> bool:
+    new_lines = []
+    changed = False
+    for ln in txt_p.read_text(encoding="utf-8").splitlines():
+        out_ln, line_changed = _sanitize_obb_line(ln)
+        if out_ln is not None:
+            new_lines.append(out_ln)
+        if line_changed:
+            changed = True
+    if changed:
+        txt_p.write_text(("\n".join(new_lines) + "\n") if new_lines else "", encoding="utf-8")
+    return changed
+
+
 def sanitize_obb_labels_dir(dataset_dir: Path) -> int:
     """Chuẩn hóa mọi dòng 5-cột HBB còn sót từ nhãn gốc Roboflow sang tứ giác 9-cột OBB (đồng bộ 100% với Colab)."""
     fixed_files = 0
@@ -110,27 +145,8 @@ def sanitize_obb_labels_dir(dataset_dir: Path) -> int:
         if not lbl_dir.is_dir():
             continue
         changed_split = False
-        for txt_p in sorted(lbl_dir.glob("*.txt")):
-            new_lines = []
-            changed = False
-            for ln in txt_p.read_text(encoding="utf-8").splitlines():
-                parts = ln.strip().split()
-                if not parts:
-                    continue
-                if len(parts) == 9:
-                    new_lines.append(" ".join(parts))
-                elif len(parts) == 5:
-                    cid = parts[0]
-                    xc, yc, bw, bh = [float(v) for v in parts[1:]]
-                    x1, y1 = max(0.0, min(1.0, xc - 0.5 * bw)), max(0.0, min(1.0, yc - 0.5 * bh))
-                    x2, y2 = max(0.0, min(1.0, xc + 0.5 * bw)), max(0.0, min(1.0, yc + 0.5 * bh))
-                    if (x2 - x1) > 1e-4 and (y2 - y1) > 1e-4:
-                        new_lines.append(f"{cid} {x1:.6f} {y1:.6f} {x2:.6f} {y1:.6f} {x2:.6f} {y2:.6f} {x1:.6f} {y2:.6f}")
-                    changed = True
-                else:
-                    changed = True
-            if changed:
-                txt_p.write_text(("\n".join(new_lines) + "\n") if new_lines else "", encoding="utf-8")
+        for txt_p in sorted(lbl_dir.glob(LABEL_TXT_GLOB)):
+            if _sanitize_single_label_file(txt_p):
                 fixed_files += 1
                 changed_split = True
         if changed_split:
@@ -148,7 +164,7 @@ def run_test_set_plot_export(device: str, skip_if_cached: bool = False) -> dict:
     if n_sanitized > 0:
         print(f"[SANITIZE] Đã chuẩn hóa {n_sanitized} tệp nhãn OBB trong {AI2A_FULL_DS.name}.")
 
-    total_test_boxes = sum(count_gt_boxes(p) for p in (AI2A_FULL_DS / "test/labels").glob("*.txt"))
+    total_test_boxes = sum(count_gt_boxes(p) for p in (AI2A_FULL_DS / "test/labels").glob(LABEL_TXT_GLOB))
     eval_dir = RUNS_AI2A_FULL / "eval_All_Test_15m"
     FIG_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -300,7 +316,7 @@ def update_csv_tables(comp_map: Dict[str, Tuple[float, float, float]]) -> Tuple[
         },
         {
             "family_and_model": "Họ 4: YOLO11s-OBB (Pure Scratch 300ep + Cosine LR)",
-            "box_representation": "OBB (5-DoF ProbIoU)",
+            "box_representation": BOX_REP_OBB,
             "params_M": comp_map["y11s_obb_scratch"][0],
             "gflops_at_640": comp_map["y11s_obb_scratch"][1],
             "gflops_at_1024": comp_map["y11s_obb_scratch"][2],
@@ -316,7 +332,7 @@ def update_csv_tables(comp_map: Dict[str, Tuple[float, float, float]]) -> Tuple[
         },
         {
             "family_and_model": "Họ 4: YOLOv8s-OBB (Pretrained Backbone)",
-            "box_representation": "OBB (5-DoF ProbIoU)",
+            "box_representation": BOX_REP_OBB,
             "params_M": comp_map["yv8s_obb_pre"][0],
             "gflops_at_640": comp_map["yv8s_obb_pre"][1],
             "gflops_at_1024": comp_map["yv8s_obb_pre"][2],
@@ -332,7 +348,7 @@ def update_csv_tables(comp_map: Dict[str, Tuple[float, float, float]]) -> Tuple[
         },
         {
             "family_and_model": "Họ 4: YOLO11n-OBB (Pretrained Backbone - Nano)",
-            "box_representation": "OBB (5-DoF ProbIoU)",
+            "box_representation": BOX_REP_OBB,
             "params_M": comp_map["y11n_obb_pre"][0],
             "gflops_at_640": comp_map["y11n_obb_pre"][1],
             "gflops_at_1024": comp_map["y11n_obb_pre"][2],
@@ -348,7 +364,7 @@ def update_csv_tables(comp_map: Dict[str, Tuple[float, float, float]]) -> Tuple[
         },
         {
             "family_and_model": "Họ 4: YOLO11s-OBB (Pretrained Backbone - Đề xuất)",
-            "box_representation": "OBB (5-DoF ProbIoU)",
+            "box_representation": BOX_REP_OBB,
             "params_M": comp_map["y11s_obb_pre"][0],
             "gflops_at_640": comp_map["y11s_obb_pre"][1],
             "gflops_at_1024": comp_map["y11s_obb_pre"][2],
@@ -364,7 +380,7 @@ def update_csv_tables(comp_map: Dict[str, Tuple[float, float, float]]) -> Tuple[
         },
         {
             "family_and_model": "Họ 4: YOLO11m-OBB (Pretrained Backbone - Medium)",
-            "box_representation": "OBB (5-DoF ProbIoU)",
+            "box_representation": BOX_REP_OBB,
             "params_M": comp_map["y11m_obb_pre"][0],
             "gflops_at_640": comp_map["y11m_obb_pre"][1],
             "gflops_at_1024": comp_map["y11m_obb_pre"][2],
@@ -382,16 +398,16 @@ def update_csv_tables(comp_map: Dict[str, Tuple[float, float, float]]) -> Tuple[
 
     # 2. Bảng đánh giá Full Dataset trên 3 tầng độ cao (31m / 35m / 42m GSD-Scaled)
     p_full, gf640_full, gf1024_full = comp_map["y11s_obb_full"]
-    cnt_all = sum(count_gt_boxes(p) for p in (AI2A_FULL_DS / "test/labels").glob("*.txt"))
-    cnt_31m = sum(count_gt_boxes(p) for p in (AI2A_FULL_DS / "test_31m/labels").glob("*.txt"))
-    cnt_35m = sum(count_gt_boxes(p) for p in (AI2A_FULL_DS / "test_35m/labels").glob("*.txt"))
-    cnt_42m = sum(count_gt_boxes(p) for p in (AI2A_FULL_DS / "test_42m/labels").glob("*.txt"))
+    cnt_all = sum(count_gt_boxes(p) for p in (AI2A_FULL_DS / "test/labels").glob(LABEL_TXT_GLOB))
+    cnt_31m = sum(count_gt_boxes(p) for p in (AI2A_FULL_DS / "test_31m/labels").glob(LABEL_TXT_GLOB))
+    cnt_35m = sum(count_gt_boxes(p) for p in (AI2A_FULL_DS / "test_35m/labels").glob(LABEL_TXT_GLOB))
+    cnt_42m = sum(count_gt_boxes(p) for p in (AI2A_FULL_DS / "test_42m/labels").glob(LABEL_TXT_GLOB))
     altitude_rows = [
         {
             "eval_tier": "All_Test_15m (Thực địa gộp 3 nhà máy)",
             "eval_images": 244,
             "eval_gt_boxes": cnt_all,
-            "model": "YOLO11s-OBB (ProbIoU)",
+            "model": MODEL_YOLO11S_OBB,
             "params_M": p_full,
             "gflops_at_640": gf640_full,
             "gflops_at_1024": gf1024_full,
@@ -409,7 +425,7 @@ def update_csv_tables(comp_map: Dict[str, Tuple[float, float, float]]) -> Tuple[
             "eval_tier": "Tier_31m_Real (Thực địa TN19 / TNDL / BIM2)",
             "eval_images": 185,
             "eval_gt_boxes": cnt_31m,
-            "model": "YOLO11s-OBB (ProbIoU)",
+            "model": MODEL_YOLO11S_OBB,
             "params_M": p_full,
             "gflops_at_640": gf640_full,
             "gflops_at_1024": gf1024_full,
@@ -427,7 +443,7 @@ def update_csv_tables(comp_map: Dict[str, Tuple[float, float, float]]) -> Tuple[
             "eval_tier": "Tier_35m_Real (Thực địa TNDL 35m)",
             "eval_images": 59,
             "eval_gt_boxes": cnt_35m,
-            "model": "YOLO11s-OBB (ProbIoU)",
+            "model": MODEL_YOLO11S_OBB,
             "params_M": p_full,
             "gflops_at_640": gf640_full,
             "gflops_at_1024": gf1024_full,
@@ -445,7 +461,7 @@ def update_csv_tables(comp_map: Dict[str, Tuple[float, float, float]]) -> Tuple[
             "eval_tier": "Tier_42m_GSD_Scaled (Mô phỏng scale=31/42 từ 47 ảnh Nadir TN19)",
             "eval_images": 47,
             "eval_gt_boxes": cnt_42m,
-            "model": "YOLO11s-OBB (ProbIoU)",
+            "model": MODEL_YOLO11S_OBB,
             "params_M": p_full,
             "gflops_at_640": gf640_full,
             "gflops_at_1024": gf1024_full,

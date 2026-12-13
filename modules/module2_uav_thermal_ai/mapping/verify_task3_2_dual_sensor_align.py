@@ -39,6 +39,7 @@ from modules.module2_uav_thermal_ai.mapping.dual_sensor_align import (
     ZH20T_RGB_SIZE,
     ZH20T_THERMAL_SIZE,
     DualSensorAligner,
+    FaultAlignmentOptions,
     build_optical_prior_homography,
     calibrate_homography_from_correspondences,
     compute_dist_to_optical_center_px,
@@ -217,7 +218,7 @@ def detect_thermal_faults_ai2b(
 
 def apply_forward_lens_distortion_px(
     pts_undist_px: np.ndarray,
-    K: np.ndarray,
+    k_mat: np.ndarray,
     dist_coeffs: np.ndarray,
 ) -> np.ndarray:
     """
@@ -227,8 +228,8 @@ def apply_forward_lens_distortion_px(
     pts = np.asarray(pts_undist_px, dtype=np.float64)
     orig_shape = pts.shape
     flat = pts.reshape(-1, 2)
-    fx, fy = K[0, 0], K[1, 1]
-    cx, cy = K[0, 2], K[1, 2]
+    fx, fy = k_mat[0, 0], k_mat[1, 1]
+    cx, cy = k_mat[0, 2], k_mat[1, 2]
     k1, k2, p1, p2, k3 = dist_coeffs
 
     x = (flat[:, 0] - cx) / fx
@@ -279,6 +280,49 @@ def summarize_matches(matches: List[Any], total_faults: int) -> Dict[str, Any]:
     }
 
 
+def _format_ablation_bar_label(m_key: str, val: float) -> Tuple[str, float]:
+    if m_key == "match_rate_pct":
+        return f"{val:.1f}%", 1.5
+    if m_key == "mean_skew_iou":
+        return f"{val:.2f}", 0.02
+    return f"{val:.1f}", 1.2
+
+
+def _plot_ablation_subplot(
+    ax: Any,
+    x: np.ndarray,
+    width: float,
+    alts: List[str],
+    methods: List[Tuple[str, str, str]],
+    lookup: Dict[Tuple[str, str], Dict[str, Any]],
+    m_key: str,
+    title: str,
+    ylabel: str,
+    ylim: Any,
+) -> None:
+    for i, (m_id, m_label, color) in enumerate(methods):
+        vals = [lookup[(m_id, a)][m_key] for a in alts]
+        bars = ax.bar(x + (i - 1) * width, vals, width, label=m_label, color=color, edgecolor="black", linewidth=0.5)
+        for b, v in zip(bars, vals):
+            fmt, y_off = _format_ablation_bar_label(m_key, v)
+            ax.text(
+                b.get_x() + b.get_width() / 2.0,
+                b.get_height() + y_off,
+                fmt,
+                ha="center",
+                va="bottom",
+                fontsize=7.5,
+                fontweight="bold",
+            )
+    ax.set_xticks(x)
+    ax.set_xticklabels(["31m", "35m", "42m", "Tổng 3 tầng"], fontsize=9.5, fontweight="bold")
+    ax.set_title(title, fontsize=10.5, fontweight="bold", pad=10)
+    ax.set_ylabel(ylabel, fontsize=9.5)
+    if ylim:
+        ax.set_ylim(*ylim)
+    ax.grid(axis="y", linestyle="--", alpha=0.35)
+
+
 def render_ablation_chart(ablation_rows: List[Dict[str, Any]], out_path: Path) -> None:
     """Biểu đồ so sánh 3 phương pháp (M1 Fixed+NoDewarp vs M3 Fixed+Dewarp vs M4 MultiAlt+Dewarp)."""
     alts = ["31M", "35M", "42M", "ALL"]
@@ -300,27 +344,7 @@ def render_ablation_chart(ablation_rows: List[Dict[str, Any]], out_path: Path) -
     ]
 
     for ax, (m_key, title, ylabel, ylim) in zip(axes, metrics_cfg):
-        for i, (m_id, m_label, color) in enumerate(methods):
-            vals = [lookup[(m_id, a)][m_key] for a in alts]
-            bars = ax.bar(x + (i - 1) * width, vals, width, label=m_label, color=color, edgecolor="black", linewidth=0.5)
-            for b, v in zip(bars, vals):
-                fmt = f"{v:.1f}%" if m_key == "match_rate_pct" else (f"{v:.2f}" if m_key == "mean_skew_iou" else f"{v:.1f}")
-                ax.text(
-                    b.get_x() + b.get_width() / 2.0,
-                    b.get_height() + (1.5 if m_key == "match_rate_pct" else (0.02 if m_key == "mean_skew_iou" else 1.2)),
-                    fmt,
-                    ha="center",
-                    va="bottom",
-                    fontsize=7.5,
-                    fontweight="bold",
-                )
-        ax.set_xticks(x)
-        ax.set_xticklabels(["31m", "35m", "42m", "Tổng 3 tầng"], fontsize=9.5, fontweight="bold")
-        ax.set_title(title, fontsize=10.5, fontweight="bold", pad=10)
-        ax.set_ylabel(ylabel, fontsize=9.5)
-        if ylim:
-            ax.set_ylim(*ylim)
-        ax.grid(axis="y", linestyle="--", alpha=0.35)
+        _plot_ablation_subplot(ax, x, width, alts, methods, lookup, m_key, title, ylabel, ylim)
 
     handles, labels = axes[0].get_legend_handles_labels()
     fig.legend(handles, labels, loc="upper center", bbox_to_anchor=(0.5, 1.01), ncol=3, frameon=True, fontsize=9.5)
@@ -335,10 +359,54 @@ def render_ablation_chart(ablation_rows: List[Dict[str, Any]], out_path: Path) -
     plt.close(fig)
 
 
+def _draw_overlay_subplot(
+    ax: Any,
+    iw: np.ndarray,
+    it: np.ndarray,
+    r_polys: np.ndarray,
+    matches: List[Any],
+    h_mat: np.ndarray,
+    title_prefix: str,
+    alt: str,
+    rgb_name: str,
+) -> None:
+    warped = cv2.warpPerspective(it, h_mat, ZH20T_RGB_SIZE)
+    mask = (warped.sum(axis=2) > 0)[..., None]
+    vis = np.where(mask, (0.68 * iw + 0.32 * warped).astype(np.uint8), iw)
+
+    for p in r_polys:
+        cv2.polylines(vis, [p.astype(np.int32)], True, (0, 210, 0), 2)
+
+    for m in matches:
+        proj = np.array(m.projected_rgb_corners_px, dtype=np.int32)
+        color_proj = (0, 255, 255) if m.is_matched else (0, 0, 255)
+        cv2.polylines(vis, [proj], True, color_proj, 4)
+        if m.is_matched and m.matched_rgb_panel_corners_px is not None:
+            mp = np.array(m.matched_rgb_panel_corners_px, dtype=np.int32)
+            cv2.polylines(vis, [mp], True, (255, 255, 0), 4)
+        c_pt = proj.mean(axis=0).astype(int)
+        tag = f"IoU={m.skew_iou:.2f} | d_c={m.dist_to_image_center_px:.0f}px"
+        cv2.putText(vis, tag, (max(10, c_pt[0] - 90), max(30, c_pt[1] - 12)), cv2.FONT_HERSHEY_SIMPLEX, 0.75, (0, 0, 0), 4)
+        cv2.putText(vis, tag, (max(10, c_pt[0] - 90), max(30, c_pt[1] - 12)), cv2.FONT_HERSHEY_SIMPLEX, 0.75, (255, 255, 255), 2)
+
+    x0, y0, x1, y1 = 1050, 620, 3020, 2400
+    crop_rgb = cv2.cvtColor(vis[y0:y1, x0:x1], cv2.COLOR_BGR2RGB)
+    mean_iou = float(np.mean([m.skew_iou for m in matches])) if matches else 0.0
+    n_ok = sum(1 for m in matches if m.is_matched)
+
+    ax.imshow(crop_rgb)
+    ax.set_title(
+        f"[{alt}] {title_prefix}\nKhớp: {n_ok}/{len(matches)} lỗi | Mean Skew-IoU = {mean_iou:.3f} ({rgb_name})",
+        fontsize=9.5,
+        fontweight="bold",
+    )
+    ax.axis("off")
+
+
 def render_visual_overlay_3altitudes(
     sample_vis_data: List[Dict[str, Any]],
     aligner: DualSensorAligner,
-    H_fixed: np.ndarray,
+    h_fixed: np.ndarray,
     out_path: Path,
 ) -> None:
     """
@@ -360,17 +428,17 @@ def render_visual_overlay_3altitudes(
         t_boxes = item["thermal_gt_boxes_px"]
         t_classes = item["thermal_gt_classes"]
 
-        _, H_alt, _ = aligner.get_homography(
+        _, h_alt, _ = aligner.get_homography(
             altitude_band=alt,
             recorded_agl_m=item["recorded_agl_m"],
             d_along_m=item["d_along_m"],
         )
         configs = [
-            ("Baseline: 1 Ma trận cố định (H_static)", H_fixed),
-            (f"Đề xuất: H^({alt}) + Bù động β + Dewarp P=K", H_alt),
+            ("Baseline: 1 Ma trận cố định (H_static)", h_fixed),
+            (f"Đề xuất: H^({alt}) + Bù động β + Dewarp P=K", h_alt),
         ]
 
-        for col_idx, (title_prefix, H_mat) in enumerate(configs):
+        for col_idx, (title_prefix, h_mat) in enumerate(configs):
             matches = aligner.align_faults_to_rgb_panels(
                 thermal_fault_boxes_px=t_boxes,
                 thermal_fault_classes=t_classes,
@@ -378,61 +446,12 @@ def render_visual_overlay_3altitudes(
                 rgb_panel_boxes_px=r_polys,
                 altitude_band=alt,
                 recorded_agl_m=item["recorded_agl_m"],
-                H_override=H_mat,
-                iou_threshold=IOU_THRESHOLD,
+                h_override=h_mat,
+                options=FaultAlignmentOptions(iou_threshold=IOU_THRESHOLD),
             )
-
-            warped = cv2.warpPerspective(it, H_mat, ZH20T_RGB_SIZE)
-            mask = (warped.sum(axis=2) > 0)[..., None]
-            vis = np.where(mask, (0.68 * iw + 0.32 * warped).astype(np.uint8), iw)
-
-            # Vẽ toàn bộ tấm pin RGB (AI 2A) màu xanh lá mảnh
-            for p in r_polys:
-                cv2.polylines(vis, [p.astype(np.int32)], True, (0, 210, 0), 2)
-
-            # Vẽ hộp lỗi nhiệt đã chiếu & tấm pin ghép khớp
-            for m in matches:
-                proj = np.array(m.projected_rgb_corners_px, dtype=np.int32)
-                color_proj = (0, 255, 255) if m.is_matched else (0, 0, 255)  # Vàng (khớp) / Đỏ (trượt)
-                cv2.polylines(vis, [proj], True, color_proj, 4)
-                if m.is_matched and m.matched_rgb_panel_corners_px is not None:
-                    mp = np.array(m.matched_rgb_panel_corners_px, dtype=np.int32)
-                    cv2.polylines(vis, [mp], True, (255, 255, 0), 4)  # Cyan
-                c_pt = proj.mean(axis=0).astype(int)
-                tag = f"IoU={m.skew_iou:.2f} | d_c={m.dist_to_image_center_px:.0f}px"
-                cv2.putText(
-                    vis,
-                    tag,
-                    (max(10, c_pt[0] - 90), max(30, c_pt[1] - 12)),
-                    cv2.FONT_HERSHEY_SIMPLEX,
-                    0.75,
-                    (0, 0, 0),
-                    4,
-                )
-                cv2.putText(
-                    vis,
-                    tag,
-                    (max(10, c_pt[0] - 90), max(30, c_pt[1] - 12)),
-                    cv2.FONT_HERSHEY_SIMPLEX,
-                    0.75,
-                    (255, 255, 255),
-                    2,
-                )
-
-            # Cắt vùng trung tâm bao trọn FOV ảnh nhiệt
-            x0, y0, x1, y1 = 1050, 620, 3020, 2400
-            crop_rgb = cv2.cvtColor(vis[y0:y1, x0:x1], cv2.COLOR_BGR2RGB)
-            mean_iou = float(np.mean([m.skew_iou for m in matches])) if matches else 0.0
-            n_ok = sum(1 for m in matches if m.is_matched)
-
-            ax = axes[row_idx, col_idx]
-            ax.imshow(crop_rgb)
-            ax.set_title(
-                f"[{alt}] {title_prefix}\nKhớp: {n_ok}/{len(matches)} lỗi | Mean Skew-IoU = {mean_iou:.3f} ({item['rgb_path'].name})",
-                fontsize=9.5,
-                fontweight="bold",
+            _draw_overlay_subplot(
+                axes[row_idx, col_idx], iw, it, r_polys, matches, h_mat, title_prefix, alt, item["rgb_path"].name
             )
-            ax.axis("off")
 
     plt.tight_layout()
     fig.savefig(out_path, bbox_inches="tight", dpi=160)
@@ -470,6 +489,182 @@ def render_radial_nadir_chart(all_m4_matches: List[Any], out_path: Path) -> None
     plt.close(fig)
 
 
+def _calibrate_tn19_profiles(
+    model_2a: YOLO,
+    raw_index: Dict[str, Any],
+) -> Dict[str, Any]:
+    profiles: Dict[str, Any] = {}
+    for alt in ["31M", "35M", "42M"]:
+        items = collect_split_pairs("train", alt, raw_index, N_CALIB_PAIRS_PER_ALT)
+        recs = []
+        for it in items:
+            r_polys, r_confs = detect_rgb_panels_ai2a(model_2a, it["rgb_path"], conf=0.45)
+            if len(r_polys) == 0:
+                continue
+            recs.append(
+                {
+                    "thermal_boxes_px": it["thermal_gt_boxes_px"],
+                    "rgb_panels_px": r_polys,
+                    "rgb_confs": r_confs,
+                    "d_along_m": it["d_along_m"],
+                    "recorded_agl_m": it["recorded_agl_m"],
+                }
+            )
+        prof = calibrate_homography_from_correspondences(
+            recs,
+            altitude_band=alt,
+            init_h=build_optical_prior_homography(),
+            n_iterations=4,
+            ransac_reproj_threshold_px=8.0,
+            fit_motion_beta=True,
+        )
+        profiles[alt] = prof
+        print(
+            f"  -> {alt}: pairs={prof.n_calibration_pairs} | inliers={prof.n_ransac_inliers}/{prof.n_corner_correspondences} "
+            f"| RMSE={prof.reprojection_rmse_px:.2f}px | Calib_IoU={prof.calibration_mean_skew_iou:.4f} "
+            f"| beta={prof.motion_beta_along:+.3f} | scale=({prof.effective_scale_x:.4f}, {prof.effective_scale_y:.4f}) "
+            f"| center=({prof.thermal_center_in_rgb[0]:.1f}, {prof.thermal_center_in_rgb[1]:.1f})"
+        )
+    return profiles
+
+
+def _align_ablation_item(
+    aligner: DualSensorAligner,
+    m_id: str,
+    alt: str,
+    item: Dict[str, Any],
+    h_fixed: np.ndarray,
+    k_syn: np.ndarray,
+    dist_syn: np.ndarray,
+) -> List[Any]:
+    t_boxes = item["thermal_gt_boxes_px"]
+    t_classes = item["thermal_gt_classes"]
+    r_polys = item["rgb_panels_px"]
+    r_confs = item["rgb_panel_confs"]
+    r_dist = apply_forward_lens_distortion_px(r_polys, k_syn, dist_syn)
+
+    if m_id == "M1_FixedH_NoDewarp":
+        return aligner.align_faults_to_rgb_panels(
+            t_boxes,
+            t_classes,
+            [1.0] * len(t_boxes),
+            r_dist,
+            r_confs,
+            altitude_band=alt,
+            recorded_agl_m=item["recorded_agl_m"],
+            h_override=h_fixed,
+            options=FaultAlignmentOptions(dewarp_applied_in_camera=True),
+        )
+    if m_id == "M2_FixedH_Dewarp_NoPK":
+        r_nopk = (
+            cv2.undistortPoints(r_dist.reshape(-1, 1, 2), cameraMatrix=k_syn, distCoeffs=dist_syn).reshape(r_dist.shape)
+            if len(r_dist) > 0
+            else r_dist
+        )
+        return aligner.align_faults_to_rgb_panels(
+            t_boxes,
+            t_classes,
+            [1.0] * len(t_boxes),
+            r_nopk,
+            r_confs,
+            altitude_band=alt,
+            recorded_agl_m=item["recorded_agl_m"],
+            h_override=h_fixed,
+            options=FaultAlignmentOptions(dewarp_applied_in_camera=True),
+        )
+    if m_id == "M3_FixedH_Dewarp_PK":
+        return aligner.align_faults_to_rgb_panels(
+            t_boxes,
+            t_classes,
+            [1.0] * len(t_boxes),
+            r_dist,
+            r_confs,
+            altitude_band=alt,
+            recorded_agl_m=item["recorded_agl_m"],
+            h_override=h_fixed,
+            options=FaultAlignmentOptions(dewarp_applied_in_camera=False, dewarp_params=SYNTHETIC_DEWARP_PARAMS),
+        )
+    return aligner.align_faults_to_rgb_panels(
+        t_boxes,
+        t_classes,
+        [1.0] * len(t_boxes),
+        r_dist,
+        r_confs,
+        altitude_band=alt,
+        recorded_agl_m=item["recorded_agl_m"],
+        d_along_m=item["d_along_m"],
+        options=FaultAlignmentOptions(dewarp_applied_in_camera=False, dewarp_params=SYNTHETIC_DEWARP_PARAMS),
+    )
+
+
+def _run_ablation_suite(
+    aligner: DualSensorAligner,
+    test_cache_by_alt: Dict[str, List[Dict[str, Any]]],
+    h_fixed: np.ndarray,
+    k_syn: np.ndarray,
+    dist_syn: np.ndarray,
+) -> Tuple[List[Dict[str, Any]], List[Any]]:
+    ablation_rows: List[Dict[str, Any]] = []
+    all_m4_matches: List[Any] = []
+    method_ids = [
+        "M1_FixedH_NoDewarp",
+        "M2_FixedH_Dewarp_NoPK",
+        "M3_FixedH_Dewarp_PK",
+        "M4_MultiAltH_Dewarp_PK",
+    ]
+    for m_id in method_ids:
+        all_matches_method: List[Any] = []
+        all_faults_method = 0
+        for alt in ["31M", "35M", "42M"]:
+            alt_matches: List[Any] = []
+            alt_faults = 0
+            for item in test_cache_by_alt[alt]:
+                alt_faults += len(item["thermal_gt_boxes_px"])
+                ms = _align_ablation_item(aligner, m_id, alt, item, h_fixed, k_syn, dist_syn)
+                alt_matches.extend(ms)
+                if m_id == "M4_MultiAltH_Dewarp_PK":
+                    all_m4_matches.extend(ms)
+            ablation_rows.append({"method": m_id, "altitude_band": alt, **summarize_matches(alt_matches, alt_faults)})
+            all_matches_method.extend(alt_matches)
+            all_faults_method += alt_faults
+        ablation_rows.append({"method": m_id, "altitude_band": "ALL", **summarize_matches(all_matches_method, all_faults_method)})
+    return ablation_rows, all_m4_matches
+
+
+def _run_e2e_ai2b_eval(
+    aligner: DualSensorAligner,
+    test_cache_by_alt: Dict[str, List[Dict[str, Any]]],
+) -> List[Dict[str, Any]]:
+    e2e_rows: List[Dict[str, Any]] = []
+    all_e2e_matches: List[Any] = []
+    all_e2e_faults = 0
+    for alt in ["31M", "35M", "42M"]:
+        alt_ms: List[Any] = []
+        alt_n = 0
+        for item in test_cache_by_alt[alt]:
+            b_boxes = item["ai2b_boxes_px"]
+            if len(b_boxes) == 0:
+                continue
+            alt_n += len(b_boxes)
+            ms = aligner.align_faults_to_rgb_panels(
+                b_boxes,
+                item["ai2b_classes"],
+                item["ai2b_confs"],
+                item["rgb_panels_px"],
+                item["rgb_panel_confs"],
+                altitude_band=alt,
+                recorded_agl_m=item["recorded_agl_m"],
+                d_along_m=item["d_along_m"],
+                options=FaultAlignmentOptions(dewarp_applied_in_camera=True),
+            )
+            alt_ms.extend(ms)
+        e2e_rows.append({"pipeline": "AI2B_to_AI2A_MultiAltH", "altitude_band": alt, **summarize_matches(alt_ms, alt_n)})
+        all_e2e_matches.extend(alt_ms)
+        all_e2e_faults += alt_n
+    e2e_rows.append({"pipeline": "AI2B_to_AI2A_MultiAltH", "altitude_band": "ALL", **summarize_matches(all_e2e_matches, all_e2e_faults)})
+    return e2e_rows
+
+
 def main() -> None:
     t_start = time.perf_counter()
     ARTIFACT_DIR.mkdir(parents=True, exist_ok=True)
@@ -487,45 +682,8 @@ def main() -> None:
     model_2b = YOLO(str(WEIGHTS_AI2B))
     print("[2/6] Đã nạp trọng số AI 2A (RGB Panel OBB) & AI 2B (Thermal 4-Class Fault OBB).")
 
-    # -------------------------------------------------------------------------
-    # BƯỚC 1: HIỆU CHUẨN MA TRẬN H_thermal->rgb^(h) CHỈ TRÊN TẬP TRAIN
-    # -------------------------------------------------------------------------
     print(f"\n[3/6] Hiệu chuẩn ma trận H^(31M), H^(35M), H^(42M) trên tập TRAIN ({N_CALIB_PAIRS_PER_ALT} cặp/độ cao)...")
-    profiles = {}
-    calib_records_by_alt: Dict[str, List[Dict[str, Any]]] = {}
-
-    for alt in ["31M", "35M", "42M"]:
-        items = collect_split_pairs("train", alt, raw_index, N_CALIB_PAIRS_PER_ALT)
-        recs = []
-        for it in items:
-            r_polys, r_confs = detect_rgb_panels_ai2a(model_2a, it["rgb_path"], conf=0.45)
-            if len(r_polys) == 0:
-                continue
-            recs.append(
-                {
-                    "thermal_boxes_px": it["thermal_gt_boxes_px"],
-                    "rgb_panels_px": r_polys,
-                    "rgb_confs": r_confs,
-                    "d_along_m": it["d_along_m"],
-                    "recorded_agl_m": it["recorded_agl_m"],
-                }
-            )
-        calib_records_by_alt[alt] = recs
-        prof = calibrate_homography_from_correspondences(
-            recs,
-            altitude_band=alt,
-            init_H=build_optical_prior_homography(),
-            n_iterations=4,
-            ransac_reproj_threshold_px=8.0,
-            fit_motion_beta=True,
-        )
-        profiles[alt] = prof
-        print(
-            f"  -> {alt}: pairs={prof.n_calibration_pairs} | inliers={prof.n_ransac_inliers}/{prof.n_corner_correspondences} "
-            f"| RMSE={prof.reprojection_rmse_px:.2f}px | Calib_IoU={prof.calibration_mean_skew_iou:.4f} "
-            f"| beta={prof.motion_beta_along:+.3f} | scale=({prof.effective_scale_x:.4f}, {prof.effective_scale_y:.4f}) "
-            f"| center=({prof.thermal_center_in_rgb[0]:.1f}, {prof.thermal_center_in_rgb[1]:.1f})"
-        )
+    profiles = _calibrate_tn19_profiles(model_2a, raw_index)
 
     aligner = DualSensorAligner(profiles=profiles, camera_model="DJI_ZH20T", iou_threshold=IOU_THRESHOLD)
     profile_meta = {
@@ -539,12 +697,8 @@ def main() -> None:
     aligner.to_json(metrics_json, metadata=profile_meta)
     print(f"  -> Đã lưu ma trận hiệu chuẩn tại: {artifact_json.relative_to(REPO_ROOT)}")
 
-    # Ma trận cố định baseline (dùng H_static của độ cao giữa 35M cho toàn bộ các độ cao, không bù động)
-    H_fixed = profiles["35M"].as_matrix(d_along_m=0.0)
+    h_fixed = profiles["35M"].as_matrix(d_along_m=0.0)
 
-    # -------------------------------------------------------------------------
-    # BƯỚC 2: ĐÁNH GIÁ ABLATION ĐỘC LẬP TRÊN TẬP TEST CÁCH LY 15M
-    # -------------------------------------------------------------------------
     print(f"\n[4/6] Chạy khảo sát Ablation trên tập TEST cách ly 15m ({N_TEST_PAIRS_PER_ALT} cặp/độ cao)...")
     test_cache_by_alt: Dict[str, List[Dict[str, Any]]] = {}
     for alt in ["31M", "35M", "42M"]:
@@ -562,145 +716,15 @@ def main() -> None:
         test_cache_by_alt[alt] = cached
         print(f"  -> {alt} TEST: {len(cached)} cặp ảnh, {sum(len(x['thermal_gt_boxes_px']) for x in cached)} hộp lỗi GT, {sum(len(x['ai2b_boxes_px']) for x in cached)} hộp lỗi AI 2B.")
 
-    K_syn, dist_syn = build_camera_matrices_from_params(
+    k_syn, dist_syn = build_camera_matrices_from_params(
         SYNTHETIC_DEWARP_PARAMS,
         orig_w=ZH20T_RGB_SIZE[0],
         orig_h=ZH20T_RGB_SIZE[1],
     )
 
-    ablation_rows: List[Dict[str, Any]] = []
-    all_m4_matches: List[Any] = []
-    e2e_ai2b_rows: List[Dict[str, Any]] = []
+    ablation_rows, all_m4_matches = _run_ablation_suite(aligner, test_cache_by_alt, h_fixed, k_syn, dist_syn)
+    e2e_ai2b_rows = _run_e2e_ai2b_eval(aligner, test_cache_by_alt)
 
-    method_ids = [
-        "M1_FixedH_NoDewarp",
-        "M2_FixedH_Dewarp_NoPK",
-        "M3_FixedH_Dewarp_PK",
-        "M4_MultiAltH_Dewarp_PK",
-    ]
-
-    for m_id in method_ids:
-        all_matches_method = []
-        all_faults_method = 0
-        for alt in ["31M", "35M", "42M"]:
-            alt_matches = []
-            alt_faults = 0
-            for item in test_cache_by_alt[alt]:
-                t_boxes = item["thermal_gt_boxes_px"]
-                t_classes = item["thermal_gt_classes"]
-                r_polys = item["rgb_panels_px"]
-                r_confs = item["rgb_panel_confs"]
-                alt_faults += len(t_boxes)
-
-                if m_id == "M1_FixedH_NoDewarp":
-                    # Ảnh chưa khử méo (DewarpFlag=0): tọa độ tấm pin RGB bị méo ống kính thuận Brown-Conrady
-                    r_dist = apply_forward_lens_distortion_px(r_polys, K_syn, dist_syn)
-                    ms = aligner.align_faults_to_rgb_panels(
-                        t_boxes,
-                        t_classes,
-                        [1.0] * len(t_boxes),
-                        r_dist,
-                        r_confs,
-                        altitude_band=alt,
-                        recorded_agl_m=item["recorded_agl_m"],
-                        H_override=H_fixed,
-                        dewarp_applied_in_camera=True,  # Không khử méo
-                    )
-                elif m_id == "M2_FixedH_Dewarp_NoPK":
-                    # Minh họa lỗi khi gọi cv2.undistortPoints mà quên truyền P=K (tọa độ bị đưa về [-0.5, 0.5])
-                    r_dist = apply_forward_lens_distortion_px(r_polys, K_syn, dist_syn)
-                    if len(r_dist) > 0:
-                        r_nopk = cv2.undistortPoints(
-                            r_dist.reshape(-1, 1, 2), cameraMatrix=K_syn, distCoeffs=dist_syn
-                        ).reshape(r_dist.shape)
-                    else:
-                        r_nopk = r_dist
-                    ms = aligner.align_faults_to_rgb_panels(
-                        t_boxes,
-                        t_classes,
-                        [1.0] * len(t_boxes),
-                        r_nopk,
-                        r_confs,
-                        altitude_band=alt,
-                        recorded_agl_m=item["recorded_agl_m"],
-                        H_override=H_fixed,
-                        dewarp_applied_in_camera=True,
-                    )
-                elif m_id == "M3_FixedH_Dewarp_PK":
-                    # Đã khử méo đúng DewarpData (W/2, H/2, P=K) nhưng vẫn dùng 1 ma trận cố định H_35m
-                    r_dist = apply_forward_lens_distortion_px(r_polys, K_syn, dist_syn)
-                    ms = aligner.align_faults_to_rgb_panels(
-                        t_boxes,
-                        t_classes,
-                        [1.0] * len(t_boxes),
-                        r_dist,
-                        r_confs,
-                        altitude_band=alt,
-                        recorded_agl_m=item["recorded_agl_m"],
-                        H_override=H_fixed,
-                        dewarp_applied_in_camera=False,
-                        dewarp_params=SYNTHETIC_DEWARP_PARAMS,
-                    )
-                else:  # M4_MultiAltH_Dewarp_PK
-                    # Phương pháp đề xuất: Khử méo DewarpData (W/2, H/2, P=K) + Ma trận riêng H^(h) + bù động β^(h)
-                    r_dist = apply_forward_lens_distortion_px(r_polys, K_syn, dist_syn)
-                    ms = aligner.align_faults_to_rgb_panels(
-                        t_boxes,
-                        t_classes,
-                        [1.0] * len(t_boxes),
-                        r_dist,
-                        r_confs,
-                        altitude_band=alt,
-                        recorded_agl_m=item["recorded_agl_m"],
-                        d_along_m=item["d_along_m"],
-                        dewarp_applied_in_camera=False,
-                        dewarp_params=SYNTHETIC_DEWARP_PARAMS,
-                    )
-                alt_matches.extend(ms)
-                if m_id == "M4_MultiAltH_Dewarp_PK":
-                    all_m4_matches.extend(ms)
-
-            summary = summarize_matches(alt_matches, alt_faults)
-            ablation_rows.append({"method": m_id, "altitude_band": alt, **summary})
-            all_matches_method.extend(alt_matches)
-            all_faults_method += alt_faults
-
-        overall = summarize_matches(all_matches_method, all_faults_method)
-        ablation_rows.append({"method": m_id, "altitude_band": "ALL", **overall})
-
-    # Đánh giá tích hợp End-to-End AI 2B -> DualSensorAligner -> AI 2A trên tập Test
-    all_e2e_matches = []
-    all_e2e_faults = 0
-    for alt in ["31M", "35M", "42M"]:
-        alt_ms = []
-        alt_n = 0
-        for item in test_cache_by_alt[alt]:
-            b_boxes = item["ai2b_boxes_px"]
-            b_cls = item["ai2b_classes"]
-            b_confs = item["ai2b_confs"]
-            if len(b_boxes) == 0:
-                continue
-            alt_n += len(b_boxes)
-            ms = aligner.align_faults_to_rgb_panels(
-                b_boxes,
-                b_cls,
-                b_confs,
-                item["rgb_panels_px"],
-                item["rgb_panel_confs"],
-                altitude_band=alt,
-                recorded_agl_m=item["recorded_agl_m"],
-                d_along_m=item["d_along_m"],
-                dewarp_applied_in_camera=True,
-            )
-            alt_ms.extend(ms)
-        e2e_ai2b_rows.append({"pipeline": "AI2B_to_AI2A_MultiAltH", "altitude_band": alt, **summarize_matches(alt_ms, alt_n)})
-        all_e2e_matches.extend(alt_ms)
-        all_e2e_faults += alt_n
-    e2e_ai2b_rows.append({"pipeline": "AI2B_to_AI2A_MultiAltH", "altitude_band": "ALL", **summarize_matches(all_e2e_matches, all_e2e_faults)})
-
-    # -------------------------------------------------------------------------
-    # BƯỚC 3: XUẤT BẢNG CSV & BIỂU ĐỒ KIỂM CHỨNG
-    # -------------------------------------------------------------------------
     print("\n[5/6] Xuất bảng số liệu CSV & hình ảnh kiểm chứng...")
     ablation_csv = METRICS_DIR / "task3_2_ablation_comparison.csv"
     with ablation_csv.open("w", newline="", encoding="utf-8") as f:
@@ -714,23 +738,16 @@ def main() -> None:
         writer.writeheader()
         writer.writerows(e2e_ai2b_rows)
 
-    # Biểu đồ 1: Ablation 3 độ cao
     render_ablation_chart(ablation_rows, FIGURES_DIR / "ablation_alignment_3altitudes.png")
 
-    # Biểu đồ 2: Overlay trực quan 3 độ cao (chọn 1 cặp test tiêu biểu có >=2 lỗi mỗi tầng)
     vis_samples = []
     for alt in ["31M", "35M", "42M"]:
         cands = sorted(test_cache_by_alt[alt], key=lambda x: -len(x["thermal_gt_boxes_px"]))
         if cands:
             vis_samples.append(cands[0])
-    render_visual_overlay_3altitudes(vis_samples, aligner, H_fixed, FIGURES_DIR / "alignment_visual_overlay_3altitudes.png")
-
-    # Biểu đồ 3: Phân bố dist_to_image_center_px & độ ổn định Skew-IoU
+    render_visual_overlay_3altitudes(vis_samples, aligner, h_fixed, FIGURES_DIR / "alignment_visual_overlay_3altitudes.png")
     render_radial_nadir_chart(all_m4_matches, FIGURES_DIR / "dist_to_center_distribution.png")
 
-    # -------------------------------------------------------------------------
-    # BƯỚC 4: KIỂM THỬ TỰ ĐỘNG (AUTOMATED CONTRACT VERIFICATION)
-    # -------------------------------------------------------------------------
     print("\n[6/6] Chạy bộ kiểm thử tự động & in bảng tổng kết...")
     lookup = {(r["method"], r["altitude_band"]): r for r in ablation_rows}
     m1_all = lookup[("M1_FixedH_NoDewarp", "ALL")]
@@ -738,18 +755,17 @@ def main() -> None:
     m3_all = lookup[("M3_FixedH_Dewarp_PK", "ALL")]
     m4_all = lookup[("M4_MultiAltH_Dewarp_PK", "ALL")]
 
-    # Kiểm thử tái nạp JSON
     reloaded = DualSensorAligner.from_json(artifact_json)
-    _, H31_re, _ = reloaded.get_homography(recorded_agl_m=30.93)
-    _, H35_re, _ = reloaded.get_homography(recorded_agl_m=34.94)
-    _, H42_re, _ = reloaded.get_homography(recorded_agl_m=41.89)
+    _, h31_re, _ = reloaded.get_homography(recorded_agl_m=30.93)
+    _, h35_re, _ = reloaded.get_homography(recorded_agl_m=34.94)
+    _, h42_re, _ = reloaded.get_homography(recorded_agl_m=41.89)
 
     checks = {
         "all_3_altitudes_calibrated": all(a in profiles for a in ["31M", "35M", "42M"]),
         "json_roundtrip_ok": bool(
-            np.allclose(H31_re, profiles["31M"].as_matrix())
-            and np.allclose(H35_re, profiles["35M"].as_matrix())
-            and np.allclose(H42_re, profiles["42M"].as_matrix())
+            np.allclose(h31_re, profiles["31M"].as_matrix())
+            and np.allclose(h35_re, profiles["35M"].as_matrix())
+            and np.allclose(h42_re, profiles["42M"].as_matrix())
         ),
         "m4_beats_m1_match_rate": m4_all["match_rate_pct"] > m1_all["match_rate_pct"],
         "m4_beats_m3_match_rate": m4_all["match_rate_pct"] >= m3_all["match_rate_pct"],

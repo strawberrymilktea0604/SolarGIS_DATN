@@ -103,10 +103,75 @@ def _extract_sift_features_cached(rgb_path: str, max_side: int = 1280, nfeatures
     return pts_full, des
 
 
+def _get_sift_pair_matches(
+    rgb_path_prev: str,
+    rgb_path_curr: str,
+) -> Optional[Tuple[np.ndarray, np.ndarray]]:
+    pair_key = (rgb_path_prev, rgb_path_curr)
+    if pair_key in _SIFT_PAIR_CACHE:
+        return _SIFT_PAIR_CACHE[pair_key]
+
+    feat_prev = _extract_sift_features_cached(rgb_path_prev)
+    feat_curr = _extract_sift_features_cached(rgb_path_curr)
+    if feat_prev is None or feat_curr is None:
+        return None
+    pts_prev, des_prev = feat_prev
+    pts_curr, des_curr = feat_curr
+
+    bf = cv2.BFMatcher(cv2.NORM_L2)
+    matches = bf.knnMatch(des_curr, des_prev, k=2)
+    cand_q: List[int] = []
+    cand_t: List[int] = []
+    for pair in matches:
+        if len(pair) >= 2 and pair[0].distance < 0.78 * pair[1].distance:
+            cand_q.append(pair[0].queryIdx)
+            cand_t.append(pair[0].trainIdx)
+    p_curr_c = pts_curr[cand_q] if cand_q else np.empty((0, 2), dtype=np.float64)
+    p_prev_c = pts_prev[cand_t] if cand_t else np.empty((0, 2), dtype=np.float64)
+    if len(_SIFT_PAIR_CACHE) >= 512:
+        _SIFT_PAIR_CACHE.pop(next(iter(_SIFT_PAIR_CACHE)))
+    _SIFT_PAIR_CACHE[pair_key] = (p_curr_c, p_prev_c)
+    return p_curr_c, p_prev_c
+
+
+def _is_valid_sift_affine(m_mat: np.ndarray, model: str) -> bool:
+    if model == "4dof_similarity":
+        sc = float(math.hypot(m_mat[0, 0], m_mat[0, 1]))
+        return 0.90 <= sc <= 1.12
+    det = float(np.linalg.det(m_mat[:, :2]))
+    return 0.81 <= det <= 1.25
+
+
+def _fit_sift_transform_model(
+    src_m: np.ndarray,
+    dst_m: np.ndarray,
+    model: Literal["4dof_similarity", "6dof_affine", "8dof_homography"],
+    ransac_thr: float,
+    min_inliers: int,
+) -> Optional[Tuple[np.ndarray, np.ndarray]]:
+    if model == "8dof_homography":
+        h_m, mask = cv2.findHomography(src_m, dst_m, method=cv2.RANSAC, ransacReprojThreshold=ransac_thr)
+        if h_m is None or mask is None:
+            return None
+        inl = mask.ravel().astype(bool)
+        return (h_m / h_m[2, 2], inl) if int(np.sum(inl)) >= min_inliers else None
+
+    estimator = cv2.estimateAffinePartial2D if model == "4dof_similarity" else cv2.estimateAffine2D
+    m_mat, mask = estimator(
+        src_m, dst_m, method=cv2.RANSAC, ransacReprojThreshold=ransac_thr, maxIters=3000, confidence=0.995
+    )
+    if m_mat is None or mask is None:
+        return None
+    inl = mask.ravel().astype(bool)
+    if int(np.sum(inl)) < min_inliers or not _is_valid_sift_affine(m_mat, model):
+        return None
+    return np.vstack([m_mat, [0.0, 0.0, 1.0]]), inl
+
+
 def _estimate_visual_interframe_sift(
     frame_prev: StripFrameInput,
     frame_curr: StripFrameInput,
-    T0: np.ndarray,
+    t0: np.ndarray,
     model: Literal["4dof_similarity", "6dof_affine", "8dof_homography"] = "4dof_similarity",
     min_inliers: int = 10,
     max_gate_px: Optional[float] = None,
@@ -119,92 +184,32 @@ def _estimate_visual_interframe_sift(
     """
     if not frame_prev.rgb_path or not frame_curr.rgb_path:
         return None
-    pair_key = (frame_prev.rgb_path, frame_curr.rgb_path)
-    if pair_key in _SIFT_PAIR_CACHE:
-        p_curr_c, p_prev_c = _SIFT_PAIR_CACHE[pair_key]
-    else:
-        feat_prev = _extract_sift_features_cached(frame_prev.rgb_path)
-        feat_curr = _extract_sift_features_cached(frame_curr.rgb_path)
-        if feat_prev is None or feat_curr is None:
-            return None
-        pts_prev, des_prev = feat_prev
-        pts_curr, des_curr = feat_curr
-
-        bf = cv2.BFMatcher(cv2.NORM_L2)
-        matches = bf.knnMatch(des_curr, des_prev, k=2)
-        cand_q: List[int] = []
-        cand_t: List[int] = []
-        for pair in matches:
-            if len(pair) < 2:
-                continue
-            m, n = pair[0], pair[1]
-            if m.distance < 0.78 * n.distance:
-                cand_q.append(m.queryIdx)
-                cand_t.append(m.trainIdx)
-        p_curr_c = pts_curr[cand_q] if cand_q else np.empty((0, 2), dtype=np.float64)
-        p_prev_c = pts_prev[cand_t] if cand_t else np.empty((0, 2), dtype=np.float64)
-        if len(_SIFT_PAIR_CACHE) >= 512:
-            _SIFT_PAIR_CACHE.pop(next(iter(_SIFT_PAIR_CACHE)))
-        _SIFT_PAIR_CACHE[pair_key] = (p_curr_c, p_prev_c)
-
+    pair_matches = _get_sift_pair_matches(frame_prev.rgb_path, frame_curr.rgb_path)
+    if pair_matches is None:
+        return None
+    p_curr_c, p_prev_c = pair_matches
     if len(p_curr_c) < min_inliers:
         return None
 
     both_rtk = (frame_prev.rtk_fix_flag == 50) and (frame_curr.rtk_fix_flag == 50)
     scale_res = float(max(frame_curr.rgb_size)) / 4056.0
-    if max_gate_px is not None:
-        gate_px = float(max_gate_px)
-    else:
-        gate_px = (120.0 if both_rtk else 1100.0) * scale_res
+    gate_px = float(max_gate_px) if max_gate_px is not None else (120.0 if both_rtk else 1100.0) * scale_res
 
-    p_curr_proj = project_points_homography(p_curr_c, T0)
-    dists = np.linalg.norm(p_curr_proj - p_prev_c, axis=1)
-    ok = dists <= gate_px
+    p_curr_proj = project_points_homography(p_curr_c, t0)
+    ok = np.linalg.norm(p_curr_proj - p_prev_c, axis=1) <= gate_px
     if int(np.sum(ok)) < min_inliers:
         return None
 
     src_m = p_curr_c[ok].astype(np.float64)
     dst_m = p_prev_c[ok].astype(np.float64)
-    ransac_thr = 16.0 * scale_res
+    fitted = _fit_sift_transform_model(src_m, dst_m, model, 16.0 * scale_res, min_inliers)
+    if fitted is None:
+        return None
 
-    if model == "4dof_similarity":
-        M, mask = cv2.estimateAffinePartial2D(
-            src_m, dst_m, method=cv2.RANSAC, ransacReprojThreshold=ransac_thr, maxIters=3000, confidence=0.995
-        )
-        if M is None or mask is None:
-            return None
-        inl = mask.ravel().astype(bool)
-        if int(np.sum(inl)) < min_inliers:
-            return None
-        sc = float(math.hypot(M[0, 0], M[0, 1]))
-        if not (0.90 <= sc <= 1.12):
-            return None
-        T = np.vstack([M, [0.0, 0.0, 1.0]])
-    elif model == "6dof_affine":
-        M, mask = cv2.estimateAffine2D(
-            src_m, dst_m, method=cv2.RANSAC, ransacReprojThreshold=ransac_thr, maxIters=3000, confidence=0.995
-        )
-        if M is None or mask is None:
-            return None
-        inl = mask.ravel().astype(bool)
-        if int(np.sum(inl)) < min_inliers:
-            return None
-        det = float(np.linalg.det(M[:, :2]))
-        if not (0.81 <= det <= 1.25):
-            return None
-        T = np.vstack([M, [0.0, 0.0, 1.0]])
-    else:
-        H_m, mask = cv2.findHomography(src_m, dst_m, method=cv2.RANSAC, ransacReprojThreshold=ransac_thr)
-        if H_m is None or mask is None:
-            return None
-        inl = mask.ravel().astype(bool)
-        if int(np.sum(inl)) < min_inliers:
-            return None
-        T = H_m / H_m[2, 2]
-
-    proj_in = project_points_homography(src_m[inl], T)
+    t_mat, inl = fitted
+    proj_in = project_points_homography(src_m[inl], t_mat)
     rmse_px = float(np.sqrt(np.mean(np.sum((proj_in - dst_m[inl]) ** 2, axis=1))))
-    return T, int(np.sum(inl)), rmse_px
+    return t_mat, int(np.sum(inl)), rmse_px
 
 
 # Thông số tiêu cự nội tại chuẩn hóa thực nghiệm (pixel) trên ảnh gốc đã khử méo (DewarpFlag=1)
@@ -317,7 +322,7 @@ class StripProjectionResult:
 # =============================================================================
 
 
-def project_points_homography(pts: np.ndarray, H: np.ndarray) -> np.ndarray:
+def project_points_homography(pts: np.ndarray, h_mat: np.ndarray) -> np.ndarray:
     """Chiếu tập điểm 2D shape (N, 2) qua ma trận Homography 3x3."""
     arr = np.asarray(pts, dtype=np.float64)
     if arr.size == 0:
@@ -325,7 +330,7 @@ def project_points_homography(pts: np.ndarray, H: np.ndarray) -> np.ndarray:
     orig_shape = arr.shape
     flat = arr.reshape(-1, 2)
     homog = np.hstack([flat, np.ones((len(flat), 1), dtype=np.float64)])
-    proj = homog @ np.asarray(H, dtype=np.float64).T
+    proj = homog @ np.asarray(h_mat, dtype=np.float64).T
     w = proj[:, 2:3]
     w = np.where(np.abs(w) < 1e-12, 1e-12, w)
     out = proj[:, :2] / w
@@ -393,8 +398,7 @@ def build_pinhole_prior_px_to_utm(
     rad = math.radians(-float(gimbal_yaw_deg))
     c, s = math.cos(rad), math.sin(rad)
 
-    # X_utm = gps_x + c * ((u - cx)*gsd_x) - s * (-(v - cy)*gsd_y)
-    # Y_utm = gps_y + s * ((u - cx)*gsd_x) + c * (-(v - cy)*gsd_y)
+    # Chiếu độ lệch pixel quanh tâm quang học sang hệ trục UTM Đông/Bắc theo góc quay yaw
     a11 = c * gsd_x
     a12 = s * gsd_y
     a21 = s * gsd_x
@@ -507,36 +511,36 @@ def solve_dlt_homography_raw(src_pts: np.ndarray, dst_pts: np.ndarray) -> np.nda
 def solve_dlt_homography_hartley(src_pts: np.ndarray, dst_pts: np.ndarray) -> np.ndarray:
     """
     Giải 8-DoF DLT Homography với chuẩn hóa đẳng hướng Hartley (Hartley & Zisserman Ch. 4):
-      1. Chuẩn hóa src -> T_src, dst -> T_dst sao cho tâm (0,0) và khoảng cách TB = sqrt(2).
-      2. Giải SVD trên ma trận A_tilde đã chuẩn hóa (số điều kiện κ(A) giảm ~10^13 lần).
-      3. Khử chuẩn hóa: H = inv(T_dst) @ H_tilde @ T_src, chuẩn hóa H /= H[2, 2].
+      1. Chuẩn hóa src -> t_src, dst -> t_dst sao cho tâm (0,0) và khoảng cách TB = sqrt(2).
+      2. Giải SVD trên ma trận a_tilde đã chuẩn hóa (số điều kiện κ(A) giảm ~10^13 lần).
+      3. Khử chuẩn hóa: H = inv(t_dst) @ h_tilde @ t_src, chuẩn hóa H /= H[2, 2].
     """
-    src_n, T_src = hartley_normalize_points(src_pts)
-    dst_n, T_dst = hartley_normalize_points(dst_pts)
-    A_tilde = build_dlt_design_matrix(src_n, dst_n)
-    _, _, vt = np.linalg.svd(A_tilde, full_matrices=True)
-    H_tilde = vt[-1].reshape(3, 3)
-    H = np.linalg.inv(T_dst) @ H_tilde @ T_src
-    if abs(H[2, 2]) > 1e-15:
-        H = H / H[2, 2]
-    return H
+    src_n, t_src = hartley_normalize_points(src_pts)
+    dst_n, t_dst = hartley_normalize_points(dst_pts)
+    a_tilde = build_dlt_design_matrix(src_n, dst_n)
+    _, _, vt = np.linalg.svd(a_tilde, full_matrices=True)
+    h_tilde = vt[-1].reshape(3, 3)
+    h_mat = np.linalg.inv(t_dst) @ h_tilde @ t_src
+    if abs(h_mat[2, 2]) > 1e-15:
+        h_mat = h_mat / h_mat[2, 2]
+    return h_mat
 
 
 def _refine_homography_nonlinear_hartley(
     src_pts: np.ndarray,
     dst_pts: np.ndarray,
-    H_init: np.ndarray,
+    h_init: np.ndarray,
 ) -> np.ndarray:
     """Tinh chỉnh phi tuyến (Levenberg-Marquardt) cực tiểu sai số tái chiếu hình học trong miền Hartley."""
-    src_n, T_src = hartley_normalize_points(src_pts)
-    dst_n, T_dst = hartley_normalize_points(dst_pts)
-    H_tilde0 = T_dst @ H_init @ np.linalg.inv(T_src)
-    if abs(H_tilde0[2, 2]) > 1e-12:
-        H_tilde0 = H_tilde0 / H_tilde0[2, 2]
-    p0 = H_tilde0.ravel()[:8].copy()
+    src_n, t_src = hartley_normalize_points(src_pts)
+    dst_n, t_dst = hartley_normalize_points(dst_pts)
+    h_tilde0 = t_dst @ h_init @ np.linalg.inv(t_src)
+    if abs(h_tilde0[2, 2]) > 1e-12:
+        h_tilde0 = h_tilde0 / h_tilde0[2, 2]
+    p0 = h_tilde0.ravel()[:8].copy()
 
     def _residuals(params: np.ndarray) -> np.ndarray:
-        H_t = np.array(
+        h_t = np.array(
             [
                 [params[0], params[1], params[2]],
                 [params[3], params[4], params[5]],
@@ -544,22 +548,22 @@ def _refine_homography_nonlinear_hartley(
             ],
             dtype=np.float64,
         )
-        proj = project_points_homography(src_n, H_t)
+        proj = project_points_homography(src_n, h_t)
         return (proj - dst_n).ravel()
 
     try:
         sol = least_squares(_residuals, p0, method="lm", max_nfev=60)
         p = sol.x
-        H_tilde = np.array(
+        h_tilde = np.array(
             [[p[0], p[1], p[2]], [p[3], p[4], p[5]], [p[6], p[7], 1.0]],
             dtype=np.float64,
         )
-        H = np.linalg.inv(T_dst) @ H_tilde @ T_src
-        if abs(H[2, 2]) > 1e-15:
-            H = H / H[2, 2]
-        return H
+        h_mat = np.linalg.inv(t_dst) @ h_tilde @ t_src
+        if abs(h_mat[2, 2]) > 1e-15:
+            h_mat = h_mat / h_mat[2, 2]
+        return h_mat
     except Exception:
-        return H_init
+        return h_init
 
 
 def _is_non_collinear_quad(pts: np.ndarray) -> bool:
@@ -571,6 +575,66 @@ def _is_non_collinear_quad(pts: np.ndarray) -> bool:
         if area2 < 1e-3:
             return False
     return True
+
+
+def _update_adaptive_ransac_iters(n_iters: int, cnt: int, n_total: int) -> int:
+    w_ratio = cnt / float(n_total)
+    if w_ratio <= 0.25:
+        return n_iters
+    denom = math.log(max(1.0 - w_ratio**4, 1e-12))
+    if denom >= -1e-9:
+        return n_iters
+    return min(n_iters, max(60, int(math.ceil(math.log(1.0 - 0.999) / denom))))
+
+
+def _ransac_hartley_inliers(
+    src_n: np.ndarray,
+    dst_n: np.ndarray,
+    thr_norm: float,
+    max_iters: int,
+    seed: int,
+) -> np.ndarray:
+    n = len(src_n)
+    rng = np.random.default_rng(seed)
+    best_inliers = np.zeros(n, dtype=bool)
+    best_count = 0
+    best_err_sum = float("inf")
+
+    a_all = build_dlt_design_matrix(src_n, dst_n)
+    _, _, vt_all = np.linalg.svd(a_all, full_matrices=True)
+    h_t_all = vt_all[-1].reshape(3, 3)
+    err0 = np.linalg.norm(project_points_homography(src_n, h_t_all) - dst_n, axis=1)
+    inl0 = err0 < thr_norm
+    if int(inl0.sum()) >= 4:
+        best_inliers = inl0
+        best_count = int(inl0.sum())
+        best_err_sum = float(np.sum(err0[inl0]))
+
+    n_iters = max_iters
+    it = 0
+    while it < n_iters:
+        it += 1
+        sample = rng.choice(n, size=4, replace=False)
+        if not _is_non_collinear_quad(src_n[sample]):
+            continue
+        a_s = build_dlt_design_matrix(src_n[sample], dst_n[sample])
+        _, _, vt_s = np.linalg.svd(a_s, full_matrices=True)
+        h_t = vt_s[-1].reshape(3, 3)
+        if abs(h_t[2, 2]) < 1e-12:
+            continue
+        errs = np.linalg.norm(project_points_homography(src_n, h_t) - dst_n, axis=1)
+        inliers = errs < thr_norm
+        cnt = int(inliers.sum())
+        err_sum = float(np.sum(errs[inliers])) if cnt > 0 else float("inf")
+        if cnt > best_count or (cnt == best_count and cnt >= 4 and err_sum < best_err_sum):
+            best_count = cnt
+            best_inliers = inliers
+            best_err_sum = err_sum
+            n_iters = _update_adaptive_ransac_iters(n_iters, cnt, n)
+
+    if int(best_inliers.sum()) < 4:
+        return np.ones(n, dtype=bool)
+    return best_inliers
 
 
 def estimate_homography_hartley_ransac(
@@ -591,92 +655,34 @@ def estimate_homography_hartley_ransac(
     if n < 4:
         raise ValueError(f"Cần tối thiểu 4 cặp điểm để giải 8-DoF Homography (hiện có {n}).")
 
-    # Chuẩn hóa trước một lần để tăng tốc vòng lặp RANSAC và đo số điều kiện thực tế
-    src_n, T_src = hartley_normalize_points(src)
-    dst_n, T_dst = hartley_normalize_points(dst)
-    T_dst_inv = np.linalg.inv(T_dst)
-
-    cond_raw_8, _ = compute_dlt_condition_number(src, dst)
-    cond_hartley_8, _ = compute_dlt_condition_number(src_n, dst_n)
-    scale_dst = float(T_dst[0, 0])
-    thr_norm = float(reproj_threshold_m) * scale_dst
-
-    rng = np.random.default_rng(seed)
-    best_inliers = np.zeros(n, dtype=bool)
-    best_count = 0
-    best_err_sum = float("inf")
+    src_n, _ = hartley_normalize_points(src)
+    dst_n, t_dst = hartley_normalize_points(dst)
+    thr_norm = float(reproj_threshold_m) * float(t_dst[0, 0])
 
     if n == 4:
-        H_best = solve_dlt_homography_hartley(src, dst)
-        best_inliers[:] = True
+        h_best = solve_dlt_homography_hartley(src, dst)
+        best_inliers = np.ones(n, dtype=bool)
     else:
-        # Khởi đầu với nghiệm toàn cục Hartley DLT
-        A_all = build_dlt_design_matrix(src_n, dst_n)
-        _, _, vt_all = np.linalg.svd(A_all, full_matrices=True)
-        H_t_all = vt_all[-1].reshape(3, 3)
-        proj0 = project_points_homography(src_n, H_t_all)
-        err0 = np.linalg.norm(proj0 - dst_n, axis=1)
-        inl0 = err0 < thr_norm
-        if int(inl0.sum()) >= 4:
-            best_inliers = inl0
-            best_count = int(inl0.sum())
-            best_err_sum = float(np.sum(err0[inl0]))
-
-        # Vòng lặp RANSAC trong miền Hartley (điều kiện số tối ưu)
-        n_iters = max_iters
-        it = 0
-        while it < n_iters:
-            it += 1
-            sample = rng.choice(n, size=4, replace=False)
-            if not _is_non_collinear_quad(src_n[sample]):
-                continue
-            A_s = build_dlt_design_matrix(src_n[sample], dst_n[sample])
-            # Bắt buộc full_matrices=True vì A_s có kích thước 8x9 -> null-space là hàng thứ 9 (vt_s[-1])
-            _, _, vt_s = np.linalg.svd(A_s, full_matrices=True)
-            H_t = vt_s[-1].reshape(3, 3)
-            if abs(H_t[2, 2]) < 1e-12:
-                continue
-            proj = project_points_homography(src_n, H_t)
-            errs = np.linalg.norm(proj - dst_n, axis=1)
-            inliers = errs < thr_norm
-            cnt = int(inliers.sum())
-            if cnt > best_count or (cnt == best_count and cnt >= 4 and float(np.sum(errs[inliers])) < best_err_sum):
-                best_count = cnt
-                best_inliers = inliers
-                best_err_sum = float(np.sum(errs[inliers]))
-                # Thích nghi số vòng lặp RANSAC (p = 0.999)
-                w_ratio = cnt / float(n)
-                if w_ratio > 0.25:
-                    denom = math.log(max(1.0 - w_ratio**4, 1e-12))
-                    if denom < -1e-9:
-                        n_iters = min(n_iters, max(60, int(math.ceil(math.log(1.0 - 0.999) / denom))))
-
-        if int(best_inliers.sum()) < 4:
-            best_inliers = np.ones(n, dtype=bool)
-
-        # Giải lại Hartley DLT trên toàn bộ tập inliers
-        H_best = solve_dlt_homography_hartley(src[best_inliers], dst[best_inliers])
+        best_inliers = _ransac_hartley_inliers(src_n, dst_n, thr_norm, max_iters, seed)
+        h_best = solve_dlt_homography_hartley(src[best_inliers], dst[best_inliers])
         if refine_nonlinear and int(best_inliers.sum()) >= 6:
-            H_best = _refine_homography_nonlinear_hartley(src[best_inliers], dst[best_inliers], H_best)
+            h_best = _refine_homography_nonlinear_hartley(src[best_inliers], dst[best_inliers], h_best)
 
-        # Cập nhật lại tập inliers cuối cùng bằng sai số mét thực
-        proj_final = project_points_homography(src, H_best)
-        errs_m = np.linalg.norm(proj_final - dst, axis=1)
+        errs_m = np.linalg.norm(project_points_homography(src, h_best) - dst, axis=1)
         refined_inl = errs_m < reproj_threshold_m
         if int(refined_inl.sum()) >= 4:
             best_inliers = refined_inl
 
-    proj_in = project_points_homography(src[best_inliers], H_best)
+    proj_in = project_points_homography(src[best_inliers], h_best)
     rmse_m = float(np.sqrt(np.mean(np.sum((proj_in - dst[best_inliers]) ** 2, axis=1))))
 
-    # Tính số điều kiện trên tập inliers cuối cùng để phản ánh chính xác phép giải SVD
     cond_raw_in, _ = compute_dlt_condition_number(src[best_inliers], dst[best_inliers])
     src_in_n, _ = hartley_normalize_points(src[best_inliers])
     dst_in_n, _ = hartley_normalize_points(dst[best_inliers])
     cond_hart_in, _ = compute_dlt_condition_number(src_in_n, dst_in_n)
 
     return HomographyFitDiagnostics(
-        H=H_best,
+        H=h_best,
         inlier_mask=best_inliers,
         n_correspondences=n,
         n_inliers=int(best_inliers.sum()),
@@ -694,14 +700,14 @@ def estimate_homography_hartley_ransac(
 
 def _order_obb_corners_to_utm_reference(
     corners_px: np.ndarray,
-    H_approx: np.ndarray,
+    h_approx: np.ndarray,
     ref_corners_utm: np.ndarray,
 ) -> np.ndarray:
     """
     Sắp xếp 4 đỉnh OBB trên ảnh pixel sao cho khớp thứ tự [TL, TR, BR, BL]
-    với `ref_corners_utm` (shape 4x2) thông qua phép chiếu xấp xỉ H_approx.
+    với `ref_corners_utm` (shape 4x2) thông qua phép chiếu xấp xỉ h_approx.
     """
-    proj_c = project_points_homography(corners_px, H_approx)
+    proj_c = project_points_homography(corners_px, h_approx)
     cost = np.linalg.norm(proj_c[:, None, :] - ref_corners_utm[None, :, :], axis=2)
     row_ind, col_ind = linear_sum_assignment(cost)
     ordered = np.zeros_like(corners_px, dtype=np.float64)
@@ -712,7 +718,7 @@ def _order_obb_corners_to_utm_reference(
 
 def _estimate_local_scale_correction(
     centers_px: np.ndarray,
-    H_prior: np.ndarray,
+    h_prior: np.ndarray,
     plant_code: str,
 ) -> float:
     """
@@ -722,7 +728,7 @@ def _estimate_local_scale_correction(
     """
     if len(centers_px) < 12:
         return 1.0
-    proj = project_points_homography(centers_px, H_prior)
+    proj = project_points_homography(centers_px, h_prior)
     kt = cKDTree(proj)
     dd, _ = kt.query(proj, k=2)
     nn1_med = float(np.median(dd[:, 1]))
@@ -738,13 +744,13 @@ def _estimate_local_scale_correction(
 
 
 def _apply_scale_around_image_center(
-    H: np.ndarray,
+    h_mat: np.ndarray,
     rgb_size: Tuple[int, int],
     scale_factor: float,
 ) -> np.ndarray:
     """Co giãn phép chiếu H quanh tâm ảnh (W/2, H/2) theo hệ số `scale_factor`."""
     cx, cy = rgb_size[0] / 2.0, rgb_size[1] / 2.0
-    S = np.array(
+    s_mat = np.array(
         [
             [scale_factor, 0.0, cx * (1.0 - scale_factor)],
             [0.0, scale_factor, cy * (1.0 - scale_factor)],
@@ -752,21 +758,21 @@ def _apply_scale_around_image_center(
         ],
         dtype=np.float64,
     )
-    return H @ S
+    return h_mat @ s_mat
 
 
 def _apply_rotation_around_utm_point(
-    H: np.ndarray,
+    h_mat: np.ndarray,
     center_utm: np.ndarray,
     dtheta_rad: float,
 ) -> np.ndarray:
     """Xoay phép chiếu H quanh 1 điểm tâm UTM một góc nhỏ `dtheta_rad` (khử sai số góc la bàn/gimbal yaw)."""
     cx, cy = float(center_utm[0]), float(center_utm[1])
     c, s = math.cos(dtheta_rad), math.sin(dtheta_rad)
-    T1 = np.array([[1.0, 0.0, -cx], [0.0, 1.0, -cy], [0.0, 0.0, 1.0]], dtype=np.float64)
-    R = np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64)
-    T2 = np.array([[1.0, 0.0, cx], [0.0, 1.0, cy], [0.0, 0.0, 1.0]], dtype=np.float64)
-    return T2 @ R @ T1 @ H
+    t1 = np.array([[1.0, 0.0, -cx], [0.0, 1.0, -cy], [0.0, 0.0, 1.0]], dtype=np.float64)
+    r_mat = np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64)
+    t2 = np.array([[1.0, 0.0, cx], [0.0, 1.0, cy], [0.0, 0.0, 1.0]], dtype=np.float64)
+    return t2 @ r_mat @ t1 @ h_mat
 
 
 def _estimate_lattice_axis_angle(pts: np.ndarray, min_spacing_m: float) -> Optional[float]:
@@ -803,6 +809,32 @@ def valid_panel_area_mask(obbs_px: np.ndarray, min_ratio: float = 0.58, max_rati
     if med_area < 1e-3:
         return np.ones(n, dtype=bool)
     return (areas >= min_ratio * med_area) & (areas <= max_ratio * med_area)
+
+
+def _apply_center_distance_nms(
+    arr: np.ndarray,
+    keep: np.ndarray,
+    confs: Optional[np.ndarray],
+    min_dist: float,
+) -> None:
+    n = len(arr)
+    centers = arr.mean(axis=1)
+    scores = (
+        np.asarray(confs, dtype=np.float64)
+        if confs is not None and len(confs) == n
+        else np.ones(n, dtype=np.float64)
+    )
+    cand_idxs = np.nonzero(keep)[0]
+    order = cand_idxs[np.argsort(-scores[cand_idxs])]
+    accepted_pts: List[np.ndarray] = []
+    for idx in order:
+        c = centers[idx]
+        if accepted_pts:
+            dists = np.linalg.norm(np.asarray(accepted_pts) - c[None, :], axis=1)
+            if float(np.min(dists)) < min_dist:
+                keep[idx] = False
+                continue
+        accepted_pts.append(c)
 
 
 def filter_clean_panel_obbs(
@@ -856,42 +888,23 @@ def filter_clean_panel_obbs(
     # 3. Khử hộp trùng lặp (Center-Distance NMS)
     med_short = float(np.median(short_len[keep])) if np.any(keep) else 0.0
     if med_short > 2.0:
-        min_dist = min_center_dist_ratio * med_short
-        centers = arr.mean(axis=1)
-        scores = (
-            np.asarray(confs, dtype=np.float64)
-            if confs is not None and len(confs) == n
-            else np.ones(n, dtype=np.float64)
-        )
-        cand_idxs = np.where(keep)[0]
-        order = cand_idxs[np.argsort(-scores[cand_idxs])]
-        accepted: List[int] = []
-        accepted_pts: List[np.ndarray] = []
-        for idx in order:
-            c = centers[idx]
-            if accepted_pts:
-                dists = np.linalg.norm(np.asarray(accepted_pts) - c[None, :], axis=1)
-                if float(np.min(dists)) < min_dist:
-                    keep[idx] = False
-                    continue
-            accepted.append(int(idx))
-            accepted_pts.append(c)
+        _apply_center_distance_nms(arr, keep, confs, min_center_dist_ratio * med_short)
 
     return keep
 
 
-def _apply_utm_translation(H: np.ndarray, dx_utm: float, dy_utm: float) -> np.ndarray:
+def _apply_utm_translation(h_mat: np.ndarray, dx_utm: float, dy_utm: float) -> np.ndarray:
     """Dịch chuyển phép chiếu H trong hệ tọa độ UTM một đoạn (dx_utm, dy_utm)."""
-    T = np.array(
+    t_shift = np.array(
         [[1.0, 0.0, dx_utm], [0.0, 1.0, dy_utm], [0.0, 0.0, 1.0]],
         dtype=np.float64,
     )
-    return T @ H
+    return t_shift @ h_mat
 
 
 def detect_image_boundary_panels(
     centers_px: np.ndarray,
-    H_approx: np.ndarray,
+    h_approx: np.ndarray,
     rgb_size: Tuple[int, int],
     plant_code: str,
 ) -> np.ndarray:
@@ -916,7 +929,7 @@ def detect_image_boundary_panels(
         & (centers_px[:, 1] <= h - margin_y)
     )
 
-    proj = project_points_homography(centers_px, H_approx)
+    proj = project_points_homography(centers_px, h_approx)
     du, dv = PLANT_DEFAULT_SPACING.get(plant_code.upper(), (1.05, 2.05))
     # Tìm trục chính của lưới tấm pin từ các vector láng giềng gần nhất
     kt = cKDTree(proj)
@@ -1069,6 +1082,210 @@ def _evaluate_alignment_hypothesis(
     return float(score), n_lm_matched, mean_err_f
 
 
+def _align_prior_yaw_to_gpkg(
+    h_scaled: np.ndarray,
+    centers_px: np.ndarray,
+    gpkg_centers: np.ndarray,
+    rgb_size: Tuple[int, int],
+    min_sp: float,
+) -> np.ndarray:
+    proj_tmp = project_points_homography(centers_px, h_scaled)
+    ang_det = _estimate_lattice_axis_angle(proj_tmp, min_sp)
+    ang_gpkg = _estimate_lattice_axis_angle(gpkg_centers, min_sp)
+    if ang_det is None or ang_gpkg is None:
+        return h_scaled
+    dtheta = (ang_gpkg - ang_det + math.pi / 2.0) % math.pi - math.pi / 2.0
+    if abs(dtheta) > math.radians(15.0):
+        return h_scaled
+    w, h = float(rgb_size[0]), float(rgb_size[1])
+    img_ctr_utm = project_points_homography(np.array([[w / 2.0, h / 2.0]]), h_scaled)[0]
+    return _apply_rotation_around_utm_point(h_scaled, img_ctr_utm, dtheta)
+
+
+def _generate_quantized_shift_hypotheses(
+    lm_pts: np.ndarray,
+    b_proj: np.ndarray,
+    max_shift: float,
+) -> List[Tuple[float, float]]:
+    dedup: Dict[Tuple[int, int], Tuple[float, float]] = {(0, 0): (0.0, 0.0)}
+    for lp in lm_pts:
+        diffs = lp[None, :] - b_proj
+        near = np.nonzero(np.linalg.norm(diffs, axis=1) <= max_shift)[0]
+        for idx_n in near:
+            dx, dy = float(diffs[idx_n, 0]), float(diffs[idx_n, 1])
+            key = (int(round(dx / 0.30)), int(round(dy / 0.30)))
+            if key not in dedup:
+                dedup[key] = (dx, dy)
+    return list(dedup.values())
+
+
+def _rank_coarse_shifts_for_scale(
+    h_try: np.ndarray,
+    centers_px: np.ndarray,
+    img_corners: np.ndarray,
+    boundary_det_idx: np.ndarray,
+    gpkg_centers: np.ndarray,
+    gpkg_kdtree: cKDTree,
+    lm_pts: np.ndarray,
+    plant_bounds: Tuple[float, float, float, float],
+    max_shift: float,
+) -> Tuple[float, np.ndarray, int]:
+    proj_base = project_points_homography(centers_px, h_try)
+    fov_base = project_points_homography(img_corners, h_try)
+    hyps = _generate_quantized_shift_hypotheses(lm_pts, proj_base[boundary_det_idx], max_shift)
+
+    pb_minx, pb_miny, pb_maxx, pb_maxy = plant_bounds
+    proj_sub = proj_base[:: max(1, len(proj_base) // 120)]
+    quick_scored: List[Tuple[float, float, float]] = []
+    for dx, dy in hyps:
+        sp = proj_sub + np.array([dx, dy], dtype=np.float64)
+        in_p = (
+            (sp[:, 0] >= pb_minx - 1.8)
+            & (sp[:, 0] <= pb_maxx + 1.8)
+            & (sp[:, 1] >= pb_miny - 1.8)
+            & (sp[:, 1] <= pb_maxy + 1.8)
+        )
+        ev = sp[in_p] if int(np.sum(in_p)) >= 8 else sp
+        dd_q, _ = gpkg_kdtree.query(ev, k=1)
+        quick_scored.append((float(np.mean(dd_q < 0.55)), dx, dy))
+
+    quick_scored.sort(key=lambda x: x[0], reverse=True)
+    best_score = -1e9
+    best_h = h_try.copy()
+    best_lm = 0
+    for _, dx, dy in quick_scored[:15]:
+        shift_vec = np.array([dx, dy], dtype=np.float64)
+        score, n_lm, _ = _evaluate_alignment_hypothesis(
+            proj_centers=proj_base + shift_vec,
+            boundary_det_indices=boundary_det_idx,
+            gpkg_centers=gpkg_centers,
+            gpkg_kdtree=gpkg_kdtree,
+            landmark_pts=lm_pts,
+            fov_poly_utm=Polygon(fov_base + shift_vec),
+            plant_bounds=plant_bounds,
+            match_tol_m=0.50,
+        )
+        score -= 0.03 * (math.hypot(dx, dy) / max(max_shift, 1.0))
+        if score > best_score:
+            best_score = score
+            best_h = _apply_utm_translation(h_try, dx, dy)
+            best_lm = n_lm
+    return best_score, best_h, best_lm
+
+
+def _refine_anchor_homography_iterative(
+    h_init: np.ndarray,
+    centers_px: np.ndarray,
+    gpkg_centers: np.ndarray,
+    gpkg_cands: Sequence[ModuleCandidate],
+    strict_r: float,
+) -> Optional[np.ndarray]:
+    h_curr = h_init
+    r_gates = (0.65, 0.524, strict_r)
+    for it, r_gate in enumerate(r_gates):
+        proj_c = project_points_homography(centers_px, h_curr)
+        matches = _match_panels_mutual_radius(proj_c, gpkg_centers, gpkg_cands, radius_m=r_gate)
+        if len(matches) < 8:
+            return None
+        src_m = np.array([centers_px[det_i] for det_i, _, _ in matches], dtype=np.float64)
+        dst_m = np.array([cand.centroid_utm for _, cand, _ in matches], dtype=np.float64)
+        if it < 2:
+            m_aff, _ = cv2.estimateAffine2D(
+                src_m, dst_m, method=cv2.RANSAC, ransacReprojThreshold=0.35 if it == 0 else 0.25, maxIters=2000
+            )
+            if m_aff is None:
+                return None
+            h_curr = np.vstack([m_aff.astype(np.float64), np.array([[0.0, 0.0, 1.0]])])
+        else:
+            diag = estimate_homography_hartley_ransac(
+                src_m, dst_m, reproj_threshold_m=0.22, max_iters=800, refine_nonlinear=True
+            )
+            h_curr = diag.H
+    return h_curr
+
+
+def _prepare_anchor_context(
+    frame: StripFrameInput,
+    grid_index: SpatialGridIndex,
+    plant_code: str,
+    strip_median_lrf_m: Optional[float],
+    min_landmarks_required: int,
+    lever_arm_prior_utm: Optional[np.ndarray],
+    max_shift_override_m: Optional[float],
+) -> Optional[Tuple[np.ndarray, np.ndarray, np.ndarray, Sequence[ModuleCandidate], np.ndarray, np.ndarray, np.ndarray, Tuple[float, float, float, float], float]]:
+    obbs = np.asarray(frame.panel_obbs_px, dtype=np.float64)
+    if len(obbs) < 12 or frame.gimbal_pitch > -75.0:
+        return None
+
+    obbs = undistort_rgb_panel_boxes_px(
+        obbs,
+        rgb_w=frame.rgb_size[0],
+        rgb_h=frame.rgb_size[1],
+        dewarp_applied_in_camera=frame.dewarp_applied_in_camera,
+        dewarp_params=frame.dewarp_params,
+    )
+    vmask = valid_panel_area_mask(obbs)
+    if int(np.sum(vmask)) >= 12:
+        obbs = obbs[vmask]
+    centers_px = obbs.mean(axis=1)
+
+    h_eff = get_effective_altitude_m(
+        frame.recorded_agl_m, frame.lrf_target_distance_m, strip_median_lrf_m
+    )
+    dx_la = float(lever_arm_prior_utm[0]) if lever_arm_prior_utm is not None else 0.0
+    dy_la = float(lever_arm_prior_utm[1]) if lever_arm_prior_utm is not None else 0.0
+    h_prior = build_pinhole_prior_px_to_utm(
+        rgb_size=frame.rgb_size,
+        gps_x_utm=frame.gps_x_utm + dx_la,
+        gps_y_utm=frame.gps_y_utm + dy_la,
+        altitude_m=h_eff,
+        gimbal_yaw_deg=frame.gimbal_yaw,
+        camera_model=frame.camera_model,
+        dewarp_params=frame.dewarp_params,
+    )
+    s_corr = _estimate_local_scale_correction(centers_px, h_prior, plant_code)
+    h_scaled = _apply_scale_around_image_center(h_prior, frame.rgb_size, s_corr)
+
+    w, h = float(frame.rgb_size[0]), float(frame.rgb_size[1])
+    img_corners = np.array([[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]], dtype=np.float64)
+    fov_corners = project_points_homography(img_corners, h_scaled)
+    default_pad = 9.0 if frame.rtk_fix_flag == 50 else 14.0
+    search_pad = float(max_shift_override_m) + 3.0 if max_shift_override_m is not None else default_pad
+    bbox_utm = (
+        float(fov_corners[:, 0].min() - search_pad),
+        float(fov_corners[:, 1].min() - search_pad),
+        float(fov_corners[:, 0].max() + search_pad),
+        float(fov_corners[:, 1].max() + search_pad),
+    )
+
+    landmarks = grid_index.get_block_string_boundary_landmarks(plant_code, bbox_utm)
+    if len(landmarks) < min_landmarks_required:
+        return None
+
+    cx_utm = 0.5 * (bbox_utm[0] + bbox_utm[2])
+    cy_utm = 0.5 * (bbox_utm[1] + bbox_utm[3])
+    half_diag = 0.5 * math.hypot(bbox_utm[2] - bbox_utm[0], bbox_utm[3] - bbox_utm[1]) + 2.0
+    gpkg_cands = grid_index.get_candidates_in_radius(plant_code, cx_utm, cy_utm, radius_m=half_diag)
+    if len(gpkg_cands) < 12:
+        return None
+
+    gpkg_centers = np.array([c.centroid_utm for c in gpkg_cands], dtype=np.float64)
+    lm_pts = np.array([lm.point_utm for lm in landmarks], dtype=np.float64)
+    plant_bounds = (
+        float(gpkg_centers[:, 0].min()),
+        float(gpkg_centers[:, 1].min()),
+        float(gpkg_centers[:, 0].max()),
+        float(gpkg_centers[:, 1].max()),
+    )
+    du, dv = PLANT_DEFAULT_SPACING.get(plant_code.upper(), (1.05, 2.05))
+    min_sp = min(du, dv)
+    h_scaled = _align_prior_yaw_to_gpkg(h_scaled, centers_px, gpkg_centers, frame.rgb_size, min_sp)
+    boundary_det_idx = detect_image_boundary_panels(centers_px, h_scaled, frame.rgb_size, plant_code)
+    if len(boundary_det_idx) < 2:
+        return None
+    return centers_px, h_scaled, img_corners, gpkg_cands, gpkg_centers, lm_pts, boundary_det_idx, plant_bounds, min_sp
+
+
 def anchor_frame_to_boundary_landmarks(
     frame: StripFrameInput,
     grid_index: SpatialGridIndex,
@@ -1086,211 +1303,47 @@ def anchor_frame_to_boundary_landmarks(
     Returns:
         (is_locked_anchor, H_anchor_3x3, n_matched_landmarks, inlier_rmse_m)
     """
-    obbs = np.asarray(frame.panel_obbs_px, dtype=np.float64)
-    if len(obbs) < 12 or frame.gimbal_pitch > -75.0:
+    ctx = _prepare_anchor_context(
+        frame, grid_index, plant_code, strip_median_lrf_m, min_landmarks_required, lever_arm_prior_utm, max_shift_override_m
+    )
+    if ctx is None:
         return False, None, 0, float("inf")
-
-    # Khử méo nếu camera chưa khử méo sẵn (DewarpFlag == 0) và lọc hộp vỡ mảnh
-    obbs = undistort_rgb_panel_boxes_px(
-        obbs,
-        rgb_w=frame.rgb_size[0],
-        rgb_h=frame.rgb_size[1],
-        dewarp_applied_in_camera=frame.dewarp_applied_in_camera,
-        dewarp_params=frame.dewarp_params,
-    )
-    vmask = valid_panel_area_mask(obbs)
-    if int(np.sum(vmask)) >= 12:
-        obbs = obbs[vmask]
-    centers_px = obbs.mean(axis=1)
-
-    h_eff = get_effective_altitude_m(
-        frame.recorded_agl_m, frame.lrf_target_distance_m, strip_median_lrf_m
-    )
-    prior_x = frame.gps_x_utm + (float(lever_arm_prior_utm[0]) if lever_arm_prior_utm is not None else 0.0)
-    prior_y = frame.gps_y_utm + (float(lever_arm_prior_utm[1]) if lever_arm_prior_utm is not None else 0.0)
-    H_prior = build_pinhole_prior_px_to_utm(
-        rgb_size=frame.rgb_size,
-        gps_x_utm=prior_x,
-        gps_y_utm=prior_y,
-        altitude_m=h_eff,
-        gimbal_yaw_deg=frame.gimbal_yaw,
-        camera_model=frame.camera_model,
-        dewarp_params=frame.dewarp_params,
-    )
-    s_corr = _estimate_local_scale_correction(centers_px, H_prior, plant_code)
-    H_scaled = _apply_scale_around_image_center(H_prior, frame.rgb_size, s_corr)
-
-    # Tính vùng bao mặt đất mở rộng để truy vấn BoundaryLandmark và ứng viên .gpkg
-    w, h = float(frame.rgb_size[0]), float(frame.rgb_size[1])
-    img_corners = np.array([[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]], dtype=np.float64)
-    fov_corners = project_points_homography(img_corners, H_scaled)
-    if max_shift_override_m is not None:
-        search_pad = float(max_shift_override_m) + 3.0
-    else:
-        search_pad = 9.0 if frame.rtk_fix_flag == 50 else 14.0
-    bbox_utm = (
-        float(fov_corners[:, 0].min() - search_pad),
-        float(fov_corners[:, 1].min() - search_pad),
-        float(fov_corners[:, 0].max() + search_pad),
-        float(fov_corners[:, 1].max() + search_pad),
-    )
-
-    landmarks = grid_index.get_block_string_boundary_landmarks(plant_code, bbox_utm)
-    if len(landmarks) < min_landmarks_required:
-        return False, None, 0, float("inf")
-
-    # Lấy tập tấm pin GPKG trong vùng tìm kiếm và ranh giới nhà máy
-    cx_utm = 0.5 * (bbox_utm[0] + bbox_utm[2])
-    cy_utm = 0.5 * (bbox_utm[1] + bbox_utm[3])
-    half_diag = 0.5 * math.hypot(bbox_utm[2] - bbox_utm[0], bbox_utm[3] - bbox_utm[1]) + 2.0
-    gpkg_cands = grid_index.get_candidates_in_radius(plant_code, cx_utm, cy_utm, radius_m=half_diag)
-    if len(gpkg_cands) < 12:
-        return False, None, 0, float("inf")
-
-    gpkg_centers = np.array([c.centroid_utm for c in gpkg_cands], dtype=np.float64)
+    centers_px, h_scaled, img_corners, gpkg_cands, gpkg_centers, lm_pts, boundary_det_idx, plant_bounds, min_sp = ctx
     gpkg_kdtree = cKDTree(gpkg_centers)
-    lm_pts = np.array([lm.point_utm for lm in landmarks], dtype=np.float64)
-    plant_bounds = (
-        float(gpkg_centers[:, 0].min()),
-        float(gpkg_centers[:, 1].min()),
-        float(gpkg_centers[:, 0].max()),
-        float(gpkg_centers[:, 1].max()),
-    )
 
-    # Tiền căn chỉnh góc xoay nhỏ (±12°) giữa hướng dãy pin phát hiện và hướng dãy pin GPKG
-    # (triệt tiêu tức thì sai số la bàn / gimbal yaw 2–4° vốn gây lệch 0.6–1.2m ở mép ảnh!)
-    du, dv = PLANT_DEFAULT_SPACING.get(plant_code.upper(), (1.05, 2.05))
-    min_sp = min(du, dv)
-    proj_tmp = project_points_homography(centers_px, H_scaled)
-    ang_det = _estimate_lattice_axis_angle(proj_tmp, min_sp)
-    ang_gpkg = _estimate_lattice_axis_angle(gpkg_centers, min_sp)
-    if ang_det is not None and ang_gpkg is not None:
-        dtheta = ang_gpkg - ang_det
-        while dtheta > math.pi / 2.0:
-            dtheta -= math.pi
-        while dtheta < -math.pi / 2.0:
-            dtheta += math.pi
-        if abs(dtheta) <= math.radians(15.0):
-            img_ctr_utm = project_points_homography(np.array([[w / 2.0, h / 2.0]]), H_scaled)[0]
-            H_scaled = _apply_rotation_around_utm_point(H_scaled, img_ctr_utm, dtheta)
-            fov_corners = project_points_homography(img_corners, H_scaled)
-
-    boundary_det_idx = detect_image_boundary_panels(centers_px, H_scaled, frame.rgb_size, plant_code)
-    if len(boundary_det_idx) < 2:
-        return False, None, 0, float("inf")
-
-    # Kiểm thử nhanh 3 mức vi chỉnh tỷ lệ [0.95, 1.00, 1.05] kết hợp lọc 2 tầng cực nhanh:
-    # Tầng 1: chấm nhanh forward support -> giữ top 15 ứng viên; Tầng 2: chấm đầy đủ 2 chiều + landmark
-    if max_shift_override_m is not None:
-        max_shift = float(max_shift_override_m)
-    else:
-        max_shift = 7.5 if frame.rtk_fix_flag == 50 else 12.0
+    default_shift = 7.5 if frame.rtk_fix_flag == 50 else 12.0
+    max_shift = float(max_shift_override_m) if max_shift_override_m is not None else default_shift
     best_score = -1e9
-    best_H_coarse = H_scaled.copy()
+    best_h_coarse = h_scaled.copy()
     best_lm_matched = 0
-
-    pb_minx, pb_miny, pb_maxx, pb_maxy = plant_bounds
-
     for s_mult in (0.95, 1.00, 1.05):
-        H_try = (
-            _apply_scale_around_image_center(H_scaled, frame.rgb_size, s_mult)
+        h_try = (
+            _apply_scale_around_image_center(h_scaled, frame.rgb_size, s_mult)
             if not math.isclose(s_mult, 1.0, abs_tol=1e-9)
-            else H_scaled
+            else h_scaled
         )
-        proj_base = project_points_homography(centers_px, H_try)
-        fov_base = project_points_homography(img_corners, H_try)
-        b_proj = proj_base[boundary_det_idx]
-
-        hypotheses: List[Tuple[float, float]] = [(0.0, 0.0)]
-        for lp in lm_pts:
-            diffs = lp[None, :] - b_proj
-            norms = np.linalg.norm(diffs, axis=1)
-            near = np.where(norms <= max_shift)[0]
-            for idx_n in near:
-                hypotheses.append((float(diffs[idx_n, 0]), float(diffs[idx_n, 1])))
-
-        # Lượng tử hóa ứng viên về bước 0.30m
-        dedup: Dict[Tuple[int, int], Tuple[float, float]] = {}
-        for dx, dy in hypotheses:
-            key = (int(round(dx / 0.30)), int(round(dy / 0.30)))
-            if key not in dedup:
-                dedup[key] = (dx, dy)
-
-        # Tầng 1: Sàng nhanh theo forward support trên tối đa 120 điểm mẫu đều
-        sub_step = max(1, len(proj_base) // 120)
-        proj_sub = proj_base[::sub_step]
-        quick_scored: List[Tuple[float, float, float]] = []
-        for dx, dy in dedup.values():
-            sp = proj_sub + np.array([dx, dy], dtype=np.float64)
-            in_p = (
-                (sp[:, 0] >= pb_minx - 1.8)
-                & (sp[:, 0] <= pb_maxx + 1.8)
-                & (sp[:, 1] >= pb_miny - 1.8)
-                & (sp[:, 1] <= pb_maxy + 1.8)
-            )
-            ev = sp[in_p] if int(np.sum(in_p)) >= 8 else sp
-            dd_q, _ = gpkg_kdtree.query(ev, k=1)
-            quick_scored.append((float(np.mean(dd_q < 0.55)), dx, dy))
-
-        quick_scored.sort(key=lambda x: x[0], reverse=True)
-        for _, dx, dy in quick_scored[:15]:
-            shifted_proj = proj_base + np.array([dx, dy], dtype=np.float64)
-            fov_shifted = Polygon(fov_base + np.array([dx, dy], dtype=np.float64))
-            score, n_lm, _ = _evaluate_alignment_hypothesis(
-                proj_centers=shifted_proj,
-                boundary_det_indices=boundary_det_idx,
-                gpkg_centers=gpkg_centers,
-                gpkg_kdtree=gpkg_kdtree,
-                landmark_pts=lm_pts,
-                fov_poly_utm=fov_shifted,
-                plant_bounds=plant_bounds,
-                match_tol_m=0.50,
-            )
-            # Phạt nhẹ độ dịch lớn để chống nhảy cột tuần hoàn khi 2 vị trí có điểm phủ tương đương
-            score -= 0.03 * (math.hypot(dx, dy) / max(max_shift, 1.0))
-            if score > best_score:
-                best_score = score
-                best_H_coarse = _apply_utm_translation(H_try, dx, dy)
-                best_lm_matched = n_lm
+        sc, h_cand, n_lm = _rank_coarse_shifts_for_scale(
+            h_try, centers_px, img_corners, boundary_det_idx, gpkg_centers, gpkg_kdtree, lm_pts, plant_bounds, max_shift
+        )
+        if sc > best_score:
+            best_score, best_h_coarse, best_lm_matched = sc, h_cand, n_lm
 
     if best_lm_matched < min_landmarks_required or best_score < 0.42:
         return False, None, best_lm_matched, float("inf")
 
-    H_curr = best_H_coarse
-
-    # Tinh chỉnh lặp 3 vòng (6-DoF Affine -> 6-DoF Affine -> 8-DoF Hartley DLT) để khóa cứng ma trận neo
     strict_r = min(0.524, 0.49 * min_sp)
-    for it in range(3):
-        proj_c = project_points_homography(centers_px, H_curr)
-        r_gate = 0.65 if it == 0 else (0.524 if it == 1 else strict_r)
-        matches = _match_panels_mutual_radius(proj_c, gpkg_centers, gpkg_cands, radius_m=r_gate)
-        if len(matches) < 8:
-            return False, None, best_lm_matched, float("inf")
-        src_m = np.array([centers_px[det_i] for det_i, _, _ in matches], dtype=np.float64)
-        dst_m = np.array([cand.centroid_utm for _, cand, _ in matches], dtype=np.float64)
-        if it < 2:
-            M_aff, _ = cv2.estimateAffine2D(
-                src_m, dst_m, method=cv2.RANSAC, ransacReprojThreshold=0.35 if it == 0 else 0.25, maxIters=2000
-            )
-            if M_aff is None:
-                return False, None, best_lm_matched, float("inf")
-            H_curr = np.vstack([M_aff.astype(np.float64), np.array([[0.0, 0.0, 1.0]])])
-        else:
-            diag = estimate_homography_hartley_ransac(
-                src_m, dst_m, reproj_threshold_m=0.22, max_iters=800, refine_nonlinear=True
-            )
-            H_curr = diag.H
+    h_curr = _refine_anchor_homography_iterative(best_h_coarse, centers_px, gpkg_centers, gpkg_cands, strict_r)
+    if h_curr is None:
+        return False, None, best_lm_matched, float("inf")
 
-    # Hậu kiểm độ phủ 2 chiều và số landmark khớp sau khi khóa ma trận neo
-    proj_final = project_points_homography(centers_px, H_curr)
-    fov_final = Polygon(project_points_homography(img_corners, H_curr))
+    proj_final = project_points_homography(centers_px, h_curr)
     final_score, final_lm, _ = _evaluate_alignment_hypothesis(
         proj_centers=proj_final,
         boundary_det_indices=boundary_det_idx,
         gpkg_centers=gpkg_centers,
         gpkg_kdtree=gpkg_kdtree,
         landmark_pts=lm_pts,
-        fov_poly_utm=fov_final,
+        fov_poly_utm=Polygon(project_points_homography(img_corners, h_curr)),
         plant_bounds=plant_bounds,
         match_tol_m=0.38,
     )
@@ -1298,12 +1351,11 @@ def anchor_frame_to_boundary_landmarks(
     if len(matches_final) < 8 or final_lm < min_landmarks_required or final_score < 0.44:
         return False, None, final_lm, float("inf")
 
-    errs = np.array([d for _, _, d in matches_final], dtype=np.float64)
-    rmse_m = float(np.sqrt(np.mean(errs**2)))
+    rmse_m = float(np.sqrt(np.mean(np.array([d for _, _, d in matches_final], dtype=np.float64) ** 2)))
     if rmse_m > 0.30:
         return False, None, final_lm, rmse_m
 
-    return True, H_curr, final_lm, rmse_m
+    return True, h_curr, final_lm, rmse_m
 
 
 # =============================================================================
@@ -1311,7 +1363,7 @@ def anchor_frame_to_boundary_landmarks(
 # =============================================================================
 
 
-def _homography_to_local_affine(H: np.ndarray, rgb_size: Tuple[int, int]) -> np.ndarray:
+def _homography_to_local_affine(h_mat: np.ndarray, rgb_size: Tuple[int, int]) -> np.ndarray:
     """
     Xấp xỉ tuyến tính hóa ma trận 8-DoF H tại tâm ảnh thành ma trận 6-DoF Affine (3x3, hàng cuối [0,0,1])
     phục vụ lan truyền 4-DoF/6-DoF liên khung không bao giờ sinh Perspective Scale Drift.
@@ -1327,14 +1379,156 @@ def _homography_to_local_affine(H: np.ndarray, rgb_size: Tuple[int, int]) -> np.
         ],
         dtype=np.float64,
     )
-    pts_utm = project_points_homography(pts_px, H)
-    A_ls = np.hstack([pts_px, np.ones((len(pts_px), 1), dtype=np.float64)])
-    cx, _, _, _ = np.linalg.lstsq(A_ls, pts_utm[:, 0], rcond=None)
-    cy, _, _, _ = np.linalg.lstsq(A_ls, pts_utm[:, 1], rcond=None)
+    pts_utm = project_points_homography(pts_px, h_mat)
+    a_ls = np.hstack([pts_px, np.ones((len(pts_px), 1), dtype=np.float64)])
+    cx, _, _, _ = np.linalg.lstsq(a_ls, pts_utm[:, 0], rcond=None)
+    cy, _, _, _ = np.linalg.lstsq(a_ls, pts_utm[:, 1], rcond=None)
     return np.array(
         [[cx[0], cx[1], cx[2]], [cy[0], cy[1], cy[2]], [0.0, 0.0, 1.0]],
         dtype=np.float64,
     )
+
+
+def _compute_interframe_prior_t0(
+    frame_prev: StripFrameInput,
+    frame_curr: StripFrameInput,
+    strip_median_lrf_m: Optional[float],
+    calibrated_linear_jacobian: Optional[np.ndarray],
+) -> np.ndarray:
+    if calibrated_linear_jacobian is not None and abs(float(np.linalg.det(calibrated_linear_jacobian))) > 1e-12:
+        d_utm = np.array(
+            [frame_curr.gps_x_utm - frame_prev.gps_x_utm, frame_curr.gps_y_utm - frame_prev.gps_y_utm],
+            dtype=np.float64,
+        )
+        d_px = np.linalg.solve(calibrated_linear_jacobian, d_utm)
+        dyaw_rad = math.radians(float(frame_curr.gimbal_yaw - frame_prev.gimbal_yaw))
+        c_y, s_y = math.cos(dyaw_rad), math.sin(dyaw_rad)
+        cx_i, cy_i = frame_curr.rgb_size[0] / 2.0, frame_curr.rgb_size[1] / 2.0
+        t_c1 = np.array([[1.0, 0.0, -cx_i], [0.0, 1.0, -cy_i], [0.0, 0.0, 1.0]], dtype=np.float64)
+        r_y = np.array([[c_y, -s_y, 0.0], [s_y, c_y, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64)
+        t_c2 = np.array([[1.0, 0.0, cx_i + d_px[0]], [0.0, 1.0, cy_i + d_px[1]], [0.0, 0.0, 1.0]], dtype=np.float64)
+        return t_c2 @ r_y @ t_c1
+
+    h_prev = get_effective_altitude_m(
+        frame_prev.recorded_agl_m, frame_prev.lrf_target_distance_m, strip_median_lrf_m
+    )
+    h_curr = get_effective_altitude_m(
+        frame_curr.recorded_agl_m, frame_curr.lrf_target_distance_m, strip_median_lrf_m
+    )
+    h_p_prev = build_pinhole_prior_px_to_utm(
+        frame_prev.rgb_size,
+        frame_prev.gps_x_utm,
+        frame_prev.gps_y_utm,
+        h_prev,
+        frame_prev.gimbal_yaw,
+        frame_prev.camera_model,
+        frame_prev.dewarp_params,
+    )
+    h_p_curr = build_pinhole_prior_px_to_utm(
+        frame_curr.rgb_size,
+        frame_curr.gps_x_utm,
+        frame_curr.gps_y_utm,
+        h_curr,
+        frame_curr.gimbal_yaw,
+        frame_curr.camera_model,
+        frame_curr.dewarp_params,
+    )
+    t0 = np.linalg.inv(h_p_prev) @ h_p_curr
+    return t0 / t0[2, 2]
+
+
+def _refine_t0_by_shift_voting(
+    t0: np.ndarray,
+    c_prev: np.ndarray,
+    ov_pts: np.ndarray,
+    kt_prev: cKDTree,
+    px_step: float,
+    search_r: float,
+) -> np.ndarray:
+    votes: List[np.ndarray] = []
+    for j, nbrs in enumerate(kt_prev.query_ball_point(ov_pts, r=search_r)):
+        for idx_p in nbrs:
+            votes.append(c_prev[idx_p] - ov_pts[j])
+    if not votes:
+        return t0
+    v_arr = np.asarray(votes, dtype=np.float64)
+    bin_sz = max(6.0, 0.10 * px_step)
+    keys = np.round(v_arr / bin_sz).astype(int)
+    uniq, counts = np.unique(keys, axis=0, return_counts=True)
+    best_bin = uniq[int(np.argmax(counts))]
+    shift_px = np.median(v_arr[np.all(keys == best_bin, axis=1)], axis=0)
+    s_shift = np.array([[1.0, 0.0, shift_px[0]], [0.0, 1.0, shift_px[1]], [0.0, 0.0, 1.0]])
+    return s_shift @ t0
+
+
+def _fit_interframe_ransac(
+    src_m: np.ndarray,
+    dst_m: np.ndarray,
+    t0: np.ndarray,
+    model: Literal["4dof_similarity", "6dof_affine", "8dof_homography"],
+    ransac_thr: float,
+) -> Tuple[np.ndarray, int, float]:
+    if model in ("4dof_similarity", "6dof_affine"):
+        estimator = cv2.estimateAffinePartial2D if model == "4dof_similarity" else cv2.estimateAffine2D
+        m_mat, mask = estimator(
+            src_m, dst_m, method=cv2.RANSAC, ransacReprojThreshold=ransac_thr, maxIters=3000, confidence=0.995
+        )
+        if m_mat is None or mask is None:
+            return t0, 0, float("inf")
+        t_est = np.vstack([m_mat.astype(np.float64), np.array([[0.0, 0.0, 1.0]])])
+    elif model == "8dof_homography":
+        h_est, mask = cv2.findHomography(
+            src_m, dst_m, method=cv2.RANSAC, ransacReprojThreshold=ransac_thr, maxIters=3000, confidence=0.995
+        )
+        if h_est is None or mask is None:
+            return t0, 0, float("inf")
+        t_est = h_est.astype(np.float64)
+        if abs(t_est[2, 2]) > 1e-12:
+            t_est = t_est / t_est[2, 2]
+    else:
+        raise ValueError(f"Inter-frame model không hợp lệ: {model}")
+
+    inl = mask.ravel() == 1
+    n_inl = int(inl.sum())
+    if n_inl < 4:
+        return t0, n_inl, float("inf")
+    proj_in = project_points_homography(src_m[inl], t_est)
+    rmse_px = float(np.sqrt(np.mean(np.sum((proj_in - dst_m[inl]) ** 2, axis=1))))
+    return t_est, n_inl, rmse_px
+
+
+def _match_interframe_centers_mutual(
+    c_curr_in_prev: np.ndarray,
+    c_prev: np.ndarray,
+    kt_prev: cKDTree,
+    gate_px: float,
+) -> Dict[int, Tuple[int, float]]:
+    dd_m, ii_m = kt_prev.query(c_curr_in_prev, k=1, distance_upper_bound=gate_px)
+    best_prev_map: Dict[int, Tuple[int, float]] = {}
+    for curr_i, (dist, prev_i) in enumerate(zip(dd_m, ii_m)):
+        if not np.isfinite(dist) or prev_i >= len(c_prev):
+            continue
+        if prev_i not in best_prev_map or dist < best_prev_map[prev_i][1]:
+            best_prev_map[int(prev_i)] = (int(curr_i), float(dist))
+    return best_prev_map
+
+
+def _compute_overlap_points_and_rate(
+    c_curr_in_prev: np.ndarray,
+    rgb_size: Tuple[int, int],
+    kt_prev: cKDTree,
+    gate_px: float,
+) -> Tuple[np.ndarray, float]:
+    w_p, h_p = float(rgb_size[0]), float(rgb_size[1])
+    in_ov = (
+        (c_curr_in_prev[:, 0] >= 0.0)
+        & (c_curr_in_prev[:, 0] <= w_p)
+        & (c_curr_in_prev[:, 1] >= 0.0)
+        & (c_curr_in_prev[:, 1] <= h_p)
+    )
+    ov_pts = c_curr_in_prev[in_ov]
+    ov_rate = float(np.mean(kt_prev.query(ov_pts, k=1)[0] < gate_px)) if len(ov_pts) > 0 else 0.0
+    return ov_pts, ov_rate
 
 
 def estimate_interframe_transform(
@@ -1362,167 +1556,49 @@ def estimate_interframe_transform(
 
     c_prev = pts_prev.mean(axis=1)
     c_curr = pts_curr.mean(axis=1)
+    t0 = _compute_interframe_prior_t0(frame_prev, frame_curr, strip_median_lrf_m, calibrated_linear_jacobian)
 
-    # Khởi tạo tương đối T0_{curr -> prev}: ưu tiên dùng Jacobian 2x2 hiệu chuẩn từ anchor (triệt tiêu sai số f_px)
-    if calibrated_linear_jacobian is not None and abs(float(np.linalg.det(calibrated_linear_jacobian))) > 1e-12:
-        d_utm = np.array(
-            [frame_curr.gps_x_utm - frame_prev.gps_x_utm, frame_curr.gps_y_utm - frame_prev.gps_y_utm],
-            dtype=np.float64,
-        )
-        d_px = np.linalg.solve(calibrated_linear_jacobian, d_utm)
-        # Xoay nhỏ theo chênh lệch góc yaw giữa 2 khung
-        dyaw_rad = math.radians(float(frame_curr.gimbal_yaw - frame_prev.gimbal_yaw))
-        c_y, s_y = math.cos(dyaw_rad), math.sin(dyaw_rad)
-        cx_i, cy_i = frame_curr.rgb_size[0] / 2.0, frame_curr.rgb_size[1] / 2.0
-        T_c1 = np.array([[1.0, 0.0, -cx_i], [0.0, 1.0, -cy_i], [0.0, 0.0, 1.0]], dtype=np.float64)
-        R_y = np.array([[c_y, -s_y, 0.0], [s_y, c_y, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64)
-        T_c2 = np.array([[1.0, 0.0, cx_i + d_px[0]], [0.0, 1.0, cy_i + d_px[1]], [0.0, 0.0, 1.0]], dtype=np.float64)
-        T0 = T_c2 @ R_y @ T_c1
-    else:
-        h_prev = get_effective_altitude_m(
-            frame_prev.recorded_agl_m, frame_prev.lrf_target_distance_m, strip_median_lrf_m
-        )
-        h_curr = get_effective_altitude_m(
-            frame_curr.recorded_agl_m, frame_curr.lrf_target_distance_m, strip_median_lrf_m
-        )
-        H_p_prev = build_pinhole_prior_px_to_utm(
-            frame_prev.rgb_size,
-            frame_prev.gps_x_utm,
-            frame_prev.gps_y_utm,
-            h_prev,
-            frame_prev.gimbal_yaw,
-            frame_prev.camera_model,
-            frame_prev.dewarp_params,
-        )
-        H_p_curr = build_pinhole_prior_px_to_utm(
-            frame_curr.rgb_size,
-            frame_curr.gps_x_utm,
-            frame_curr.gps_y_utm,
-            h_curr,
-            frame_curr.gimbal_yaw,
-            frame_curr.camera_model,
-            frame_curr.dewarp_params,
-        )
-        T0 = np.linalg.inv(H_p_prev) @ H_p_curr
-        T0 = T0 / T0[2, 2]
-
-    # Ước lượng bước lưới pixel nhỏ nhất để đặt ngưỡng ghép cặp an toàn (< 0.45 bước lưới)
     kt_prev = cKDTree(c_prev)
     dd_p, _ = kt_prev.query(c_prev, k=2)
     px_step = float(np.median(dd_p[:, 1]))
     gate_px = max(18.0, 0.46 * px_step)
 
-    # Ưu tiên tuyệt đối khớp đặc trưng thị giác trực tiếp trên ảnh RGB gốc (SIFT + Lowe Ratio + T0 Gating):
-    # - Nếu cả 2 ảnh có RTK Fix + Jacobian chuẩn: khóa cửa sổ SIFT chặt trong < 0.48 * px_step (cấm nhảy ±1 cột!)
-    # - Nếu không có RTK (ví dụ M2EA trên BIM2): mở cửa sổ rộng ±1100 px kèm yêu cầu >= 20 inliers SIFT tin cậy!
+    both_rtk_cal = (
+        frame_prev.rtk_fix_flag == 50
+        and frame_curr.rtk_fix_flag == 50
+        and calibrated_linear_jacobian is not None
+    )
     if model in ("4dof_similarity", "6dof_affine"):
-        both_rtk_cal = (
-            frame_prev.rtk_fix_flag == 50
-            and frame_curr.rtk_fix_flag == 50
-            and calibrated_linear_jacobian is not None
-        )
-        sift_gate = (0.48 * px_step) if both_rtk_cal else None
-        sift_min_inl = 8 if both_rtk_cal else 20
         vis_res = _estimate_visual_interframe_sift(
-            frame_prev, frame_curr, T0=T0, model=model, min_inliers=sift_min_inl, max_gate_px=sift_gate
+            frame_prev,
+            frame_curr,
+            t0=t0,
+            model=model,
+            min_inliers=8 if both_rtk_cal else 20,
+            max_gate_px=(0.48 * px_step) if both_rtk_cal else None,
         )
         if vis_res is not None:
             return vis_res
 
-    # Dự phòng (ảnh tổng hợp / không có đường dẫn ảnh gốc / ít đặc trưng SIFT): khớp đám mây tâm OBB AI 2A
+    c_curr_in_prev = project_points_homography(c_curr, t0)
+    ov_pts, ov_rate = _compute_overlap_points_and_rate(c_curr_in_prev, frame_prev.rgb_size, kt_prev, gate_px)
 
-    c_curr_in_prev = project_points_homography(c_curr, T0)
-
-    # Chỉ tính tỷ lệ khớp ban đầu trên các điểm thực sự nằm trong vùng chồng lấn của ảnh prev!
-    w_p, h_p = float(frame_prev.rgb_size[0]), float(frame_prev.rgb_size[1])
-    in_ov = (
-        (c_curr_in_prev[:, 0] >= 0.0)
-        & (c_curr_in_prev[:, 0] <= w_p)
-        & (c_curr_in_prev[:, 1] >= 0.0)
-        & (c_curr_in_prev[:, 1] <= h_p)
-    )
-    ov_pts = c_curr_in_prev[in_ov]
-    dd_init, _ = kt_prev.query(ov_pts, k=1) if len(ov_pts) > 0 else (np.array([]), np.array([]))
-    ov_rate = float(np.mean(dd_init < gate_px)) if len(dd_init) > 0 else 0.0
-
-    # Chỉ bỏ phiếu dịch chuyển khi vùng chồng lấn thực sự chưa khớp (< 50%) — ví dụ ảnh không RTK
-    both_rtk = (frame_prev.rtk_fix_flag == 50) and (frame_curr.rtk_fix_flag == 50)
     if ov_rate < 0.50 and len(ov_pts) >= 6:
-        # Nếu cả 2 ảnh đều có RTK Fix + Jacobian chuẩn, giới hạn bán kính tìm kiếm < 0.65 * px_step (cấm nhảy cột!)
-        search_r = (0.65 * px_step) if (both_rtk and calibrated_linear_jacobian is not None) else max(2.2 * px_step, 180.0)
-        votes: List[np.ndarray] = []
-        near_lists = kt_prev.query_ball_point(ov_pts, r=search_r)
-        for j, nbrs in enumerate(near_lists):
-            for idx_p in nbrs:
-                votes.append(c_prev[idx_p] - ov_pts[j])
-        if votes:
-            v_arr = np.asarray(votes, dtype=np.float64)
-            bin_sz = max(6.0, 0.10 * px_step)
-            keys = np.round(v_arr / bin_sz).astype(int)
-            uniq, counts = np.unique(keys, axis=0, return_counts=True)
-            best_bin = uniq[int(np.argmax(counts))]
-            in_bin = np.all(keys == best_bin, axis=1)
-            shift_px = np.median(v_arr[in_bin], axis=0)
-            S_shift = np.array([[1.0, 0.0, shift_px[0]], [0.0, 1.0, shift_px[1]], [0.0, 0.0, 1.0]])
-            T0 = S_shift @ T0
-            c_curr_in_prev = project_points_homography(c_curr, T0)
+        search_r = (0.65 * px_step) if both_rtk_cal else max(2.2 * px_step, 180.0)
+        t0 = _refine_t0_by_shift_voting(t0, c_prev, ov_pts, kt_prev, px_step, search_r)
+        c_curr_in_prev = project_points_homography(c_curr, t0)
 
-    # Ghép cặp 1-đối-1 hai chiều giữa c_curr_in_prev và c_prev
-    dd_m, ii_m = kt_prev.query(c_curr_in_prev, k=1, distance_upper_bound=gate_px)
-    best_prev_map: Dict[int, Tuple[int, float]] = {}
-    for curr_i, (dist, prev_i) in enumerate(zip(dd_m, ii_m)):
-        if not np.isfinite(dist) or prev_i >= len(c_prev):
-            continue
-        if prev_i not in best_prev_map or dist < best_prev_map[prev_i][1]:
-            best_prev_map[int(prev_i)] = (int(curr_i), float(dist))
-
+    best_prev_map = _match_interframe_centers_mutual(c_curr_in_prev, c_prev, kt_prev, gate_px)
     if len(best_prev_map) < 6:
-        return T0, len(best_prev_map), float("inf")
+        return t0, len(best_prev_map), float("inf")
 
     src_m = np.array([c_curr[ci] for ci, _ in best_prev_map.values()], dtype=np.float64)
     dst_m = np.array([c_prev[pi] for pi in best_prev_map.keys()], dtype=np.float64)
-    ransac_thr = max(6.0, 0.12 * px_step)
-
-    if model == "4dof_similarity":
-        M, mask = cv2.estimateAffinePartial2D(
-            src_m, dst_m, method=cv2.RANSAC, ransacReprojThreshold=ransac_thr, maxIters=3000, confidence=0.995
-        )
-        if M is None or mask is None:
-            return T0, 0, float("inf")
-        T_est = np.vstack([M.astype(np.float64), np.array([[0.0, 0.0, 1.0]])])
-        inl = mask.ravel() == 1
-    elif model == "6dof_affine":
-        M, mask = cv2.estimateAffine2D(
-            src_m, dst_m, method=cv2.RANSAC, ransacReprojThreshold=ransac_thr, maxIters=3000, confidence=0.995
-        )
-        if M is None or mask is None:
-            return T0, 0, float("inf")
-        T_est = np.vstack([M.astype(np.float64), np.array([[0.0, 0.0, 1.0]])])
-        inl = mask.ravel() == 1
-    elif model == "8dof_homography":
-        H_est, mask = cv2.findHomography(
-            src_m, dst_m, method=cv2.RANSAC, ransacReprojThreshold=ransac_thr, maxIters=3000, confidence=0.995
-        )
-        if H_est is None or mask is None:
-            return T0, 0, float("inf")
-        T_est = H_est.astype(np.float64)
-        if abs(T_est[2, 2]) > 1e-12:
-            T_est = T_est / T_est[2, 2]
-        inl = mask.ravel() == 1
-    else:
-        raise ValueError(f"Inter-frame model không hợp lệ: {model}")
-
-    n_inl = int(inl.sum())
-    if n_inl < 4:
-        return T0, n_inl, float("inf")
-
-    proj_in = project_points_homography(src_m[inl], T_est)
-    rmse_px = float(np.sqrt(np.mean(np.sum((proj_in - dst_m[inl]) ** 2, axis=1))))
-    return T_est, n_inl, rmse_px
+    return _fit_interframe_ransac(src_m, dst_m, t0, model, max(6.0, 0.12 * px_step))
 
 
 def _clamp_affine_to_rtk_radius(
-    A_px_to_utm: np.ndarray,
+    a_px_to_utm: np.ndarray,
     rgb_size: Tuple[int, int],
     rtk_predicted_center_utm: np.ndarray,
     rtk_fix_flag: int,
@@ -1532,16 +1608,16 @@ def _clamp_affine_to_rtk_radius(
     Kẹp cứng tâm bức ảnh sau nội suy vào bán kính sai số RTK (±10 cm khi `rtk_fix_flag == 50`).
     """
     img_center = np.array([[rgb_size[0] / 2.0, rgb_size[1] / 2.0]], dtype=np.float64)
-    proj_center = project_points_homography(img_center, A_px_to_utm)[0]
+    proj_center = project_points_homography(img_center, a_px_to_utm)[0]
     diff = proj_center - rtk_predicted_center_utm
     drift_m = float(np.linalg.norm(diff))
 
     if rtk_fix_flag == 50 and drift_m > rtk_clamp_radius_m and drift_m > 1e-9:
         clamped_center = rtk_predicted_center_utm + (diff / drift_m) * rtk_clamp_radius_m
         shift = clamped_center - proj_center
-        return _apply_utm_translation(A_px_to_utm, float(shift[0]), float(shift[1])), True, drift_m
+        return _apply_utm_translation(a_px_to_utm, float(shift[0]), float(shift[1])), True, drift_m
 
-    return A_px_to_utm.copy(), False, drift_m
+    return a_px_to_utm.copy(), False, drift_m
 
 
 # =============================================================================
@@ -1633,7 +1709,7 @@ def compute_negative_space_qc(
     proj_centers_utm: np.ndarray,
     centers_px: np.ndarray,
     clean_mask: np.ndarray,
-    H_px_to_utm: np.ndarray,
+    h_px_to_utm: np.ndarray,
     rgb_size: Tuple[int, int],
     grid_index: SpatialGridIndex,
     plant_code: str,
@@ -1663,10 +1739,10 @@ def compute_negative_space_qc(
         return 0.0, 0.0
 
     du, dv = PLANT_DEFAULT_SPACING.get(plant_code.upper(), (1.05, 2.05))
-    sp_short, sp_long = min(du, dv), max(du, dv)
+    sp_short, _ = min(du, dv), max(du, dv)
     tol_m = 0.48 * sp_short
 
-    img_ctr_utm = project_points_homography(np.array([[w_im / 2.0, h_im / 2.0]]), H_px_to_utm)[0]
+    img_ctr_utm = project_points_homography(np.array([[w_im / 2.0, h_im / 2.0]]), h_px_to_utm)[0]
     local_gpkg = grid_index.get_candidates_in_radius(
         plant_code, float(img_ctr_utm[0]), float(img_ctr_utm[1]), radius_m=32.0
     )
@@ -1700,7 +1776,7 @@ def compute_negative_space_qc(
         [[mx2, my2], [w_im - mx2, my2], [w_im - mx2, h_im - my2], [mx2, h_im - my2]],
         dtype=np.float64,
     )
-    fov_quad = project_points_homography(fov_core_px, H_px_to_utm)
+    fov_quad = project_points_homography(fov_core_px, h_px_to_utm)
     in_core = _points_in_convex_quad(g_pts, fov_quad)
     g_in_core = g_pts[in_core]
     if len(g_in_core) < 6:
@@ -1712,8 +1788,104 @@ def compute_negative_space_qc(
     return aisle_intrusion_rate, gpkg_hole_rate
 
 
+def _eval_negative_space_shift(
+    shift_vec: np.ndarray,
+    p_in: np.ndarray,
+    p_all_clean: np.ndarray,
+    g_pts: np.ndarray,
+    kt_g: cKDTree,
+    base_fov_corners: np.ndarray,
+    axes_spacing: Tuple[np.ndarray, np.ndarray, float, float, float, float],
+    farm_bounds: Tuple[float, float, float, float],
+) -> Tuple[float, float, float, np.ndarray]:
+    axis_short, axis_long, sp_short, sp_long, tol_m, r_cell = axes_spacing
+    pb_minx, pb_miny, pb_maxx, pb_maxy = farm_bounds
+
+    p_in_s = p_in + shift_vec[None, :]
+    dd0, ii0 = kt_g.query(p_in_s, k=1)
+    diffs0 = g_pts[ii0] - p_in_s
+    ds = np.abs(diffs0 @ axis_short)
+    dl = np.abs(diffs0 @ axis_long)
+    in_cell = (ds <= 0.49 * sp_short) & (dl <= 0.49 * sp_long) & (dd0 <= r_cell)
+    sub_delta = np.zeros(2, dtype=np.float64)
+    if int(np.sum(in_cell)) >= 6:
+        sub_delta = np.median(diffs0[in_cell], axis=0)
+        s_comp = float(np.clip(sub_delta @ axis_short, -0.48 * sp_short, 0.48 * sp_short))
+        l_comp = float(np.clip(sub_delta @ axis_long, -0.48 * sp_long, 0.48 * sp_long))
+        sub_delta = s_comp * axis_short + l_comp * axis_long
+    total_shift = shift_vec + sub_delta
+
+    p_in_f = p_in + total_shift[None, :]
+    in_farm = (
+        (p_in_f[:, 0] >= pb_minx - 1.5)
+        & (p_in_f[:, 0] <= pb_maxx + 1.5)
+        & (p_in_f[:, 1] >= pb_miny - 1.5)
+        & (p_in_f[:, 1] <= pb_maxy + 1.5)
+    )
+    p_eval = p_in_f[in_farm]
+    if len(p_eval) < 6:
+        return 1.0, 1.0, 1.0, total_shift
+
+    dd_f, _ = kt_g.query(p_eval, k=1)
+    intr = float(np.mean(dd_f > tol_m))
+    med_d = float(np.median(dd_f[dd_f <= tol_m])) if np.any(dd_f <= tol_m) else tol_m
+
+    fov_quad = base_fov_corners + total_shift[None, :]
+    g_core = g_pts[_points_in_convex_quad(g_pts, fov_quad)]
+    if len(g_core) >= 6:
+        kt_d = cKDTree(p_all_clean + total_shift[None, :])
+        dd_r, _ = kt_d.query(g_core, k=1)
+        hole = float(np.mean(dd_r > tol_m))
+    else:
+        hole = 0.0
+    return intr, hole, med_d, total_shift
+
+
+def _search_best_lattice_shift(
+    eval_fn: Any,
+    base_bad: float,
+    med0: float,
+    shift0: np.ndarray,
+    tol_m: float,
+    axis_cross: np.ndarray,
+    sp_cross: float,
+    axis_along: np.ndarray,
+    sp_along: float,
+    min_gain_cross: float,
+    min_gain_along: float,
+) -> Tuple[Tuple[int, int], np.ndarray]:
+    best_k = (0, 0)
+    best_shift = shift0
+    best_obj = base_bad + 0.06 * (med0 / max(tol_m, 1e-3))
+
+    grid_offsets = [
+        (kc, ka)
+        for kc in (-2, -1, 0, 1, 2)
+        for ka in (-1, 0, 1)
+        if kc != 0 or ka != 0
+    ]
+    for k_cross, k_along in grid_offsets:
+        cand_vec = k_cross * sp_cross * axis_cross + k_along * sp_along * axis_along
+        intr_k, hole_k, med_k, tot_shift = eval_fn(cand_vec)
+        bad_k = intr_k + hole_k
+        req_gain = min_gain_along if k_along != 0 else min_gain_cross
+        if (base_bad - bad_k) < req_gain:
+            continue
+        obj_k = (
+            bad_k
+            + 0.06 * (med_k / max(tol_m, 1e-3))
+            + 0.015 * (k_cross * k_cross)
+            + 0.06 * (k_along * k_along)
+        )
+        if obj_k < best_obj:
+            best_obj = obj_k
+            best_k = (int(k_cross), int(k_along))
+            best_shift = tot_shift
+    return best_k, best_shift
+
+
 def _refine_lattice_negative_space_shift(
-    H_init: np.ndarray,
+    h_init: np.ndarray,
     centers_px: np.ndarray,
     clean_mask: np.ndarray,
     rgb_size: Tuple[int, int],
@@ -1732,17 +1904,16 @@ def _refine_lattice_negative_space_shift(
          đồng thời bảo vệ tuyệt đối chỉ số cột của Bước 1–2 trên trục Along-Track (`min_gain_along = 0.28` —
          chỉ cho phép dịch khi gặp khe đường/ranh giới Block thực sự, triệt tiêu nhảy cột ngẫu nhiên!).
     """
-    n_clean = int(np.sum(clean_mask))
-    if n_clean < 10:
-        return H_init, (0, 0)
+    if int(np.sum(clean_mask)) < 10:
+        return h_init, (0, 0)
 
     w_im, h_im = float(rgb_size[0]), float(rgb_size[1])
-    img_ctr_utm = project_points_homography(np.array([[w_im / 2.0, h_im / 2.0]]), H_init)[0]
+    img_ctr_utm = project_points_homography(np.array([[w_im / 2.0, h_im / 2.0]]), h_init)[0]
     local_gpkg = grid_index.get_candidates_in_radius(
         plant_code, float(img_ctr_utm[0]), float(img_ctr_utm[1]), radius_m=32.0
     )
     if len(local_gpkg) < 12:
-        return H_init, (0, 0)
+        return h_init, (0, 0)
 
     du, dv = PLANT_DEFAULT_SPACING.get(plant_code.upper(), (1.05, 2.05))
     sp_short, sp_long = min(du, dv), max(du, dv)
@@ -1752,24 +1923,18 @@ def _refine_lattice_negative_space_shift(
     g_pts = np.array([c.centroid_utm for c in local_gpkg], dtype=np.float64)
     ang_g = _estimate_lattice_axis_angle(g_pts, sp_short)
     if ang_g is None:
-        return H_init, (0, 0)
+        return h_init, (0, 0)
     axis_short = np.array([math.cos(ang_g), math.sin(ang_g)], dtype=np.float64)
     axis_long = np.array([-axis_short[1], axis_short[0]], dtype=np.float64)
 
-    # Phân định trục Cross-Track (qua lối đi) và trục Along-Track (dọc cột tuần hoàn theo chiều bay)
     if flight_dir_utm is not None and float(np.linalg.norm(flight_dir_utm)) > 1e-6:
         f_unit = flight_dir_utm / float(np.linalg.norm(flight_dir_utm))
         short_is_along = abs(float(np.dot(axis_short, f_unit))) >= abs(float(np.dot(axis_long, f_unit)))
     else:
-        # Mặc định: với TN19 (du > dv) trục ngắn là Cross-Track; với TNDL/TT12/BIM2 (du < dv) trục ngắn là Along-Track
         short_is_along = du < dv
 
-    if short_is_along:
-        axis_along, sp_along = axis_short, sp_short
-        axis_cross, sp_cross = axis_long, sp_long
-    else:
-        axis_along, sp_along = axis_long, sp_long
-        axis_cross, sp_cross = axis_short, sp_short
+    axis_along, sp_along = (axis_short, sp_short) if short_is_along else (axis_long, sp_long)
+    axis_cross, sp_cross = (axis_long, sp_long) if short_is_along else (axis_short, sp_short)
 
     mx, my = 0.08 * w_im, 0.08 * h_im
     inside_det = (
@@ -1780,15 +1945,19 @@ def _refine_lattice_negative_space_shift(
         & (centers_px[:, 1] <= h_im - my)
     )
     if int(np.sum(inside_det)) < 8:
-        return H_init, (0, 0)
+        return h_init, (0, 0)
 
-    p_all_clean = project_points_homography(centers_px[clean_mask], H_init)
-    p_in = project_points_homography(centers_px[inside_det], H_init)
+    p_all_clean = project_points_homography(centers_px[clean_mask], h_init)
+    p_in = project_points_homography(centers_px[inside_det], h_init)
 
     pdata = grid_index._get_plant(plant_code)
     farm_pts = np.array([c.centroid_utm for c in pdata.candidates], dtype=np.float64)
-    pb_minx, pb_miny = float(farm_pts[:, 0].min()), float(farm_pts[:, 1].min())
-    pb_maxx, pb_maxy = float(farm_pts[:, 0].max()), float(farm_pts[:, 1].max())
+    farm_bounds = (
+        float(farm_pts[:, 0].min()),
+        float(farm_pts[:, 1].min()),
+        float(farm_pts[:, 0].max()),
+        float(farm_pts[:, 1].max()),
+    )
 
     kt_g = cKDTree(g_pts)
     mx2, my2 = 0.12 * w_im, 0.12 * h_im
@@ -1796,98 +1965,100 @@ def _refine_lattice_negative_space_shift(
         [[mx2, my2], [w_im - mx2, my2], [w_im - mx2, h_im - my2], [mx2, h_im - my2]],
         dtype=np.float64,
     )
-    base_fov_corners = project_points_homography(fov_core_px, H_init)
+    base_fov_corners = project_points_homography(fov_core_px, h_init)
+    axes_spacing = (axis_short, axis_long, sp_short, sp_long, tol_m, r_cell)
 
-    def _eval_shift(shift_vec: np.ndarray) -> Tuple[float, float, float, np.ndarray]:
-        p_in_s = p_in + shift_vec[None, :]
-        dd0, ii0 = kt_g.query(p_in_s, k=1)
-        diffs0 = g_pts[ii0] - p_in_s
-        ds = np.abs(diffs0 @ axis_short)
-        dl = np.abs(diffs0 @ axis_long)
-        in_cell = (ds <= 0.49 * sp_short) & (dl <= 0.49 * sp_long) & (dd0 <= r_cell)
-        sub_delta = np.zeros(2, dtype=np.float64)
-        if int(np.sum(in_cell)) >= 6:
-            sub_delta = np.median(diffs0[in_cell], axis=0)
-            s_comp = float(np.clip(sub_delta @ axis_short, -0.48 * sp_short, 0.48 * sp_short))
-            l_comp = float(np.clip(sub_delta @ axis_long, -0.48 * sp_long, 0.48 * sp_long))
-            sub_delta = s_comp * axis_short + l_comp * axis_long
-        total_shift = shift_vec + sub_delta
-
-        p_in_f = p_in + total_shift[None, :]
-        in_farm = (
-            (p_in_f[:, 0] >= pb_minx - 1.5)
-            & (p_in_f[:, 0] <= pb_maxx + 1.5)
-            & (p_in_f[:, 1] >= pb_miny - 1.5)
-            & (p_in_f[:, 1] <= pb_maxy + 1.5)
+    def _eval_shift(sv: np.ndarray) -> Tuple[float, float, float, np.ndarray]:
+        return _eval_negative_space_shift(
+            sv, p_in, p_all_clean, g_pts, kt_g, base_fov_corners, axes_spacing, farm_bounds
         )
-        p_eval = p_in_f[in_farm]
-        if len(p_eval) < 6:
-            return 1.0, 1.0, 1.0, total_shift
-
-        dd_f, _ = kt_g.query(p_eval, k=1)
-        intr = float(np.mean(dd_f > tol_m))
-        med_d = float(np.median(dd_f[dd_f <= tol_m])) if np.any(dd_f <= tol_m) else tol_m
-
-        fov_quad = base_fov_corners + total_shift[None, :]
-        g_core = g_pts[_points_in_convex_quad(g_pts, fov_quad)]
-        if len(g_core) >= 6:
-            kt_d = cKDTree(p_all_clean + total_shift[None, :])
-            dd_r, _ = kt_d.query(g_core, k=1)
-            hole = float(np.mean(dd_r > tol_m))
-        else:
-            hole = 0.0
-        return intr, hole, med_d, total_shift
 
     dd_raw, _ = kt_g.query(p_in, k=1)
     raw_intr = float(np.mean(dd_raw > tol_m))
-
     intr0, hole0, med0, shift0 = _eval_shift(np.zeros(2, dtype=np.float64))
     base_bad = intr0 + hole0
 
-    # Nếu vị trí (0, 0) đã cực sạch (< 0.14 tổng xâm lấn + lỗ hổng) -> chỉ căn pha nội ô khi cần
     if base_bad < 0.14:
         if raw_intr - intr0 >= 0.18:
-            return _apply_utm_translation(H_init, float(shift0[0]), float(shift0[1])), (0, 0)
-        return H_init, (0, 0)
+            return _apply_utm_translation(h_init, float(shift0[0]), float(shift0[1])), (0, 0)
+        return h_init, (0, 0)
 
-    best_k = (0, 0)  # (k_cross, k_along)
-    best_shift = shift0
-    best_obj = base_bad + 0.06 * (med0 / max(tol_m, 1e-3))
-
-    for k_cross in (-2, -1, 0, 1, 2):
-        for k_along in (-1, 0, 1):
-            if k_cross == 0 and k_along == 0:
-                continue
-            cand_vec = k_cross * sp_cross * axis_cross + k_along * sp_along * axis_along
-            intr_k, hole_k, med_k, tot_shift = _eval_shift(cand_vec)
-            bad_k = intr_k + hole_k
-            req_gain = min_gain_along if k_along != 0 else min_gain_cross
-            if (base_bad - bad_k) < req_gain:
-                continue
-            obj_k = bad_k + 0.06 * (med_k / max(tol_m, 1e-3)) + 0.015 * (k_cross * k_cross) + 0.06 * (k_along * k_along)
-            if obj_k < best_obj:
-                best_obj = obj_k
-                best_k = (int(k_cross), int(k_along))
-                best_shift = tot_shift
-
+    best_k, best_shift = _search_best_lattice_shift(
+        _eval_shift, base_bad, med0, shift0, tol_m, axis_cross, sp_cross, axis_along, sp_along, min_gain_cross, min_gain_along
+    )
     if best_k != (0, 0):
-        return _apply_utm_translation(H_init, float(best_shift[0]), float(best_shift[1])), best_k
+        return _apply_utm_translation(h_init, float(best_shift[0]), float(best_shift[1])), best_k
     if raw_intr - intr0 >= 0.18:
-        return _apply_utm_translation(H_init, float(shift0[0]), float(shift0[1])), (0, 0)
-    return H_init, (0, 0)
+        return _apply_utm_translation(h_init, float(shift0[0]), float(shift0[1])), (0, 0)
+    return h_init, (0, 0)
+
+
+def _count_pair_id_agreement(
+    f_prev: StripFrameInput,
+    f_curr: StripFrameInput,
+    r_prev: FrameHomographyResult,
+    r_curr: FrameHomographyResult,
+    t_mat: np.ndarray,
+    grid_index: SpatialGridIndex,
+    plant_code: str,
+    snap_r: float,
+) -> Tuple[int, int]:
+    if len(f_prev.panel_obbs_px) < 6 or len(f_curr.panel_obbs_px) < 6:
+        return 0, 0
+    m_prev = (
+        r_prev.clean_panel_mask
+        if r_prev.clean_panel_mask is not None
+        else filter_clean_panel_obbs(f_prev.panel_obbs_px, f_prev.panel_confs)
+    )
+    m_curr = (
+        r_curr.clean_panel_mask
+        if r_curr.clean_panel_mask is not None
+        else filter_clean_panel_obbs(f_curr.panel_obbs_px, f_curr.panel_confs)
+    )
+    idx_prev = np.nonzero(m_prev)[0]
+    idx_curr = np.nonzero(m_curr)[0]
+    if len(idx_prev) < 6 or len(idx_curr) < 6:
+        return 0, 0
+
+    c_prev_px = f_prev.panel_obbs_px[idx_prev].mean(axis=1)
+    c_curr_px = f_curr.panel_obbs_px[idx_curr].mean(axis=1)
+    warped_curr_px = project_points_homography(c_curr_px, t_mat)
+
+    kt_p = cKDTree(c_prev_px)
+    dd_self, _ = kt_p.query(c_prev_px, k=2)
+    px_tol = 0.35 * float(np.median(dd_self[:, 1]))
+    dd_match, ii_match = kt_p.query(warped_curr_px, k=1, distance_upper_bound=px_tol)
+
+    n_pairs = 0
+    n_agree = 0
+    for loc_c, (d_px, loc_p) in enumerate(zip(dd_match, ii_match)):
+        if not np.isfinite(d_px) or loc_p >= len(idx_prev):
+            continue
+        u_prev = r_prev.refined_panel_centers_utm[int(idx_prev[loc_p])]
+        u_curr = r_curr.refined_panel_centers_utm[int(idx_curr[loc_c])]
+        cands_p = grid_index.get_candidates_in_radius(plant_code, float(u_prev[0]), float(u_prev[1]), radius_m=snap_r)
+        cands_c = grid_index.get_candidates_in_radius(plant_code, float(u_curr[0]), float(u_curr[1]), radius_m=snap_r)
+        if not cands_p or not cands_c:
+            continue
+        id_p = min(cands_p, key=lambda c, up=u_prev: math.hypot(c.centroid_utm[0] - up[0], c.centroid_utm[1] - up[1])).module_id
+        id_c = min(cands_c, key=lambda c, uc=u_curr: math.hypot(c.centroid_utm[0] - uc[0], c.centroid_utm[1] - uc[1])).module_id
+        n_pairs += 1
+        if id_p == id_c:
+            n_agree += 1
+    return n_pairs, n_agree
 
 
 def compute_cross_frame_id_agreement(
     frames: Sequence[StripFrameInput],
     frame_results: Sequence[FrameHomographyResult],
-    T_curr_to_prev: Dict[int, np.ndarray],
+    t_curr_to_prev: Dict[int, np.ndarray],
     grid_index: SpatialGridIndex,
     plant_code: str,
 ) -> float:
     """
     Kiểm định nhất quán không cần nhãn (Label-Free Cross-Frame ID Consensus):
     Với mỗi cặp khung ảnh liên tiếp (t-1, t) chồng lấp 70-80%, ánh xạ tâm tấm pin sạch ở khung t
-    sang tọa độ pixel khung t-1 bằng phép biến đổi liên khung `T_curr_to_prev[t]` (độc lập với `.gpkg`)
+    sang tọa độ pixel khung t-1 bằng phép biến đổi liên khung `t_curr_to_prev[t]` (độc lập với `.gpkg`)
     để xác định đúng cùng 1 tấm pin vật lý; sau đó kiểm tra xem phép chiếu của khung t-1 và khung t
     có gán ra CÙNG MỘT `module_id` trong `.gpkg` hay không.
     """
@@ -1897,62 +2068,127 @@ def compute_cross_frame_id_agreement(
     n_agree = 0
 
     for t in range(1, len(frames)):
-        if t not in T_curr_to_prev:
+        if t not in t_curr_to_prev:
             continue
-        f_prev, f_curr = frames[t - 1], frames[t]
-        r_prev, r_curr = frame_results[t - 1], frame_results[t]
-        if len(f_prev.panel_obbs_px) < 6 or len(f_curr.panel_obbs_px) < 6:
-            continue
-
-        m_prev = (
-            r_prev.clean_panel_mask
-            if r_prev.clean_panel_mask is not None
-            else filter_clean_panel_obbs(f_prev.panel_obbs_px, f_prev.panel_confs)
+        dp, da = _count_pair_id_agreement(
+            frames[t - 1], frames[t], frame_results[t - 1], frame_results[t], t_curr_to_prev[t], grid_index, plant_code, snap_r
         )
-        m_curr = (
-            r_curr.clean_panel_mask
-            if r_curr.clean_panel_mask is not None
-            else filter_clean_panel_obbs(f_curr.panel_obbs_px, f_curr.panel_confs)
-        )
-        idx_prev = np.where(m_prev)[0]
-        idx_curr = np.where(m_curr)[0]
-        if len(idx_prev) < 6 or len(idx_curr) < 6:
-            continue
-
-        c_prev_px = f_prev.panel_obbs_px[idx_prev].mean(axis=1)
-        c_curr_px = f_curr.panel_obbs_px[idx_curr].mean(axis=1)
-        warped_curr_px = project_points_homography(c_curr_px, T_curr_to_prev[t])
-
-        kt_p = cKDTree(c_prev_px)
-        dd_self, _ = kt_p.query(c_prev_px, k=2)
-        px_tol = 0.35 * float(np.median(dd_self[:, 1]))
-        dd_match, ii_match = kt_p.query(warped_curr_px, k=1, distance_upper_bound=px_tol)
-
-        for loc_c, (d_px, loc_p) in enumerate(zip(dd_match, ii_match)):
-            if not np.isfinite(d_px) or loc_p >= len(idx_prev):
-                continue
-            i_prev = int(idx_prev[loc_p])
-            i_curr = int(idx_curr[loc_c])
-            u_prev = r_prev.refined_panel_centers_utm[i_prev]
-            u_curr = r_curr.refined_panel_centers_utm[i_curr]
-            cands_p = grid_index.get_candidates_in_radius(plant_code, float(u_prev[0]), float(u_prev[1]), radius_m=snap_r)
-            cands_c = grid_index.get_candidates_in_radius(plant_code, float(u_curr[0]), float(u_curr[1]), radius_m=snap_r)
-            if not cands_p or not cands_c:
-                continue
-            id_p = min(cands_p, key=lambda c: math.hypot(c.centroid_utm[0] - u_prev[0], c.centroid_utm[1] - u_prev[1])).module_id
-            id_c = min(cands_c, key=lambda c: math.hypot(c.centroid_utm[0] - u_curr[0], c.centroid_utm[1] - u_curr[1])).module_id
-            n_pairs += 1
-            if id_p == id_c:
-                n_agree += 1
+        n_pairs += dp
+        n_agree += da
 
     if n_pairs == 0:
         return 100.0
     return 100.0 * float(n_agree) / float(n_pairs)
 
 
+def _prealign_stage1_yaw(
+    h_stage1: np.ndarray,
+    centers_px: np.ndarray,
+    ctrl_indices: np.ndarray,
+    rgb_size: Tuple[int, int],
+    grid_index: SpatialGridIndex,
+    plant_code: str,
+    min_sp: float,
+) -> np.ndarray:
+    w_im, h_im = float(rgb_size[0]), float(rgb_size[1])
+    img_ctr_utm = project_points_homography(np.array([[w_im / 2.0, h_im / 2.0]]), h_stage1)[0]
+    local_gpkg = grid_index.get_candidates_in_radius(plant_code, float(img_ctr_utm[0]), float(img_ctr_utm[1]), radius_m=22.0)
+    if len(local_gpkg) < 12 or len(ctrl_indices) < 12:
+        return h_stage1
+    g_pts = np.array([c.centroid_utm for c in local_gpkg], dtype=np.float64)
+    p_pts = project_points_homography(centers_px[ctrl_indices], h_stage1)
+    ang_d = _estimate_lattice_axis_angle(p_pts, min_sp)
+    ang_g = _estimate_lattice_axis_angle(g_pts, min_sp)
+    if ang_d is None or ang_g is None:
+        return h_stage1
+    dth = (ang_g - ang_d + math.pi / 2.0) % math.pi - math.pi / 2.0
+    if abs(dth) <= math.radians(6.0):
+        return _apply_rotation_around_utm_point(h_stage1, img_ctr_utm, dth)
+    return h_stage1
+
+
+def _gather_control_pairs_for_frame(
+    h_curr: np.ndarray,
+    centers_px: np.ndarray,
+    obbs: np.ndarray,
+    ctrl_indices: np.ndarray,
+    grid_index: SpatialGridIndex,
+    plant_code: str,
+    radius_m: float,
+    include_corners: bool,
+) -> Tuple[np.ndarray, np.ndarray]:
+    proj_c_curr = project_points_homography(centers_px, h_curr)
+    best_by_mod: Dict[str, Tuple[int, ModuleCandidate, float]] = {}
+    for i in ctrl_indices:
+        x_u, y_u = float(proj_c_curr[i, 0]), float(proj_c_curr[i, 1])
+        cands = grid_index.get_candidates_in_radius(plant_code, x_u, y_u, radius_m=radius_m)
+        if not cands:
+            continue
+        best_c = min(cands, key=lambda c, xu=x_u, yu=y_u: math.hypot(c.centroid_utm[0] - xu, c.centroid_utm[1] - yu))
+        dist = math.hypot(best_c.centroid_utm[0] - x_u, best_c.centroid_utm[1] - y_u)
+        if best_c.module_id not in best_by_mod or dist < best_by_mod[best_c.module_id][2]:
+            best_by_mod[best_c.module_id] = (int(i), best_c, dist)
+
+    src_l: List[np.ndarray] = []
+    dst_l: List[np.ndarray] = []
+    add_c = include_corners or (len(best_by_mod) < 12)
+    for det_i, cand, _ in best_by_mod.values():
+        src_l.append(centers_px[det_i])
+        dst_l.append(np.asarray(cand.centroid_utm, dtype=np.float64))
+        if add_c and cand.corners_utm.shape == (4, 2):
+            ord_px = _order_obb_corners_to_utm_reference(obbs[det_i], h_curr, cand.corners_utm)
+            for k in range(4):
+                src_l.append(ord_px[k])
+                dst_l.append(cand.corners_utm[k])
+    if not src_l:
+        return np.empty((0, 2), dtype=np.float64), np.empty((0, 2), dtype=np.float64)
+    return np.asarray(src_l, dtype=np.float64), np.asarray(dst_l, dtype=np.float64)
+
+
+def _fit_stage3_local_homography(
+    h_stage1: np.ndarray,
+    src_arr: np.ndarray,
+    dst_arr: np.ndarray,
+    rgb_size: Tuple[int, int],
+    ransac_reproj_threshold_m: float,
+) -> Tuple[np.ndarray, HomographyFitDiagnostics]:
+    if len(src_arr) < 4:
+        h_local = h_stage1.copy()
+        diag = HomographyFitDiagnostics(
+            H=h_local,
+            inlier_mask=np.zeros(0, dtype=bool),
+            n_correspondences=len(src_arr),
+            n_inliers=0,
+            inlier_rmse_m=float("inf"),
+            cond_raw_utm=1.0,
+            cond_hartley=1.0,
+            cond_ratio_improvement=1.0,
+        )
+        return h_local, diag
+
+    diag = estimate_homography_hartley_ransac(
+        src_arr,
+        dst_arr,
+        reproj_threshold_m=min(ransac_reproj_threshold_m, 0.16),
+        max_iters=1000,
+        refine_nonlinear=True,
+        seed=42,
+    )
+    h_local = diag.H
+    w_im, h_im = float(rgb_size[0]), float(rgb_size[1])
+    im_corners = np.array([[0.0, 0.0], [w_im, 0.0], [w_im, h_im], [0.0, h_im]], dtype=np.float64)
+    c_shift = np.linalg.norm(
+        project_points_homography(im_corners, h_local) - project_points_homography(im_corners, h_stage1),
+        axis=1,
+    )
+    if diag.n_inliers < 6 or float(np.max(c_shift)) > 2.0:
+        h_local = h_stage1.copy()
+    return h_local, diag
+
+
 def refine_frame_hartley_dlt_and_mass_spring(
     frame: StripFrameInput,
-    A_init_px_to_utm: np.ndarray,
+    a_init_px_to_utm: np.ndarray,
     grid_index: SpatialGridIndex,
     plant_code: str,
     control_mask: Optional[np.ndarray] = None,
@@ -1970,7 +2206,7 @@ def refine_frame_hartley_dlt_and_mass_spring(
     np.ndarray,
 ]:
     """
-    Bước 3: Từ ma trận khởi tạo `A_init_px_to_utm` (từ Bước 2 đã khóa chính xác cột pin):
+    Bước 3: Từ ma trận khởi tạo `a_init_px_to_utm` (từ Bước 2 đã khóa chính xác cột pin):
       1. Tra cứu ứng viên `.gpkg` qua `spatial_grid_index.get_candidates_in_radius(r=0.524m)`.
       2. Lập cặp tương ứng (pixel <-> UTM) trên tập kiểm soát `control_mask` (cho phép chừa lại
          Independent Check Points khi kiểm định học thuật!).
@@ -1989,7 +2225,7 @@ def refine_frame_hartley_dlt_and_mass_spring(
         empty_c = np.empty((0, 2), dtype=np.float64)
         empty_b = np.empty((0, 4, 2), dtype=np.float64)
         dummy_diag = HomographyFitDiagnostics(
-            H=A_init_px_to_utm.copy(),
+            H=a_init_px_to_utm.copy(),
             inlier_mask=np.zeros(0, dtype=bool),
             n_correspondences=0,
             n_inliers=0,
@@ -1998,7 +2234,7 @@ def refine_frame_hartley_dlt_and_mass_spring(
             cond_hartley=1.0,
             cond_ratio_improvement=1.0,
         )
-        return A_init_px_to_utm.copy(), dummy_diag, empty_c, empty_b, empty_c, empty_b
+        return a_init_px_to_utm.copy(), dummy_diag, empty_c, empty_b, empty_c, empty_b
 
     centers_px = obbs.mean(axis=1)
     clean_mask = filter_clean_panel_obbs(obbs, frame.panel_confs)
@@ -2006,36 +2242,17 @@ def refine_frame_hartley_dlt_and_mass_spring(
     r_stage1 = min(float(match_radius_m), 0.49 * min(du, dv))
     r_stage2 = min(0.36, 0.38 * min(du, dv))
 
-    if control_mask is None:
-        ctrl_indices = np.where(clean_mask)[0]
-    else:
-        ctrl_indices = np.where(np.asarray(control_mask, dtype=bool) & clean_mask)[0]
+    ctrl_indices = (
+        np.nonzero(clean_mask)[0]
+        if control_mask is None
+        else np.nonzero(np.asarray(control_mask, dtype=bool) & clean_mask)[0]
+    )
 
-    # Tiền căn chỉnh góc lệch xoay nhỏ (±6°) giữa Bước 2 và hướng lưới GPKG cục bộ
-    # để triệt tiêu độ trôi góc nhỏ còn sót ở vùng giữa dải bay trước khi ghép cặp Stage 3a!
-    H_stage1 = A_init_px_to_utm.copy()
-    w_im, h_im = float(frame.rgb_size[0]), float(frame.rgb_size[1])
-    img_ctr_utm = project_points_homography(np.array([[w_im / 2.0, h_im / 2.0]]), H_stage1)[0]
-    local_gpkg = grid_index.get_candidates_in_radius(plant_code, float(img_ctr_utm[0]), float(img_ctr_utm[1]), radius_m=22.0)
-    if len(local_gpkg) >= 12 and len(ctrl_indices) >= 12:
-        g_pts = np.array([c.centroid_utm for c in local_gpkg], dtype=np.float64)
-        p_pts = project_points_homography(centers_px[ctrl_indices], H_stage1)
-        ang_d = _estimate_lattice_axis_angle(p_pts, min(du, dv))
-        ang_g = _estimate_lattice_axis_angle(g_pts, min(du, dv))
-        if ang_d is not None and ang_g is not None:
-            dth = ang_g - ang_d
-            while dth > math.pi / 2.0:
-                dth -= math.pi
-            while dth < -math.pi / 2.0:
-                dth += math.pi
-            if abs(dth) <= math.radians(6.0):
-                H_stage1 = _apply_rotation_around_utm_point(H_stage1, img_ctr_utm, dth)
-
-    # Khóa lưới bằng Không gian Âm (Negative-Space / Aisle-Gap Occupancy Search):
-    # Diệt triệt để lỗi trượt nguyên hàng qua lối đi trống (ví dụ bước hàng hẹp 0.96 m trên TN19)
-    # mà KHÔNG ghi đè chỉ số cột trên vùng cột tuần hoàn đồng nhất!
-    H_stage1, neg_shift_uv = _refine_lattice_negative_space_shift(
-        H_init=H_stage1,
+    h_stage1 = _prealign_stage1_yaw(
+        a_init_px_to_utm.copy(), centers_px, ctrl_indices, frame.rgb_size, grid_index, plant_code, min(du, dv)
+    )
+    h_stage1, neg_shift_uv = _refine_lattice_negative_space_shift(
+        h_init=h_stage1,
         centers_px=centers_px,
         clean_mask=clean_mask,
         rgb_size=frame.rgb_size,
@@ -2044,87 +2261,29 @@ def refine_frame_hartley_dlt_and_mass_spring(
         flight_dir_utm=flight_dir_utm,
     )
 
-    def _gather_control_pairs(H_curr: np.ndarray, radius_m: float, include_corners: bool) -> Tuple[np.ndarray, np.ndarray]:
-        proj_c_curr = project_points_homography(centers_px, H_curr)
-        best_by_mod: Dict[str, Tuple[int, ModuleCandidate, float]] = {}
-        for i in ctrl_indices:
-            x_u, y_u = float(proj_c_curr[i, 0]), float(proj_c_curr[i, 1])
-            cands = grid_index.get_candidates_in_radius(plant_code, x_u, y_u, radius_m=radius_m)
-            if not cands:
-                continue
-            best_c = min(cands, key=lambda c: math.hypot(c.centroid_utm[0] - x_u, c.centroid_utm[1] - y_u))
-            dist = math.hypot(best_c.centroid_utm[0] - x_u, best_c.centroid_utm[1] - y_u)
-            if best_c.module_id not in best_by_mod or dist < best_by_mod[best_c.module_id][2]:
-                best_by_mod[best_c.module_id] = (int(i), best_c, dist)
-
-        src_l: List[np.ndarray] = []
-        dst_l: List[np.ndarray] = []
-        add_c = include_corners or (len(best_by_mod) < 12)
-        for det_i, cand, _ in best_by_mod.values():
-            src_l.append(centers_px[det_i])
-            dst_l.append(np.asarray(cand.centroid_utm, dtype=np.float64))
-            if add_c and cand.corners_utm.shape == (4, 2):
-                ord_px = _order_obb_corners_to_utm_reference(obbs[det_i], H_curr, cand.corners_utm)
-                for k in range(4):
-                    src_l.append(ord_px[k])
-                    dst_l.append(cand.corners_utm[k])
-        if not src_l:
-            return np.empty((0, 2), dtype=np.float64), np.empty((0, 2), dtype=np.float64)
-        return np.asarray(src_l, dtype=np.float64), np.asarray(dst_l, dtype=np.float64)
-
-    # Giai đoạn 3a: Tinh chỉnh lặp 2 vòng 6-DoF Affine toàn khung từ H_stage1 (khử hoàn toàn lệch rìa)
+    w_im, h_im = float(frame.rgb_size[0]), float(frame.rgb_size[1])
     c_im = np.array([[w_im / 2.0, h_im / 2.0]], dtype=np.float64)
     src_s1, dst_s1 = np.empty((0, 2)), np.empty((0, 2))
     for r_aff, thr_aff in ((r_stage1, 0.28), (min(0.42, r_stage1), 0.22)):
-        src_s1, dst_s1 = _gather_control_pairs(H_stage1, radius_m=r_aff, include_corners=False)
+        src_s1, dst_s1 = _gather_control_pairs_for_frame(
+            h_stage1, centers_px, obbs, ctrl_indices, grid_index, plant_code, r_aff, include_corners=False
+        )
         if len(src_s1) >= 6:
-            H_aff = fit_local_6dof_affine(src_s1, dst_s1, ransac_reproj_threshold_m=thr_aff)
-            if float(np.linalg.norm(project_points_homography(c_im, H_aff)[0] - project_points_homography(c_im, H_stage1)[0])) <= 0.65:
-                H_stage1 = H_aff
+            h_aff = fit_local_6dof_affine(src_s1, dst_s1, ransac_reproj_threshold_m=thr_aff)
+            if float(np.linalg.norm(project_points_homography(c_im, h_aff)[0] - project_points_homography(c_im, h_stage1)[0])) <= 0.65:
+                h_stage1 = h_aff
 
-    # Giai đoạn 3b: Gom cặp tương ứng sạch toàn 4 góc phần tư ảnh trong bán kính chặt (r_stage2)
-    # và giải 8-DoF DLT Homography có Chuẩn hóa Hartley + RANSAC + LM
-    src_arr, dst_arr = _gather_control_pairs(H_stage1, radius_m=r_stage2, include_corners=use_corners)
+    src_arr, dst_arr = _gather_control_pairs_for_frame(
+        h_stage1, centers_px, obbs, ctrl_indices, grid_index, plant_code, r_stage2, include_corners=use_corners
+    )
     if len(src_arr) < 6 and len(src_s1) >= 4:
         src_arr, dst_arr = src_s1, dst_s1
 
-    if len(src_arr) >= 4:
-        diag = estimate_homography_hartley_ransac(
-            src_arr,
-            dst_arr,
-            reproj_threshold_m=min(ransac_reproj_threshold_m, 0.16),
-            max_iters=1000,
-            refine_nonlinear=True,
-            seed=42,
-        )
-        H_local = diag.H
-        # Hậu kiểm chống suy biến phối cảnh khi tập điểm kiểm soát phân bố quá hẹp (chỉ 1 góc ảnh)
-        im_corners = np.array([[0.0, 0.0], [w_im, 0.0], [w_im, h_im], [0.0, h_im]], dtype=np.float64)
-        c_shift = np.linalg.norm(
-            project_points_homography(im_corners, H_local) - project_points_homography(im_corners, H_stage1),
-            axis=1,
-        )
-        if diag.n_inliers < 6 or float(np.max(c_shift)) > 2.0:
-            H_local = H_stage1.copy()
-    else:
-        H_local = H_stage1.copy()
-        diag = HomographyFitDiagnostics(
-            H=H_local,
-            inlier_mask=np.zeros(0, dtype=bool),
-            n_correspondences=len(src_arr),
-            n_inliers=0,
-            inlier_rmse_m=float("inf"),
-            cond_raw_utm=1.0,
-            cond_hartley=1.0,
-            cond_ratio_improvement=1.0,
-        )
-
-    proj_corners_utm = project_points_homography(obbs, H_local)
-    proj_centers_utm = project_points_homography(centers_px, H_local)
+    h_local, diag = _fit_stage3_local_homography(h_stage1, src_arr, dst_arr, frame.rgb_size, ransac_reproj_threshold_m)
+    proj_corners_utm = project_points_homography(obbs, h_local)
+    proj_centers_utm = project_points_homography(centers_px, h_local)
 
     if apply_mass_spring and n >= 4:
-        # Tịnh tiến về gốc tọa độ cục bộ trước khi giải Conjugate Gradient (`mass_spring_refine`)
-        # để tránh lỗi dừng sớm do tiêu chí tương đối `rtol * ||b||_2` khi tọa độ UTM lớn ~1.26e6!
         local_origin = np.mean(proj_centers_utm, axis=0)
         pts_local = proj_centers_utm - local_origin
         edges = build_panel_neighbor_graph(pts_local, plant_code=plant_code)
@@ -2140,12 +2299,11 @@ def refine_frame_hartley_dlt_and_mass_spring(
         refined_centers_utm = proj_centers_utm.copy()
         refined_corners_utm = proj_corners_utm.copy()
 
-    # Gắn thông tin Negative-Space QC lên chẩn đoán cục bộ
     aisle_intr, gpkg_hole = compute_negative_space_qc(
         proj_centers_utm=refined_centers_utm,
         centers_px=centers_px,
         clean_mask=clean_mask,
-        H_px_to_utm=H_local,
+        h_px_to_utm=h_local,
         rgb_size=frame.rgb_size,
         grid_index=grid_index,
         plant_code=plant_code,
@@ -2156,7 +2314,7 @@ def refine_frame_hartley_dlt_and_mass_spring(
     diag.clean_panel_mask = clean_mask  # type: ignore[attr-defined]
 
     return (
-        H_local,
+        h_local,
         diag,
         proj_centers_utm,
         proj_corners_utm,
@@ -2196,6 +2354,366 @@ class BidirectionalStripHomographyProjector:
         self.min_boundary_landmarks = int(min_boundary_landmarks)
         self.match_radius_m = float(match_radius_m)
 
+    @staticmethod
+    def _anchor_lever(frame: StripFrameInput, h_m: np.ndarray) -> np.ndarray:
+        c_img = np.array([[frame.rgb_size[0] / 2.0, frame.rgb_size[1] / 2.0]], dtype=np.float64)
+        c_utm = project_points_homography(c_img, h_m)[0]
+        return c_utm - np.array([frame.gps_x_utm, frame.gps_y_utm], dtype=np.float64)
+
+    @staticmethod
+    def _rot2d(rad: float) -> np.ndarray:
+        c_r, s_r = math.cos(rad), math.sin(rad)
+        return np.array([[c_r, -s_r], [s_r, c_r]], dtype=np.float64)
+
+    @classmethod
+    def _jacobian_at_frame_from_anchor(
+        cls,
+        anchor_affines: Dict[int, np.ndarray],
+        ordered_frames: Sequence[StripFrameInput],
+        anc_idx: int,
+        target_yaw_deg: float,
+    ) -> np.ndarray:
+        j_anc = anchor_affines[anc_idx][:2, :2]
+        dyaw = (target_yaw_deg - ordered_frames[anc_idx].gimbal_yaw + 180.0) % 360.0 - 180.0
+        return cls._rot2d(math.radians(-dyaw)) @ j_anc
+
+    @staticmethod
+    def _build_affine_from_center_and_jacobian(
+        center_utm: np.ndarray, j_2x2: np.ndarray, rgb_size: Tuple[int, int]
+    ) -> np.ndarray:
+        cx_i, cy_i = rgb_size[0] / 2.0, rgb_size[1] / 2.0
+        t_vec = center_utm - j_2x2 @ np.array([cx_i, cy_i], dtype=np.float64)
+        return np.array(
+            [
+                [j_2x2[0, 0], j_2x2[0, 1], t_vec[0]],
+                [j_2x2[1, 0], j_2x2[1, 1], t_vec[1]],
+                [0.0, 0.0, 1.0],
+            ],
+            dtype=np.float64,
+        )
+
+    def _detect_initial_anchors(
+        self,
+        plant_code: str,
+        ordered_frames: Sequence[StripFrameInput],
+        strip_med_lrf: Optional[float],
+        force_single_end_anchor: bool,
+    ) -> Tuple[Dict[int, np.ndarray], Dict[int, int]]:
+        n_frames = len(ordered_frames)
+        candidate_indices = set(range(min(3, n_frames))) | set(range(max(0, n_frames - 3), n_frames))
+        for idx in range(3, max(3, n_frames - 3)):
+            f = ordered_frames[idx]
+            lms_mid = self.grid_index.get_block_string_boundary_landmarks(
+                plant_code,
+                (f.gps_x_utm - 16.0, f.gps_y_utm - 16.0, f.gps_x_utm + 16.0, f.gps_y_utm + 16.0),
+            )
+            if len(lms_mid) >= self.min_boundary_landmarks:
+                candidate_indices.add(idx)
+
+        anchors_h: Dict[int, np.ndarray] = {}
+        anchors_lm_cnt: Dict[int, int] = {}
+        for idx in sorted(candidate_indices):
+            ok, h_anc, n_lm, _ = anchor_frame_to_boundary_landmarks(
+                frame=ordered_frames[idx],
+                grid_index=self.grid_index,
+                plant_code=plant_code,
+                strip_median_lrf_m=strip_med_lrf,
+                min_landmarks_required=self.min_boundary_landmarks,
+            )
+            if ok and h_anc is not None:
+                anchors_h[idx] = h_anc
+                anchors_lm_cnt[idx] = n_lm
+
+        if force_single_end_anchor and len(anchors_h) >= 2:
+            first_k = min(anchors_h.keys())
+            return {first_k: anchors_h[first_k]}, {first_k: anchors_lm_cnt[first_k]}
+        return anchors_h, anchors_lm_cnt
+
+    def _filter_anchors_by_lever_consensus(
+        self,
+        ordered_frames: Sequence[StripFrameInput],
+        anchors_h: Dict[int, np.ndarray],
+        anchors_lm_cnt: Dict[int, int],
+        consensus_tol_m: float,
+    ) -> Tuple[Dict[int, np.ndarray], Dict[int, int], np.ndarray]:
+        if not anchors_h:
+            return anchors_h, anchors_lm_cnt, np.zeros(2, dtype=np.float64)
+        if len(anchors_h) == 1:
+            only_k = next(iter(anchors_h.keys()))
+            return anchors_h, anchors_lm_cnt, self._anchor_lever(ordered_frames[only_k], anchors_h[only_k])
+
+        a_keys = sorted(anchors_h.keys())
+        levers = {k: self._anchor_lever(ordered_frames[k], anchors_h[k]) for k in a_keys}
+        best_cluster: List[int] = []
+        for k in a_keys:
+            cl = [j for j in a_keys if float(np.linalg.norm(levers[j] - levers[k])) <= consensus_tol_m]
+            if len(cl) > len(best_cluster):
+                best_cluster = cl
+        if best_cluster:
+            lever_arm = np.median(np.array([levers[j] for j in best_cluster], dtype=np.float64), axis=0)
+            return (
+                {k: anchors_h[k] for k in best_cluster},
+                {k: anchors_lm_cnt[k] for k in best_cluster},
+                lever_arm,
+            )
+        lever_arm = np.median(np.array(list(levers.values()), dtype=np.float64), axis=0)
+        return anchors_h, anchors_lm_cnt, lever_arm
+
+    def _retry_missing_end_anchors(
+        self,
+        plant_code: str,
+        ordered_frames: Sequence[StripFrameInput],
+        anchors_h: Dict[int, np.ndarray],
+        anchors_lm_cnt: Dict[int, int],
+        lever_arm: np.ndarray,
+        strip_med_lrf: Optional[float],
+        is_rtk_strip: bool,
+        consensus_tol_m: float,
+    ) -> None:
+        n_frames = len(ordered_frames)
+        has_left = any(k <= n_frames // 3 for k in anchors_h)
+        has_right = any(k >= (2 * n_frames) // 3 for k in anchors_h)
+        retry_indices: List[int] = []
+        if not has_left:
+            retry_indices.extend(range(0, min(4, n_frames)))
+        if not has_right:
+            retry_indices.extend(range(max(0, n_frames - 4), n_frames))
+
+        for idx in sorted(set(retry_indices)):
+            if idx in anchors_h:
+                continue
+            ok2, h_retry, nlm2, _ = anchor_frame_to_boundary_landmarks(
+                frame=ordered_frames[idx],
+                grid_index=self.grid_index,
+                plant_code=plant_code,
+                strip_median_lrf_m=strip_med_lrf,
+                min_landmarks_required=self.min_boundary_landmarks,
+                lever_arm_prior_utm=lever_arm,
+                max_shift_override_m=1.8 if is_rtk_strip else 3.2,
+            )
+            if ok2 and h_retry is not None:
+                lev2 = self._anchor_lever(ordered_frames[idx], h_retry)
+                if float(np.linalg.norm(lev2 - lever_arm)) <= consensus_tol_m:
+                    anchors_h[idx] = h_retry
+                    anchors_lm_cnt[idx] = nlm2
+
+    def _propagate_interframe_affines(
+        self,
+        ordered_frames: Sequence[StripFrameInput],
+        anchor_affines: Dict[int, np.ndarray],
+        strip_med_lrf: Optional[float],
+        cal_jacobian: Optional[np.ndarray],
+    ) -> Tuple[
+        Dict[int, np.ndarray],
+        Dict[int, Tuple[np.ndarray, int]],
+        Dict[int, Tuple[np.ndarray, int]],
+    ]:
+        n_frames = len(ordered_frames)
+        t_curr_to_prev: Dict[int, np.ndarray] = {}
+        t_prev_to_curr: Dict[int, np.ndarray] = {}
+        for t in range(1, n_frames):
+            t_c2p, _, _ = estimate_interframe_transform(
+                frame_prev=ordered_frames[t - 1],
+                frame_curr=ordered_frames[t],
+                model=self.interframe_model,
+                strip_median_lrf_m=strip_med_lrf,
+                calibrated_linear_jacobian=cal_jacobian,
+            )
+            t_curr_to_prev[t] = t_c2p
+            t_inv = np.linalg.inv(t_c2p)
+            t_prev_to_curr[t] = t_inv / t_inv[2, 2]
+
+        a_fwd: Dict[int, Tuple[np.ndarray, int]] = {}
+        last_anc: Optional[int] = None
+        for t in range(n_frames):
+            if t in anchor_affines:
+                a_fwd[t] = (anchor_affines[t].copy(), t)
+                last_anc = t
+            elif last_anc is not None:
+                a_prev, anc_id = a_fwd[t - 1]
+                a_prop = a_prev @ t_curr_to_prev[t]
+                a_prop[2, :] = [0.0, 0.0, 1.0]
+                a_fwd[t] = (a_prop, anc_id)
+
+        a_bwd: Dict[int, Tuple[np.ndarray, int]] = {}
+        next_anc: Optional[int] = None
+        for t in range(n_frames - 1, -1, -1):
+            if t in anchor_affines:
+                a_bwd[t] = (anchor_affines[t].copy(), t)
+                next_anc = t
+            elif next_anc is not None:
+                a_next, anc_id = a_bwd[t + 1]
+                a_prop = a_next @ t_prev_to_curr[t + 1]
+                a_prop[2, :] = [0.0, 0.0, 1.0]
+                a_bwd[t] = (a_prop, anc_id)
+
+        return t_curr_to_prev, a_fwd, a_bwd
+
+    def _interpolate_frame_affine(
+        self,
+        t: int,
+        frame: StripFrameInput,
+        ordered_frames: Sequence[StripFrameInput],
+        anchor_affines: Dict[int, np.ndarray],
+        a_fwd: Dict[int, Tuple[np.ndarray, int]],
+        a_bwd: Dict[int, Tuple[np.ndarray, int]],
+        rtk_pred_center: np.ndarray,
+        strip_med_lrf: Optional[float],
+        anchoring_mode: Literal["BIDIRECTIONAL", "UNIDIRECTIONAL_RTK_CLAMPED"],
+    ) -> Tuple[np.ndarray, float, Literal["BIDIRECTIONAL", "UNIDIRECTIONAL_RTK_CLAMPED"]]:
+        c_img = np.array([[frame.rgb_size[0] / 2.0, frame.rgb_size[1] / 2.0]], dtype=np.float64)
+        if t in anchor_affines:
+            return anchor_affines[t].copy(), 0.0, anchoring_mode
+
+        if t in a_fwd and t in a_bwd:
+            a_f, a_left = a_fwd[t]
+            a_b, a_right = a_bwd[t]
+            w_t = float(a_right - t) / float(max(a_right - a_left, 1))
+            cf = project_points_homography(c_img, a_f)[0]
+            cb = project_points_homography(c_img, a_b)[0]
+            c_interp = w_t * cf + (1.0 - w_t) * cb
+            if self.interframe_model == "4dof_similarity":
+                j_left = self._jacobian_at_frame_from_anchor(anchor_affines, ordered_frames, a_left, frame.gimbal_yaw)
+                j_right = self._jacobian_at_frame_from_anchor(anchor_affines, ordered_frames, a_right, frame.gimbal_yaw)
+                j_interp = w_t * j_left + (1.0 - w_t) * j_right
+                a_interp = self._build_affine_from_center_and_jacobian(c_interp, j_interp, frame.rgb_size)
+            else:
+                a_interp = w_t * a_f + (1.0 - w_t) * a_b
+                a_interp[2, :] = [0.0, 0.0, 1.0]
+            return a_interp, float(np.linalg.norm(cf - cb)), "BIDIRECTIONAL"
+
+        if t in a_fwd or t in a_bwd:
+            a_side, anc_side = a_fwd[t] if t in a_fwd else a_bwd[t]
+            c_p = project_points_homography(c_img, a_side)[0]
+            if self.interframe_model == "4dof_similarity":
+                j_side = self._jacobian_at_frame_from_anchor(anchor_affines, ordered_frames, anc_side, frame.gimbal_yaw)
+                a_interp = self._build_affine_from_center_and_jacobian(c_p, j_side, frame.rgb_size)
+            else:
+                a_interp = a_side.copy()
+            return a_interp, float(np.linalg.norm(c_p - rtk_pred_center)), "UNIDIRECTIONAL_RTK_CLAMPED"
+
+        h_eff = get_effective_altitude_m(frame.recorded_agl_m, frame.lrf_target_distance_m, strip_med_lrf)
+        a_interp = build_pinhole_prior_px_to_utm(
+            frame.rgb_size,
+            frame.gps_x_utm,
+            frame.gps_y_utm,
+            h_eff,
+            frame.gimbal_yaw,
+            frame.camera_model,
+            frame.dewarp_params,
+        )
+        return a_interp, 1.0, "UNIDIRECTIONAL_RTK_CLAMPED"
+
+    @staticmethod
+    def _compute_strip_closure_error(
+        ordered_frames: Sequence[StripFrameInput],
+        anchor_indices: Sequence[int],
+        anchor_affines: Dict[int, np.ndarray],
+        t_curr_to_prev: Dict[int, np.ndarray],
+    ) -> float:
+        if len(anchor_indices) < 2:
+            return 0.0
+        a_first, a_last = anchor_indices[0], anchor_indices[-1]
+        c_last_px = np.array([[ordered_frames[a_last].rgb_size[0] / 2.0, ordered_frames[a_last].rgb_size[1] / 2.0]])
+        a_loop = anchor_affines[a_first].copy()
+        for k_step in range(a_first + 1, a_last + 1):
+            if k_step in t_curr_to_prev:
+                a_loop = a_loop @ t_curr_to_prev[k_step]
+                a_loop[2, :] = [0.0, 0.0, 1.0]
+        p_loop = project_points_homography(c_last_px, a_loop)[0]
+        p_true = project_points_homography(c_last_px, anchor_affines[a_last])[0]
+        return float(np.linalg.norm(p_loop - p_true))
+
+    def _project_single_frame_stage3(
+        self,
+        t: int,
+        frame: StripFrameInput,
+        plant_code: str,
+        ordered_frames: Sequence[StripFrameInput],
+        strip_state: Tuple[
+            Dict[int, np.ndarray],
+            Dict[int, int],
+            Dict[int, np.ndarray],
+            Dict[int, Tuple[np.ndarray, int]],
+            Dict[int, Tuple[np.ndarray, int]],
+        ],
+        lever_arm: np.ndarray,
+        strip_med_lrf: Optional[float],
+        anchoring_mode: Literal["BIDIRECTIONAL", "UNIDIRECTIONAL_RTK_CLAMPED"],
+        stage3_opts: Tuple[Optional[np.ndarray], bool, bool, Optional[np.ndarray]],
+    ) -> FrameHomographyResult:
+        anchors_h, anchors_lm_cnt, anchor_affines, a_fwd, a_bwd = strip_state
+        ctrl_mask, use_corners_in_dlt, apply_mass_spring, flight_dir_utm = stage3_opts
+        is_anc = t in anchors_h
+        rtk_pred_center = np.array([frame.gps_x_utm, frame.gps_y_utm], dtype=np.float64) + lever_arm
+        a_interp, accum_drift, frame_mode = self._interpolate_frame_affine(
+            t, frame, ordered_frames, anchor_affines, a_fwd, a_bwd, rtk_pred_center, strip_med_lrf, anchoring_mode
+        )
+
+        if is_anc:
+            a_clamped, clamped, rtk_drift = a_interp.copy(), False, 0.0
+        else:
+            eff_clamp_r = (
+                max(self.rtk_clamp_radius_m, 0.45) if frame_mode == "BIDIRECTIONAL" else self.rtk_clamp_radius_m
+            )
+            a_clamped, clamped, rtk_drift = _clamp_affine_to_rtk_radius(
+                a_interp,
+                rgb_size=frame.rgb_size,
+                rtk_predicted_center_utm=rtk_pred_center,
+                rtk_fix_flag=frame.rtk_fix_flag,
+                rtk_clamp_radius_m=eff_clamp_r,
+            )
+
+        qc_pending = bool(
+            frame_mode == "UNIDIRECTIONAL_RTK_CLAMPED"
+            and (frame.rtk_fix_flag != 50 or accum_drift > self.drift_qc_threshold_m)
+        )
+        h_local, diag, proj_c, proj_b, ref_c, ref_b = refine_frame_hartley_dlt_and_mass_spring(
+            frame=frame,
+            a_init_px_to_utm=a_clamped,
+            grid_index=self.grid_index,
+            plant_code=plant_code,
+            control_mask=ctrl_mask,
+            use_corners=use_corners_in_dlt,
+            apply_mass_spring=apply_mass_spring,
+            match_radius_m=self.match_radius_m,
+            flight_dir_utm=flight_dir_utm,
+        )
+
+        aisle_intr = float(getattr(diag, "aisle_intrusion_rate", 0.0))
+        gpkg_hole = float(getattr(diag, "gpkg_hole_rate", 0.0))
+        neg_shift = tuple(getattr(diag, "negative_space_shift_uv", (0, 0)))
+        clean_m = getattr(diag, "clean_panel_mask", None)
+        if aisle_intr > 0.08:
+            qc_pending = True
+
+        return FrameHomographyResult(
+            image_pair_id=frame.image_pair_id,
+            strip_sequence_idx=frame.strip_sequence_idx,
+            homography_px_to_utm=h_local,
+            initial_affine_px_to_utm=a_clamped,
+            anchoring_mode=frame_mode,
+            is_boundary_anchor=is_anc,
+            n_boundary_landmarks_matched=anchors_lm_cnt.get(t, 0),
+            n_correspondences=diag.n_correspondences,
+            n_ransac_inliers=diag.n_inliers,
+            cond_raw_utm=diag.cond_raw_utm,
+            cond_hartley=diag.cond_hartley,
+            rtk_clamp_applied=clamped,
+            rtk_drift_before_clamp_m=round(rtk_drift, 4),
+            accumulated_drift_m=round(accum_drift, 4),
+            qc_flag_pending=qc_pending,
+            projected_panel_centers_utm=proj_c,
+            projected_panel_corners_utm=proj_b,
+            refined_panel_centers_utm=ref_c,
+            refined_panel_corners_utm=ref_b,
+            reprojection_rmse_cm=round(diag.inlier_rmse_m * 100.0, 3),
+            aisle_intrusion_rate=round(aisle_intr, 4),
+            gpkg_hole_rate=round(gpkg_hole, 4),
+            negative_space_shift_uv=(int(neg_shift[0]), int(neg_shift[1])),
+            clean_panel_mask=clean_m,
+        )
+
     def project_strip(
         self,
         plant_code: str,
@@ -2224,7 +2742,6 @@ class BidirectionalStripHomographyProjector:
                 frames=[],
             )
 
-        # Trung vị khoảng cách laser LRF hợp lệ của cả dải bay (ổn định cao độ so với mặt bàn pin)
         valid_lrfs = [
             float(f.lrf_target_distance_m)
             for f in ordered_frames
@@ -2232,201 +2749,46 @@ class BidirectionalStripHomographyProjector:
         ]
         strip_med_lrf = float(np.median(valid_lrfs)) if valid_lrfs else None
 
-        # ---------------------------------------------------------------------
-        # BƯỚC 1: KHÓA CỨNG CÁC KHUNG ẢNH THẤY BIÊN GIÀN PIN / LỐI ĐI NỘI BỘ
-        # ---------------------------------------------------------------------
-        anchors_H: Dict[int, np.ndarray] = {}
-        anchors_lm_cnt: Dict[int, int] = {}
-
-        # Quét hai đầu dải bay (3 ảnh đầu, 3 ảnh cuối) và các điểm có nhiều landmark ở giữa dải (AISLE_GAP_EDGE)
-        candidate_indices = set(range(min(3, n_frames))) | set(range(max(0, n_frames - 3), n_frames))
-        for idx in range(3, max(3, n_frames - 3)):
-            f = ordered_frames[idx]
-            h_eff = get_effective_altitude_m(f.recorded_agl_m, f.lrf_target_distance_m, strip_med_lrf)
-            # Chỉ thử neo trung gian nếu có AISLE_GAP_EDGE / TABLE_CORNER nằm gần tâm khung hình
-            lms_mid = self.grid_index.get_block_string_boundary_landmarks(
-                plant_code,
-                (f.gps_x_utm - 16.0, f.gps_y_utm - 16.0, f.gps_x_utm + 16.0, f.gps_y_utm + 16.0),
-            )
-            if len(lms_mid) >= self.min_boundary_landmarks:
-                candidate_indices.add(idx)
-
-        for idx in sorted(candidate_indices):
-            ok, H_anc, n_lm, _ = anchor_frame_to_boundary_landmarks(
-                frame=ordered_frames[idx],
-                grid_index=self.grid_index,
-                plant_code=plant_code,
-                strip_median_lrf_m=strip_med_lrf,
-                min_landmarks_required=self.min_boundary_landmarks,
-            )
-            if ok and H_anc is not None:
-                anchors_H[idx] = H_anc
-                anchors_lm_cnt[idx] = n_lm
-
-        if force_single_end_anchor and len(anchors_H) >= 2:
-            # Giả lập kịch bản RTH mất đầu neo cuối: chỉ giữ đầu neo sớm nhất
-            first_k = min(anchors_H.keys())
-            anchors_H = {first_k: anchors_H[first_k]}
-            anchors_lm_cnt = {first_k: anchors_lm_cnt[first_k]}
-
-        # Đồng thuận vector lever-arm (datum + gimbal pitch) dọc dải bay để loại bỏ các điểm neo
-        # bị trượt tuần hoàn cục bộ, sau đó khóa lại chính xác đầu đối diện quanh vector đồng thuận!
-        def _anchor_lever(idx: int, H_m: np.ndarray) -> np.ndarray:
-            f = ordered_frames[idx]
-            c_img = np.array([[f.rgb_size[0] / 2.0, f.rgb_size[1] / 2.0]], dtype=np.float64)
-            c_utm = project_points_homography(c_img, H_m)[0]
-            return c_utm - np.array([f.gps_x_utm, f.gps_y_utm], dtype=np.float64)
-
+        # Bước 1: Khóa cứng các khung ảnh thấy biên giàn pin / lối đi nội bộ
+        anchors_h, anchors_lm_cnt = self._detect_initial_anchors(
+            plant_code, ordered_frames, strip_med_lrf, force_single_end_anchor
+        )
         is_rtk_strip = any(f.rtk_fix_flag == 50 for f in ordered_frames)
-        # Dải RTK Fix đồng nhất lever-arm trong ±1.8m; dải GNSS thường (BIM2 M2EA) cho phép trôi ±8.0m giữa 2 đầu 220m
         consensus_tol_m = 1.8 if is_rtk_strip else 8.0
+        anchors_h, anchors_lm_cnt, lever_arm = self._filter_anchors_by_lever_consensus(
+            ordered_frames, anchors_h, anchors_lm_cnt, consensus_tol_m
+        )
+        if not force_single_end_anchor and len(anchors_h) >= 1 and n_frames >= 6:
+            self._retry_missing_end_anchors(
+                plant_code, ordered_frames, anchors_h, anchors_lm_cnt, lever_arm, strip_med_lrf, is_rtk_strip, consensus_tol_m
+            )
 
-        if len(anchors_H) >= 2:
-            a_keys = sorted(anchors_H.keys())
-            levers = {k: _anchor_lever(k, anchors_H[k]) for k in a_keys}
-            # Chọn cụm điểm neo đông nhất có lever-arm đồng nhất trong bán kính consensus_tol_m
-            best_cluster: List[int] = []
-            for k in a_keys:
-                cl = [j for j in a_keys if float(np.linalg.norm(levers[j] - levers[k])) <= consensus_tol_m]
-                if len(cl) > len(best_cluster):
-                    best_cluster = cl
-            if best_cluster:
-                lever_arm = np.median(np.array([levers[j] for j in best_cluster], dtype=np.float64), axis=0)
-                anchors_H = {k: anchors_H[k] for k in best_cluster}
-                anchors_lm_cnt = {k: anchors_lm_cnt[k] for k in best_cluster}
-            else:
-                lever_arm = np.median(np.array(list(levers.values()), dtype=np.float64), axis=0)
-        elif len(anchors_H) == 1:
-            only_k = next(iter(anchors_H.keys()))
-            lever_arm = _anchor_lever(only_k, anchors_H[only_k])
-        else:
-            lever_arm = np.zeros(2, dtype=np.float64)
-
-        # Vòng khóa tập trung (Pass 2): nếu chỉ mới neo được 1 phía của dải bay (chưa đủ 2 đầu)
-        # và không bị ép RTH, khóa lại phía đầu còn thiếu trong bán kính hẹp ±1.8m quanh lever_arm chuẩn!
-        if not force_single_end_anchor and len(anchors_H) >= 1 and n_frames >= 6:
-            has_left = any(k <= n_frames // 3 for k in anchors_H)
-            has_right = any(k >= (2 * n_frames) // 3 for k in anchors_H)
-            retry_indices: List[int] = []
-            if not has_left:
-                retry_indices.extend(range(0, min(4, n_frames)))
-            if not has_right:
-                retry_indices.extend(range(max(0, n_frames - 4), n_frames))
-            for idx in sorted(set(retry_indices)):
-                if idx in anchors_H:
-                    continue
-                ok2, H2, nlm2, _ = anchor_frame_to_boundary_landmarks(
-                    frame=ordered_frames[idx],
-                    grid_index=self.grid_index,
-                    plant_code=plant_code,
-                    strip_median_lrf_m=strip_med_lrf,
-                    min_landmarks_required=self.min_boundary_landmarks,
-                    lever_arm_prior_utm=lever_arm,
-                    max_shift_override_m=1.8 if is_rtk_strip else 3.2,
-                )
-                if ok2 and H2 is not None:
-                    lev2 = _anchor_lever(idx, H2)
-                    if float(np.linalg.norm(lev2 - lever_arm)) <= consensus_tol_m:
-                        anchors_H[idx] = H2
-                        anchors_lm_cnt[idx] = nlm2
-
-        anchor_indices = sorted(anchors_H.keys())
+        anchor_indices = sorted(anchors_h.keys())
         if anchor_indices:
             lever_arm = np.median(
-                np.array([_anchor_lever(k, anchors_H[k]) for k in anchor_indices], dtype=np.float64),
+                np.array([self._anchor_lever(ordered_frames[k], anchors_h[k]) for k in anchor_indices], dtype=np.float64),
                 axis=0,
             )
 
         anchoring_mode: Literal["BIDIRECTIONAL", "UNIDIRECTIONAL_RTK_CLAMPED"] = (
             "BIDIRECTIONAL" if len(anchor_indices) >= 2 else "UNIDIRECTIONAL_RTK_CLAMPED"
         )
-
-        # Chuyển các ma trận neo sang dạng Affine cục bộ (hàng cuối [0,0,1]) để lan truyền không trôi tỷ lệ
         anchor_affines: Dict[int, np.ndarray] = {
-            idx: _homography_to_local_affine(anchors_H[idx], ordered_frames[idx].rgb_size)
+            idx: _homography_to_local_affine(anchors_h[idx], ordered_frames[idx].rgb_size)
             for idx in anchor_indices
         }
+        cal_jacobian = (
+            np.median(np.array([a_mat[:2, :2] for a_mat in anchor_affines.values()], dtype=np.float64), axis=0)
+            if anchor_affines
+            else None
+        )
 
-        # Rút trích ma trận Jacobian tuyến tính trung vị (2x2: pixel -> mét UTM) từ các điểm neo
-        # để khởi tạo chính xác dịch chuyển liên khung T0 (±3 cm), triệt tiêu trượt cột ở Bước 2!
-        cal_jacobian: Optional[np.ndarray] = None
-        if anchor_affines:
-            j_mats = np.array([A[:2, :2] for A in anchor_affines.values()], dtype=np.float64)
-            cal_jacobian = np.median(j_mats, axis=0)
+        # Bước 2: Ước lượng 4-DoF/6-DoF liên khung & lan truyền xuôi/ngược
+        t_curr_to_prev, a_fwd, a_bwd = self._propagate_interframe_affines(
+            ordered_frames, anchor_affines, strip_med_lrf, cal_jacobian
+        )
 
-        # ---------------------------------------------------------------------
-        # BƯỚC 2: ƯỚC LƯỢNG 4-DoF/6-DoF LIÊN KHUNG & NỘI SUY SONG PHƯƠNG + KẸP RTK
-        # ---------------------------------------------------------------------
-        # T_curr_to_prev[t] chiếu pixel khung t -> pixel khung t-1
-        T_curr_to_prev: Dict[int, np.ndarray] = {}
-        T_prev_to_curr: Dict[int, np.ndarray] = {}
-        for t in range(1, n_frames):
-            T_c2p, _, _ = estimate_interframe_transform(
-                frame_prev=ordered_frames[t - 1],
-                frame_curr=ordered_frames[t],
-                model=self.interframe_model,
-                strip_median_lrf_m=strip_med_lrf,
-                calibrated_linear_jacobian=cal_jacobian,
-            )
-            T_curr_to_prev[t] = T_c2p
-            T_prev_to_curr[t] = np.linalg.inv(T_c2p)
-            T_prev_to_curr[t] /= T_prev_to_curr[t][2, 2]
-
-        # Lan truyền xuôi (Forward) từ anchor gần nhất bên trái và ngược (Backward) từ anchor gần nhất bên phải
-        A_fwd: Dict[int, Tuple[np.ndarray, int]] = {}
-        last_anc = None
-        for t in range(n_frames):
-            if t in anchor_affines:
-                A_fwd[t] = (anchor_affines[t].copy(), t)
-                last_anc = t
-            elif last_anc is not None:
-                A_prev, anc_id = A_fwd[t - 1]
-                A_prop = A_prev @ T_curr_to_prev[t]
-                A_prop[2, :] = [0.0, 0.0, 1.0]
-                A_fwd[t] = (A_prop, anc_id)
-
-        A_bwd: Dict[int, Tuple[np.ndarray, int]] = {}
-        next_anc = None
-        for t in range(n_frames - 1, -1, -1):
-            if t in anchor_affines:
-                A_bwd[t] = (anchor_affines[t].copy(), t)
-                next_anc = t
-            elif next_anc is not None:
-                A_next, anc_id = A_bwd[t + 1]
-                A_prop = A_next @ T_prev_to_curr[t + 1]
-                A_prop[2, :] = [0.0, 0.0, 1.0]
-                A_bwd[t] = (A_prop, anc_id)
-
-        # ---------------------------------------------------------------------
-        # BƯỚC 3: NỘI SUY SONG PHƯƠNG + KẸP TÂM RTK + HARTLEY 8-DoF DLT + MASS-SPRING
-        # ---------------------------------------------------------------------
-        def _rot2d(rad: float) -> np.ndarray:
-            c_r, s_r = math.cos(rad), math.sin(rad)
-            return np.array([[c_r, -s_r], [s_r, c_r]], dtype=np.float64)
-
-        def _jacobian_at_frame_from_anchor(anc_idx: int, target_yaw_deg: float) -> np.ndarray:
-            J_anc = anchor_affines[anc_idx][:2, :2]
-            dyaw = target_yaw_deg - ordered_frames[anc_idx].gimbal_yaw
-            while dyaw > 180.0:
-                dyaw -= 360.0
-            while dyaw < -180.0:
-                dyaw += 360.0
-            return _rot2d(math.radians(-dyaw)) @ J_anc
-
-        def _build_affine_from_center_and_jacobian(
-            center_utm: np.ndarray, J_2x2: np.ndarray, rgb_size: Tuple[int, int]
-        ) -> np.ndarray:
-            cx_i, cy_i = rgb_size[0] / 2.0, rgb_size[1] / 2.0
-            t_vec = center_utm - J_2x2 @ np.array([cx_i, cy_i], dtype=np.float64)
-            return np.array(
-                [
-                    [J_2x2[0, 0], J_2x2[0, 1], t_vec[0]],
-                    [J_2x2[1, 0], J_2x2[1, 1], t_vec[1]],
-                    [0.0, 0.0, 1.0],
-                ],
-                dtype=np.float64,
-            )
-
+        # Bước 3: Nội suy song phương + Kẹp tâm RTK + Hartley 8-DoF DLT + Mass-Spring
         flight_dir_utm = (
             np.array(
                 [
@@ -2439,179 +2801,39 @@ class BidirectionalStripHomographyProjector:
             else None
         )
 
-        frame_results: List[FrameHomographyResult] = []
-        for t, frame in enumerate(ordered_frames):
-            is_anc = t in anchors_H
-            rtk_pred_center = np.array([frame.gps_x_utm, frame.gps_y_utm], dtype=np.float64) + lever_arm
-            c_img = np.array([[frame.rgb_size[0] / 2.0, frame.rgb_size[1] / 2.0]], dtype=np.float64)
-
-            if is_anc:
-                A_interp = anchor_affines[t].copy()
-                accum_drift = 0.0
-                frame_mode: Literal["BIDIRECTIONAL", "UNIDIRECTIONAL_RTK_CLAMPED"] = anchoring_mode
-            elif t in A_fwd and t in A_bwd:
-                # Nội suy song phương theo đúng công thức w_t = (a_R - t) / (a_R - a_L):
-                # - Tâm ground center nội suy song phương từ chuỗi 4-DoF/6-DoF xuôi-ngược
-                # - Jacobian 2x2 khóa trực tiếp giữa 2 đầu neo a_L và a_R (triệt tiêu 100% trôi tỷ lệ & góc xoay!)
-                Af, a_L = A_fwd[t]
-                Ab, a_R = A_bwd[t]
-                w_t = float(a_R - t) / float(max(a_R - a_L, 1))
-                cf = project_points_homography(c_img, Af)[0]
-                cb = project_points_homography(c_img, Ab)[0]
-                c_interp = w_t * cf + (1.0 - w_t) * cb
-                if self.interframe_model == "4dof_similarity":
-                    J_L = _jacobian_at_frame_from_anchor(a_L, frame.gimbal_yaw)
-                    J_R = _jacobian_at_frame_from_anchor(a_R, frame.gimbal_yaw)
-                    J_interp = w_t * J_L + (1.0 - w_t) * J_R
-                    A_interp = _build_affine_from_center_and_jacobian(c_interp, J_interp, frame.rgb_size)
-                else:
-                    A_interp = w_t * Af + (1.0 - w_t) * Ab
-                    A_interp[2, :] = [0.0, 0.0, 1.0]
-                accum_drift = float(np.linalg.norm(cf - cb))
-                frame_mode = "BIDIRECTIONAL"
-            elif t in A_fwd:
-                Af, a_L = A_fwd[t]
-                c_p = project_points_homography(c_img, Af)[0]
-                if self.interframe_model == "4dof_similarity":
-                    J_L = _jacobian_at_frame_from_anchor(a_L, frame.gimbal_yaw)
-                    A_interp = _build_affine_from_center_and_jacobian(c_p, J_L, frame.rgb_size)
-                else:
-                    A_interp = Af.copy()
-                accum_drift = float(np.linalg.norm(c_p - rtk_pred_center))
-                frame_mode = "UNIDIRECTIONAL_RTK_CLAMPED"
-            elif t in A_bwd:
-                Ab, a_R = A_bwd[t]
-                c_p = project_points_homography(c_img, Ab)[0]
-                if self.interframe_model == "4dof_similarity":
-                    J_R = _jacobian_at_frame_from_anchor(a_R, frame.gimbal_yaw)
-                    A_interp = _build_affine_from_center_and_jacobian(c_p, J_R, frame.rgb_size)
-                else:
-                    A_interp = Ab.copy()
-                accum_drift = float(np.linalg.norm(c_p - rtk_pred_center))
-                frame_mode = "UNIDIRECTIONAL_RTK_CLAMPED"
-            else:
-                h_eff = get_effective_altitude_m(
-                    frame.recorded_agl_m, frame.lrf_target_distance_m, strip_med_lrf
-                )
-                A_interp = build_pinhole_prior_px_to_utm(
-                    frame.rgb_size,
-                    frame.gps_x_utm,
-                    frame.gps_y_utm,
-                    h_eff,
-                    frame.gimbal_yaw,
-                    frame.camera_model,
-                    frame.dewarp_params,
-                )
-                accum_drift = 1.0
-                frame_mode = "UNIDIRECTIONAL_RTK_CLAMPED"
-
-            # Kẹp tâm bức ảnh theo bán kính sai số RTK:
-            # - Khi UNIDIRECTIONAL_RTK_CLAMPED (RTH chỉ có 1 đầu neo): kẹp chặt ±rtk_clamp_radius_m (±10 cm) chống trôi hở mạch.
-            # - Khi BIDIRECTIONAL (đã khóa cả 2 đầu bằng Visual SIFT): chỉ dùng RTK làm hàng rào bảo vệ (±0.45 m)
-            #   tránh để sai số lever-arm động do gió/gimbal kéo lệch quỹ đạo thị giác song phương sang cột bên cạnh!
-            if not is_anc:
-                eff_clamp_r = (
-                    max(self.rtk_clamp_radius_m, 0.45)
-                    if frame_mode == "BIDIRECTIONAL"
-                    else self.rtk_clamp_radius_m
-                )
-                A_clamped, clamped, rtk_drift = _clamp_affine_to_rtk_radius(
-                    A_interp,
-                    rgb_size=frame.rgb_size,
-                    rtk_predicted_center_utm=rtk_pred_center,
-                    rtk_fix_flag=frame.rtk_fix_flag,
-                    rtk_clamp_radius_m=eff_clamp_r,
-                )
-            else:
-                A_clamped, clamped, rtk_drift = A_interp.copy(), False, 0.0
-
-            # Quy tắc QC an toàn chuẩn DATA_CONTRACT.md Mục 3.2:
-            # Khi UNIDIRECTIONAL_RTK_CLAMPED và (rtk_fix_flag != 50 hoặc độ lệch tích lũy > 35 cm) -> PENDING_QC
-            qc_pending = bool(
-                frame_mode == "UNIDIRECTIONAL_RTK_CLAMPED"
-                and (frame.rtk_fix_flag != 50 or accum_drift > self.drift_qc_threshold_m)
-            )
-
-            ctrl_mask = control_masks[t] if control_masks is not None else None
-            (
-                H_local,
-                diag,
-                proj_c,
-                proj_b,
-                ref_c,
-                ref_b,
-            ) = refine_frame_hartley_dlt_and_mass_spring(
+        strip_state = (anchors_h, anchors_lm_cnt, anchor_affines, a_fwd, a_bwd)
+        frame_results = [
+            self._project_single_frame_stage3(
+                t=t,
                 frame=frame,
-                A_init_px_to_utm=A_clamped,
-                grid_index=self.grid_index,
                 plant_code=plant_code,
-                control_mask=ctrl_mask,
-                use_corners=use_corners_in_dlt,
-                apply_mass_spring=apply_mass_spring,
-                match_radius_m=self.match_radius_m,
-                flight_dir_utm=flight_dir_utm,
+                ordered_frames=ordered_frames,
+                strip_state=strip_state,
+                lever_arm=lever_arm,
+                strip_med_lrf=strip_med_lrf,
+                anchoring_mode=anchoring_mode,
+                stage3_opts=(
+                    control_masks[t] if control_masks is not None else None,
+                    use_corners_in_dlt,
+                    apply_mass_spring,
+                    flight_dir_utm,
+                ),
             )
+            for t, frame in enumerate(ordered_frames)
+        ]
 
-            aisle_intr = float(getattr(diag, "aisle_intrusion_rate", 0.0))
-            gpkg_hole = float(getattr(diag, "gpkg_hole_rate", 0.0))
-            neg_shift = tuple(getattr(diag, "negative_space_shift_uv", (0, 0)))
-            clean_m = getattr(diag, "clean_panel_mask", None)
-
-            # Cổng QC Không gian Âm: nếu > 8% tấm pin nội khung rơi vào lối đi trống -> ép PENDING_QC!
-            if aisle_intr > 0.08:
-                qc_pending = True
-
-            frame_results.append(
-                FrameHomographyResult(
-                    image_pair_id=frame.image_pair_id,
-                    strip_sequence_idx=frame.strip_sequence_idx,
-                    homography_px_to_utm=H_local,
-                    initial_affine_px_to_utm=A_clamped,
-                    anchoring_mode=frame_mode,
-                    is_boundary_anchor=is_anc,
-                    n_boundary_landmarks_matched=anchors_lm_cnt.get(t, 0),
-                    n_correspondences=diag.n_correspondences,
-                    n_ransac_inliers=diag.n_inliers,
-                    cond_raw_utm=diag.cond_raw_utm,
-                    cond_hartley=diag.cond_hartley,
-                    rtk_clamp_applied=clamped,
-                    rtk_drift_before_clamp_m=round(rtk_drift, 4),
-                    accumulated_drift_m=round(accum_drift, 4),
-                    qc_flag_pending=qc_pending,
-                    projected_panel_centers_utm=proj_c,
-                    projected_panel_corners_utm=proj_b,
-                    refined_panel_centers_utm=ref_c,
-                    refined_panel_corners_utm=ref_b,
-                    reprojection_rmse_cm=round(diag.inlier_rmse_m * 100.0, 3),
-                    aisle_intrusion_rate=round(aisle_intr, 4),
-                    gpkg_hole_rate=round(gpkg_hole, 4),
-                    negative_space_shift_uv=(int(neg_shift[0]), int(neg_shift[1])),
-                    clean_panel_mask=clean_m,
-                )
-            )
-
-        # Kiểm định nhất quán liên khung & sai số đóng vòng biên toàn dải (Label-Free Strip QC)
         mean_intr = float(np.mean([fr.aisle_intrusion_rate for fr in frame_results])) if frame_results else 0.0
         mean_hole = float(np.mean([fr.gpkg_hole_rate for fr in frame_results])) if frame_results else 0.0
         cf_agree = compute_cross_frame_id_agreement(
             frames=ordered_frames,
             frame_results=frame_results,
-            T_curr_to_prev=T_curr_to_prev,
+            t_curr_to_prev=t_curr_to_prev,
             grid_index=self.grid_index,
             plant_code=plant_code,
         )
-        closure_err_m = 0.0
-        if len(anchor_indices) >= 2:
-            a_first, a_last = anchor_indices[0], anchor_indices[-1]
-            c_last_px = np.array([[ordered_frames[a_last].rgb_size[0] / 2.0, ordered_frames[a_last].rgb_size[1] / 2.0]])
-            A_loop = anchor_affines[a_first].copy()
-            for k_step in range(a_first + 1, a_last + 1):
-                if k_step in T_curr_to_prev:
-                    A_loop = A_loop @ T_curr_to_prev[k_step]
-                    A_loop[2, :] = [0.0, 0.0, 1.0]
-            p_loop = project_points_homography(c_last_px, A_loop)[0]
-            p_true = project_points_homography(c_last_px, anchor_affines[a_last])[0]
-            closure_err_m = float(np.linalg.norm(p_loop - p_true))
+        closure_err_m = self._compute_strip_closure_error(
+            ordered_frames, anchor_indices, anchor_affines, t_curr_to_prev
+        )
 
         return StripProjectionResult(
             plant_code=plant_code,
@@ -2636,7 +2858,7 @@ class BidirectionalStripHomographyProjector:
 
 def chain_unidirectional_8dof_strip(
     frames: Sequence[StripFrameInput],
-    H_start_anchor: np.ndarray,
+    h_start_anchor: np.ndarray,
     start_anchor_idx: int = 0,
     strip_median_lrf_m: Optional[float] = None,
 ) -> List[np.ndarray]:
@@ -2649,37 +2871,37 @@ def chain_unidirectional_8dof_strip(
     """
     ordered = sorted(frames, key=lambda f: f.strip_sequence_idx)
     n = len(ordered)
-    Hs: List[Optional[np.ndarray]] = [None] * n
-    Hs[start_anchor_idx] = H_start_anchor.copy()
-    cal_jac = _homography_to_local_affine(H_start_anchor, ordered[start_anchor_idx].rgb_size)[:2, :2]
+    h_list: List[Optional[np.ndarray]] = [None] * n
+    h_list[start_anchor_idx] = h_start_anchor.copy()
+    cal_jac = _homography_to_local_affine(h_start_anchor, ordered[start_anchor_idx].rgb_size)[:2, :2]
 
     for t in range(start_anchor_idx + 1, n):
-        T_8dof, _, _ = estimate_interframe_transform(
+        t_8dof, _, _ = estimate_interframe_transform(
             frame_prev=ordered[t - 1],
             frame_curr=ordered[t],
             model="8dof_homography",
             strip_median_lrf_m=strip_median_lrf_m,
             calibrated_linear_jacobian=cal_jac,
         )
-        H_next = Hs[t - 1] @ T_8dof
-        if abs(H_next[2, 2]) > 1e-12:
-            H_next = H_next / H_next[2, 2]
-        Hs[t] = H_next
+        h_next = h_list[t - 1] @ t_8dof
+        if abs(h_next[2, 2]) > 1e-12:
+            h_next = h_next / h_next[2, 2]
+        h_list[t] = h_next
 
     for t in range(start_anchor_idx - 1, -1, -1):
-        T_8dof, _, _ = estimate_interframe_transform(
+        t_8dof, _, _ = estimate_interframe_transform(
             frame_prev=ordered[t],
             frame_curr=ordered[t + 1],
             model="8dof_homography",
             strip_median_lrf_m=strip_median_lrf_m,
             calibrated_linear_jacobian=cal_jac,
         )
-        H_prev = Hs[t + 1] @ np.linalg.inv(T_8dof)
-        if abs(H_prev[2, 2]) > 1e-12:
-            H_prev = H_prev / H_prev[2, 2]
-        Hs[t] = H_prev
+        h_prev = h_list[t + 1] @ np.linalg.inv(t_8dof)
+        if abs(h_prev[2, 2]) > 1e-12:
+            h_prev = h_prev / h_prev[2, 2]
+        h_list[t] = h_prev
 
-    return [h if h is not None else np.eye(3, dtype=np.float64) for h in Hs]
+    return [h if h is not None else np.eye(3, dtype=np.float64) for h in h_list]
 
 
 def fit_local_6dof_affine(
@@ -2692,37 +2914,37 @@ def fit_local_6dof_affine(
     dst = np.asarray(dst_pts, dtype=np.float64).reshape(-1, 2)
     if len(src) < 3:
         return np.eye(3, dtype=np.float64)
-    M, mask = cv2.estimateAffine2D(
+    m_mat, mask = cv2.estimateAffine2D(
         src, dst, method=cv2.RANSAC, ransacReprojThreshold=ransac_reproj_threshold_m, maxIters=3000
     )
-    if M is None:
-        A_ls = np.hstack([src, np.ones((len(src), 1), dtype=np.float64)])
-        cx, _, _, _ = np.linalg.lstsq(A_ls, dst[:, 0], rcond=None)
-        cy, _, _, _ = np.linalg.lstsq(A_ls, dst[:, 1], rcond=None)
+    if m_mat is None:
+        a_ls = np.hstack([src, np.ones((len(src), 1), dtype=np.float64)])
+        cx, _, _, _ = np.linalg.lstsq(a_ls, dst[:, 0], rcond=None)
+        cy, _, _, _ = np.linalg.lstsq(a_ls, dst[:, 1], rcond=None)
         return np.array([[cx[0], cx[1], cx[2]], [cy[0], cy[1], cy[2]], [0.0, 0.0, 1.0]], dtype=np.float64)
     if mask is not None and int(mask.sum()) >= 3:
         inl = mask.ravel() == 1
-        A_ls = np.hstack([src[inl], np.ones((int(inl.sum()), 1), dtype=np.float64)])
-        cx, _, _, _ = np.linalg.lstsq(A_ls, dst[inl, 0], rcond=None)
-        cy, _, _, _ = np.linalg.lstsq(A_ls, dst[inl, 1], rcond=None)
+        a_ls = np.hstack([src[inl], np.ones((int(inl.sum()), 1), dtype=np.float64)])
+        cx, _, _, _ = np.linalg.lstsq(a_ls, dst[inl, 0], rcond=None)
+        cy, _, _, _ = np.linalg.lstsq(a_ls, dst[inl, 1], rcond=None)
         return np.array([[cx[0], cx[1], cx[2]], [cy[0], cy[1], cy[2]], [0.0, 0.0, 1.0]], dtype=np.float64)
-    return np.vstack([M.astype(np.float64), np.array([[0.0, 0.0, 1.0]])])
+    return np.vstack([m_mat.astype(np.float64), np.array([[0.0, 0.0, 1.0]])])
 
 
 def project_thermal_fault_to_utm(
     thermal_corners_px: np.ndarray,
-    H_thermal_to_rgb: np.ndarray,
-    H_rgb_to_utm: np.ndarray,
+    h_thermal_to_rgb: np.ndarray,
+    h_rgb_to_utm: np.ndarray,
 ) -> np.ndarray:
     """
     Chiếu liên hoàn 4 đỉnh hộp lỗi nhiệt OBB (ảnh `_T.JPG` 640x512) -> RGB (`_W.JPG`) -> UTM `EPSG:32649`.
     Cầu nối trực tiếp giữa Đầu việc 3.2 (`DualSensorAligner`), Đầu việc 4.2 (`strip_homography`)
     và Đầu việc 5.2 (`HungarianMatcher`).
     """
-    H_total = np.asarray(H_rgb_to_utm, dtype=np.float64) @ np.asarray(H_thermal_to_rgb, dtype=np.float64)
-    if abs(H_total[2, 2]) > 1e-12:
-        H_total = H_total / H_total[2, 2]
-    return project_points_homography(thermal_corners_px, H_total)
+    h_total = np.asarray(h_rgb_to_utm, dtype=np.float64) @ np.asarray(h_thermal_to_rgb, dtype=np.float64)
+    if abs(h_total[2, 2]) > 1e-12:
+        h_total = h_total / h_total[2, 2]
+    return project_points_homography(thermal_corners_px, h_total)
 
 
 def compute_spatial_error_metrics(

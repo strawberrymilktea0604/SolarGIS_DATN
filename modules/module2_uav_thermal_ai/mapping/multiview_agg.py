@@ -201,6 +201,35 @@ def bbox_dict_from_corners(corners_px: np.ndarray) -> Dict[str, Any]:
     }
 
 
+def _score_track_for_obs(
+    obs: RawFaultObservation,
+    track: Sequence[RawFaultObservation],
+    ox: float,
+    oy: float,
+    track_link_radius_m: float,
+    max_frame_gap: int,
+) -> Optional[float]:
+    last = track[-1]
+    if last.fault_class != obs.fault_class:
+        return None
+    same_mid = obs.module_id is not None and any(o.module_id == obs.module_id for o in track)
+    same_frame = any(o.image_pair_id == obs.image_pair_id for o in track)
+    if same_frame and not same_mid:
+        return None
+    frame_gap = abs(int(obs.strip_sequence_idx) - int(last.strip_sequence_idx))
+    if frame_gap > max_frame_gap:
+        return None
+    min_d = min(
+        math.hypot(ox - float(o.projected_centroid_utm[0]), oy - float(o.projected_centroid_utm[1]))
+        for o in track[-3:]
+    )
+    if same_mid:
+        return min_d * 0.5
+    if min_d <= float(track_link_radius_m):
+        return min_d
+    return None
+
+
 def _link_physical_defect_tracks(
     observations: Sequence[RawFaultObservation],
     track_link_radius_m: float = 1.25,
@@ -228,34 +257,10 @@ def _link_physical_defect_tracks(
         ox, oy = float(obs.projected_centroid_utm[0]), float(obs.projected_centroid_utm[1])
 
         for t_idx, track in enumerate(tracks):
-            last = track[-1]
-            if last.fault_class != obs.fault_class:
-                continue
-            # Không gộp 2 lỗi khác nhau trên cùng 1 khung ảnh trừ khi đã có cùng module_id
-            same_frame = any(o.image_pair_id == obs.image_pair_id for o in track)
-            if same_frame and not (obs.module_id is not None and any(o.module_id == obs.module_id for o in track)):
-                continue
-
-            frame_gap = abs(int(obs.strip_sequence_idx) - int(last.strip_sequence_idx))
-            if frame_gap > max_frame_gap:
-                continue
-
-            # Khoảng cách nhỏ nhất tới các quan sát gần nhất trong track
-            min_d = min(
-                math.hypot(ox - float(o.projected_centroid_utm[0]), oy - float(o.projected_centroid_utm[1]))
-                for o in track[-3:]
-            )
-            same_mid = obs.module_id is not None and any(o.module_id == obs.module_id for o in track)
-
-            if same_mid:
-                score = min_d * 0.5  # Ưu tiên tuyệt đối track đang mang cùng module_id
-                if score < best_score:
-                    best_score = score
-                    best_track_idx = t_idx
-            elif min_d <= float(track_link_radius_m):
-                if min_d < best_score:
-                    best_score = min_d
-                    best_track_idx = t_idx
+            score = _score_track_for_obs(obs, track, ox, oy, track_link_radius_m, max_frame_gap)
+            if score is not None and score < best_score:
+                best_score = score
+                best_track_idx = t_idx
 
         if best_track_idx is not None:
             tracks[best_track_idx].append(obs)
@@ -373,6 +378,125 @@ class MultiViewObservationAggregator:
         self.enforce_irradiance_qc = bool(enforce_irradiance_qc)
         self.min_observations_for_auto_verify = int(max(1, min_observations_for_auto_verify))
 
+    @staticmethod
+    def _group_tracks_by_key(
+        tracks: Sequence[Sequence[RawFaultObservation]],
+    ) -> Tuple[
+        Dict[Tuple[str, str, str], List[RawFaultObservation]],
+        Dict[Tuple[str, str, str], int],
+        Dict[Tuple[str, str, str], bool],
+        Dict[Tuple[str, str, str], set[str]],
+        int,
+    ]:
+        grouped: Dict[Tuple[str, str, str], List[RawFaultObservation]] = defaultdict(list)
+        group_mvt: Dict[Tuple[str, str, str], int] = {}
+        group_conflict: Dict[Tuple[str, str, str], bool] = defaultdict(bool)
+        group_observed_mids: Dict[Tuple[str, str, str], set[str]] = defaultdict(set)
+        n_conflict_tracks = 0
+
+        for track in tracks:
+            winner_mid, winner_mvt, has_conflict, obs_mids = _resolve_track_consensus(track)
+            if winner_mid is None or winner_mvt is None:
+                continue
+            if has_conflict:
+                n_conflict_tracks += 1
+            key = (track[0].campaign_id, winner_mid, track[0].fault_class)
+            grouped[key].extend(track)
+            group_mvt[key] = winner_mvt
+            if has_conflict:
+                group_conflict[key] = True
+            group_observed_mids[key].update(obs_mids)
+
+        return grouped, group_mvt, group_conflict, group_observed_mids, n_conflict_tracks
+
+    def _build_aggregated_record(
+        self,
+        key: Tuple[str, str, str],
+        obs_list: List[RawFaultObservation],
+        mvt_id: int,
+        has_conflict: bool,
+        obs_mids: List[str],
+        irradiance_wm2: Optional[float],
+        crop_output_dir: Optional[str | Path],
+    ) -> AggregatedFaultRecord:
+        camp_id, mid, fault_cls = key
+        aligned_obs = [o for o in obs_list if o.module_id == mid] or obs_list
+        best_nadir = min(
+            aligned_obs,
+            key=lambda o: (float(o.dist_to_image_center_px), -float(o.hungarian_margin), -float(o.spatial_iou)),
+        )
+        peak_thermal = max(
+            obs_list,
+            key=lambda o: (float(o.temp_delta_measured_c), float(o.temp_max_c)),
+        )
+        eff_irr = float(irradiance_wm2) if irradiance_wm2 is not None else float(peak_thermal.irradiance_wm2)
+        iec = classify_iec_coa(
+            fault_class=fault_cls,
+            temp_max_c=peak_thermal.temp_max_c,
+            temp_median_ref_c=peak_thermal.temp_median_ref_c,
+            irradiance_wm2=eff_irr,
+        )
+
+        distinct_pairs = sorted({o.image_pair_id for o in obs_list})
+        obs_count = len(distinct_pairs)
+        max_conf = max(float(o.confidence) for o in obs_list)
+
+        reasons: List[str] = list(best_nadir.frame_qc_reasons)
+        if best_nadir.frame_qc_status != "AUTO_VERIFIED" and not reasons:
+            reasons.append("NADIR_VIEW_PENDING_QC")
+        if has_conflict:
+            reasons.append(f"CROSS_FRAME_ID_CONFLICT({' vs '.join(obs_mids)})")
+        if obs_count < self.min_observations_for_auto_verify:
+            reasons.append(f"SINGLE_VIEW_ONLY(obs={obs_count}<{self.min_observations_for_auto_verify})")
+        if (
+            self.enforce_irradiance_qc
+            and eff_irr < IEC_MIN_IRRADIANCE_WM2
+            and not any(r.startswith("LOW_IRRADIANCE") for r in reasons)
+        ):
+            reasons.append(f"LOW_IRRADIANCE({eff_irr:.1f}<{IEC_MIN_IRRADIANCE_WM2:.0f}Wm2)")
+
+        dedup_reasons = list(dict.fromkeys(reasons))
+        final_qc: Literal["AUTO_VERIFIED", "PENDING_QC"] = "AUTO_VERIFIED" if not dedup_reasons else "PENDING_QC"
+        reviewer_note = "; ".join(dedup_reasons) if final_qc == "PENDING_QC" else None
+
+        rec = AggregatedFaultRecord(
+            campaign_id=camp_id,
+            module_id=mid,
+            mvt_id=int(mvt_id),
+            best_image_pair_id=best_nadir.image_pair_id,
+            observation_count=obs_count,
+            fault_class=fault_cls,
+            iec_coa_class=int(iec.iec_coa_class),
+            om_priority=str(iec.om_priority or "MEDIUM"),
+            confidence=round(max_conf, 4),
+            temp_max_c=round(float(iec.temp_max_c), 2),
+            temp_median_ref_c=round(float(iec.temp_median_ref_c), 2),
+            temp_delta_measured_c=round(float(iec.temp_delta_measured_c), 2),
+            temp_delta_norm_1000wm2_c=round(float(iec.temp_delta_norm_1000wm2_c), 2),
+            spatial_iou=round(float(best_nadir.spatial_iou), 4),
+            centroid_error_cm=round(float(best_nadir.centroid_error_cm), 2),
+            hungarian_margin=round(float(best_nadir.hungarian_margin), 4),
+            anchoring_mode=best_nadir.anchoring_mode,
+            qc_status=final_qc,
+            qc_reasons=dedup_reasons,
+            reviewer_note=reviewer_note,
+            crop_rgb_url=best_nadir.crop_rgb_url,
+            crop_thermal_url=best_nadir.crop_thermal_url,
+            bbox_thermal_px=best_nadir.bbox_thermal_px,
+            hotspot_geom_wkt=corners_to_polygon_wkt(best_nadir.projected_corners_utm),
+            min_dist_to_image_center_px=round(float(best_nadir.dist_to_image_center_px), 2),
+            cross_frame_conflict=has_conflict,
+            observed_module_ids=obs_mids,
+            source_image_pair_ids=distinct_pairs,
+            best_rgb_path=best_nadir.rgb_path,
+            best_thermal_path=best_nadir.thermal_path,
+            best_rgb_corners_px=best_nadir.rgb_corners_px,
+            best_thermal_corners_px=best_nadir.thermal_corners_px,
+        )
+        if crop_output_dir is not None:
+            save_nadir_fault_crops(rec, output_dir=crop_output_dir)
+        return rec
+
     def aggregate(
         self,
         observations: Sequence[RawFaultObservation],
@@ -409,138 +533,36 @@ class MultiViewObservationAggregator:
                 records=[],
             )
 
-        # Chỉ giữ các lỗi hợp lệ trong 4 lớp chuẩn DATA_CONTRACT.md
         valid_obs = [o for o in observations if o.fault_class in FAULT_CLASS_NAME_TO_ID]
         unmatched = [o for o in valid_obs if o.module_id is None or o.mvt_id is None]
         matched = [o for o in valid_obs if o.module_id is not None and o.mvt_id is not None]
 
-        # Bước 1: Liên kết track vật lý liên khung để bắt xung đột mã module_id (`ID_CONFLICT`)
         tracks = _link_physical_defect_tracks(
             matched,
             track_link_radius_m=self.track_link_radius_m,
             max_frame_gap=self.max_frame_gap,
         )
+        grouped, group_mvt, group_conflict, group_observed_mids, n_conflict_tracks = (
+            self._group_tracks_by_key(tracks)
+        )
 
-        # Gom các quan sát theo khóa duy nhất (campaign_id, resolved_module_id, fault_class)
-        grouped: Dict[Tuple[str, str, str], List[RawFaultObservation]] = defaultdict(list)
-        group_mvt: Dict[Tuple[str, str, str], int] = {}
-        group_conflict: Dict[Tuple[str, str, str], bool] = defaultdict(bool)
-        group_observed_mids: Dict[Tuple[str, str, str], set[str]] = defaultdict(set)
-        n_conflict_tracks = 0
-
-        for track in tracks:
-            winner_mid, winner_mvt, has_conflict, obs_mids = _resolve_track_consensus(track)
-            if winner_mid is None or winner_mvt is None:
-                continue
-            if has_conflict:
-                n_conflict_tracks += 1
-            key = (track[0].campaign_id, winner_mid, track[0].fault_class)
-            grouped[key].extend(track)
-            group_mvt[key] = winner_mvt
-            if has_conflict:
-                group_conflict[key] = True
-            group_observed_mids[key].update(obs_mids)
-
-        # Bước 2 & 3: Hợp nhất từng nhóm duy nhất (campaign_id, module_id, fault_class)
         records: List[AggregatedFaultRecord] = []
         n_auto = 0
         n_pending = 0
-
         for key in sorted(grouped.keys()):
-            camp_id, mid, fault_cls = key
-            obs_list = grouped[key]
-            mvt_id = group_mvt[key]
-            has_conflict = bool(group_conflict[key])
-            obs_mids = sorted(group_observed_mids[key])
-
-            # Ưu tiên các quan sát đã gán đúng `mid` khi chọn ảnh đại diện nadir nhất
-            aligned_obs = [o for o in obs_list if o.module_id == mid] or obs_list
-            best_nadir = min(
-                aligned_obs,
-                key=lambda o: (float(o.dist_to_image_center_px), -float(o.hungarian_margin), -float(o.spatial_iou)),
+            rec = self._build_aggregated_record(
+                key=key,
+                obs_list=grouped[key],
+                mvt_id=group_mvt[key],
+                has_conflict=bool(group_conflict[key]),
+                obs_mids=sorted(group_observed_mids[key]),
+                irradiance_wm2=irradiance_wm2,
+                crop_output_dir=crop_output_dir,
             )
-
-            # Chọn đỉnh chênh lệch nhiệt độ MAX(temp_delta_measured_c)
-            peak_thermal = max(
-                obs_list,
-                key=lambda o: (float(o.temp_delta_measured_c), float(o.temp_max_c)),
-            )
-
-            eff_irr = float(irradiance_wm2) if irradiance_wm2 is not None else float(peak_thermal.irradiance_wm2)
-            iec = classify_iec_coa(
-                fault_class=fault_cls,
-                temp_max_c=peak_thermal.temp_max_c,
-                temp_median_ref_c=peak_thermal.temp_median_ref_c,
-                irradiance_wm2=eff_irr,
-            )
-
-            distinct_pairs = sorted({o.image_pair_id for o in obs_list})
-            obs_count = len(distinct_pairs)
-            max_conf = max(float(o.confidence) for o in obs_list)
-
-            # Tập hợp các lý do QC (Dual-Threshold + Aisle-Intrusion + Cross-Frame Consensus + IEC Irradiance)
-            reasons: List[str] = list(best_nadir.frame_qc_reasons)
-            if best_nadir.frame_qc_status != "AUTO_VERIFIED" and not reasons:
-                reasons.append("NADIR_VIEW_PENDING_QC")
-            if has_conflict:
-                reasons.append(f"CROSS_FRAME_ID_CONFLICT({' vs '.join(obs_mids)})")
-            if obs_count < self.min_observations_for_auto_verify:
-                reasons.append(f"SINGLE_VIEW_ONLY(obs={obs_count}<{self.min_observations_for_auto_verify})")
-            if self.enforce_irradiance_qc and eff_irr < IEC_MIN_IRRADIANCE_WM2:
-                if not any(r.startswith("LOW_IRRADIANCE") for r in reasons):
-                    reasons.append(f"LOW_IRRADIANCE({eff_irr:.1f}<{IEC_MIN_IRRADIANCE_WM2:.0f}Wm2)")
-
-            # Khử trùng lặp lý do giữ nguyên thứ tự
-            dedup_reasons = list(dict.fromkeys(reasons))
-            final_qc: Literal["AUTO_VERIFIED", "PENDING_QC"] = "AUTO_VERIFIED" if not dedup_reasons else "PENDING_QC"
-            reviewer_note = "; ".join(dedup_reasons) if final_qc == "PENDING_QC" else None
-
-            if final_qc == "AUTO_VERIFIED":
+            if rec.qc_status == "AUTO_VERIFIED":
                 n_auto += 1
             else:
                 n_pending += 1
-
-            # Ưu tiên `UNIDIRECTIONAL_RTK_CLAMPED` nếu ảnh đại diện chạy chế độ suy giảm RTH
-            anchoring_mode = best_nadir.anchoring_mode
-
-            rec = AggregatedFaultRecord(
-                campaign_id=camp_id,
-                module_id=mid,
-                mvt_id=int(mvt_id),
-                best_image_pair_id=best_nadir.image_pair_id,
-                observation_count=obs_count,
-                fault_class=fault_cls,
-                iec_coa_class=int(iec.iec_coa_class),
-                om_priority=str(iec.om_priority or "MEDIUM"),
-                confidence=round(max_conf, 4),
-                temp_max_c=round(float(iec.temp_max_c), 2),
-                temp_median_ref_c=round(float(iec.temp_median_ref_c), 2),
-                temp_delta_measured_c=round(float(iec.temp_delta_measured_c), 2),
-                temp_delta_norm_1000wm2_c=round(float(iec.temp_delta_norm_1000wm2_c), 2),
-                spatial_iou=round(float(best_nadir.spatial_iou), 4),
-                centroid_error_cm=round(float(best_nadir.centroid_error_cm), 2),
-                hungarian_margin=round(float(best_nadir.hungarian_margin), 4),
-                anchoring_mode=anchoring_mode,
-                qc_status=final_qc,
-                qc_reasons=dedup_reasons,
-                reviewer_note=reviewer_note,
-                crop_rgb_url=best_nadir.crop_rgb_url,
-                crop_thermal_url=best_nadir.crop_thermal_url,
-                bbox_thermal_px=best_nadir.bbox_thermal_px,
-                hotspot_geom_wkt=corners_to_polygon_wkt(best_nadir.projected_corners_utm),
-                min_dist_to_image_center_px=round(float(best_nadir.dist_to_image_center_px), 2),
-                cross_frame_conflict=has_conflict,
-                observed_module_ids=obs_mids,
-                source_image_pair_ids=distinct_pairs,
-                best_rgb_path=best_nadir.rgb_path,
-                best_thermal_path=best_nadir.thermal_path,
-                best_rgb_corners_px=best_nadir.rgb_corners_px,
-                best_thermal_corners_px=best_nadir.thermal_corners_px,
-            )
-
-            if crop_output_dir is not None:
-                save_nadir_fault_crops(rec, output_dir=crop_output_dir)
-
             records.append(rec)
 
         n_matched_raw = len(matched)
@@ -788,16 +810,24 @@ def upsert_aggregated_faults_to_postgis(
         conn.commit()
 
     # Nếu 1 module có nhiều lớp lỗi trong cùng lô, trả về bản ghi nặng nhất cho sự kiện SSE
+    updated_modules = _build_pubsub_module_items(records, db_mvt_map)
+    return updated_modules, is_latest
+
+
+def _build_pubsub_module_items(
+    records: Sequence[AggregatedFaultRecord],
+    db_mvt_map: Dict[str, int],
+) -> List[Dict[str, Any]]:
     best_per_module: Dict[str, AggregatedFaultRecord] = {}
     for rec in records:
         prev = best_per_module.get(rec.module_id)
         if prev is None:
             best_per_module[rec.module_id] = rec
-        else:
-            rank_new = (rec.iec_coa_class, SEVERITY_RANK.get(rec.fault_class, 0), rec.temp_delta_measured_c)
-            rank_old = (prev.iec_coa_class, SEVERITY_RANK.get(prev.fault_class, 0), prev.temp_delta_measured_c)
-            if rank_new > rank_old:
-                best_per_module[rec.module_id] = rec
+            continue
+        rank_new = (rec.iec_coa_class, SEVERITY_RANK.get(rec.fault_class, 0), rec.temp_delta_measured_c)
+        rank_old = (prev.iec_coa_class, SEVERITY_RANK.get(prev.fault_class, 0), prev.temp_delta_measured_c)
+        if rank_new > rank_old:
+            best_per_module[rec.module_id] = rec
 
     updated_modules: List[Dict[str, Any]] = []
     for rec in best_per_module.values():
@@ -805,8 +835,7 @@ def upsert_aggregated_faults_to_postgis(
         if rec.module_id in db_mvt_map:
             item["mvt_id"] = db_mvt_map[rec.module_id]
         updated_modules.append(item)
-
-    return updated_modules, is_latest
+    return updated_modules
 
 
 def reconcile_latest_campaign_solar_modules(

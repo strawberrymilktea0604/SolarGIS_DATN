@@ -59,7 +59,7 @@ def normalize_block_code(layer_val, module_id):
         m = re.search(r"(block\s*\d+)", str(layer_val), re.IGNORECASE)
         if m:
             return m.group(1).replace(" ", "").lower()
-        return re.sub(r"[^a-zA-Z0-9_]", "_", str(layer_val)).lower()
+        return re.sub(r"\W", "_", str(layer_val), flags=re.ASCII).lower()
     return "block1"
 
 
@@ -112,49 +112,36 @@ ALLOWED_DB_USERS = {"solargis": "solargis"}
 ALLOWED_DB_NAMES = {"solargis_db": "solargis_db"}
 
 
-def ingest_single_gpkg(gpkg_path, plant_code, container_name="solargis_postgis", db_user="solargis", db_name="solargis_db"):
-    plant_code = plant_code.upper()
-    if plant_code not in PLANT_META:
-        raise ValueError("Unsupported plant_code: {}".format(plant_code))
-
+def _resolve_safe_gpkg_path(gpkg_path, plant_code):
     repo_root_real = os.path.realpath(os.path.join(os.path.dirname(__file__), "..", ".."))
     requested_real = os.path.realpath(gpkg_path)
     gpkg_dir = os.path.join(repo_root_real, "data", "gpkg")
-    safe_gpkg_path = None
     if os.path.isdir(gpkg_dir):
         for fname in sorted(os.listdir(gpkg_dir)):
-            if fname.lower().endswith(".gpkg"):
-                candidate = os.path.join(gpkg_dir, fname)
-                if os.path.realpath(candidate) == requested_real:
-                    safe_gpkg_path = candidate
-                    break
-    if safe_gpkg_path is None:
-        default_candidate = os.path.realpath(PLANT_META[plant_code][2])
-        if requested_real == default_candidate and os.path.isfile(default_candidate):
-            safe_gpkg_path = default_candidate
-    if safe_gpkg_path is None:
-        raise IOError("Không tìm thấy file GeoPackage hợp lệ trong data/gpkg/: {}".format(requested_real))
+            if not fname.lower().endswith(".gpkg"):
+                continue
+            candidate = os.path.join(gpkg_dir, fname)
+            if os.path.realpath(candidate) == requested_real:
+                return candidate
+    default_candidate = os.path.realpath(PLANT_META[plant_code][2])
+    if requested_real == default_candidate and os.path.isfile(default_candidate):
+        return default_candidate
+    raise IOError("Không tìm thấy file GeoPackage hợp lệ trong data/gpkg/: {}".format(requested_real))
 
+
+def _validate_db_targets(container_name, db_user, db_name):
     if container_name not in ALLOWED_CONTAINERS:
         raise ValueError("Tham số container_name không nằm trong danh sách cho phép: {}".format(container_name))
     if db_user not in ALLOWED_DB_USERS:
         raise ValueError("Tham số db_user không nằm trong danh sách cho phép: {}".format(db_user))
     if db_name not in ALLOWED_DB_NAMES:
         raise ValueError("Tham số db_name không nằm trong danh sách cho phép: {}".format(db_name))
+    return ALLOWED_CONTAINERS[container_name], ALLOWED_DB_USERS[db_user], ALLOWED_DB_NAMES[db_name]
 
-    safe_container = ALLOWED_CONTAINERS[container_name]
-    safe_db_user = ALLOWED_DB_USERS[db_user]
-    safe_db_name = ALLOWED_DB_NAMES[db_name]
 
-    plant_name, capacity_mwp, _, mvt_base = PLANT_META[plant_code]
-    prefix = plant_code.lower()
-
-    print("=================================================================")
-    print("[1/4] Đang đọc GeoPackage: {} (Mã nhà máy: {})...".format(safe_gpkg_path, plant_code))
+def _read_gpkg_modules(safe_gpkg_path):
     conn = sqlite3.connect(safe_gpkg_path, uri=False)
     cur = conn.cursor()
-
-    # Đọc ranh giới nhà máy từ bảng aoi_boundary (nếu có)
     aoi_wkb_hex = None
     try:
         row_aoi = cur.execute("SELECT geom FROM aoi_boundary LIMIT 1").fetchone()
@@ -172,10 +159,32 @@ def ingest_single_gpkg(gpkg_path, plant_code, container_name="solargis_postgis",
     )
     rows = cur.execute(select_cols).fetchall()
     conn.close()
+    return aoi_wkb_hex, rows
 
-    print("      Đã đọc {} tấm pin từ bảng 'modules'.".format(len(rows)))
 
-    # Tập hợp danh sách block và string duy nhất
+def _normalize_single_module_row(idx_pos, row, prefix, mvt_base, seen_module_ids):
+    fid, geom_blob, id_pin, row_id, tam_x, tam_y, layer_val, string_val, mod_id, is_rec, raw_mvt_id = row
+    wkb_hex = gpkg_blob_to_wkb_hex(geom_blob)
+    if not wkb_hex:
+        return None
+
+    b_code = normalize_block_code(layer_val, mod_id)
+    s_code = normalize_string_code(string_val, mod_id)
+    r_id = max(1, min(6, int(row_id) if row_id is not None else 1))
+    p_idx = max(1, int(id_pin) if id_pin is not None else int(fid))
+    mvt_id_val = int(raw_mvt_id) if raw_mvt_id is not None else (mvt_base + idx_pos)
+
+    resolved_mod_id = str(mod_id).strip() if mod_id else "{}_{}_{}_{:05d}".format(prefix, b_code, s_code, p_idx)
+    if resolved_mod_id in seen_module_ids:
+        resolved_mod_id = "{}_dup{}".format(resolved_mod_id, fid)
+    seen_module_ids.add(resolved_mod_id)
+
+    rec_bool = "t" if (is_rec and int(is_rec) != 0) else "f"
+    pt = (float(tam_x), float(tam_y), r_id, p_idx) if (tam_x is not None and tam_y is not None) else None
+    return (mvt_id_val, resolved_mod_id, b_code, s_code, r_id, p_idx, rec_bool, wkb_hex), pt
+
+
+def _prepare_clean_modules(rows, prefix, mvt_base):
     blocks_set = set()
     strings_set = set()
     string_pts_map = {}
@@ -183,42 +192,22 @@ def ingest_single_gpkg(gpkg_path, plant_code, container_name="solargis_postgis",
     clean_modules = []
 
     for idx_pos, r in enumerate(rows):
-        fid, geom_blob, id_pin, row_id, tam_x, tam_y, layer_val, string_val, mod_id, is_rec, raw_mvt_id = r
-        wkb_hex = gpkg_blob_to_wkb_hex(geom_blob)
-        if not wkb_hex:
+        parsed = _normalize_single_module_row(idx_pos, r, prefix, mvt_base, seen_module_ids)
+        if parsed is None:
             continue
-
-        b_code = normalize_block_code(layer_val, mod_id)
-        s_code = normalize_string_code(string_val, mod_id)
-        r_id = int(row_id) if row_id is not None else 1
-        r_id = max(1, min(6, r_id))
-        p_idx = int(id_pin) if id_pin is not None else int(fid)
-        p_idx = max(1, p_idx)
-        mvt_id_val = int(raw_mvt_id) if raw_mvt_id is not None else (mvt_base + idx_pos)
-
-        if not mod_id:
-            mod_id = "{}_{}_{}_{:05d}".format(prefix, b_code, s_code, p_idx)
-        else:
-            mod_id = str(mod_id).strip()
-
-        # Nếu có trùng module_id, gắn hậu tố fid để không mất tấm pin nào
-        if mod_id in seen_module_ids:
-            mod_id = "{}_dup{}".format(mod_id, fid)
-        seen_module_ids.add(mod_id)
-
-        rec_bool = "t" if (is_rec and int(is_rec) != 0) else "f"
+        mod_tuple, pt = parsed
+        b_code, s_code = mod_tuple[2], mod_tuple[3]
         blocks_set.add(b_code)
         strings_set.add((b_code, s_code))
-        if tam_x is not None and tam_y is not None:
-            string_pts_map.setdefault((b_code, s_code), []).append((float(tam_x), float(tam_y), r_id, p_idx))
-        clean_modules.append((mvt_id_val, mod_id, b_code, s_code, r_id, p_idx, rec_bool, wkb_hex))
+        if pt is not None:
+            string_pts_map.setdefault((b_code, s_code), []).append(pt)
+        clean_modules.append(mod_tuple)
 
     string_pca_map = {k: compute_locked_pca_axis(v) for k, v in string_pts_map.items()}
+    return blocks_set, strings_set, clean_modules, string_pca_map
 
-    print("[2/4] Chuẩn bị luồng nạp tốc độ cao (COPY) cho {} Blocks, {} Strings, {} Modules...".format(
-        len(blocks_set), len(strings_set), len(clean_modules)
-    ))
 
+def _build_ingest_sql(plant_code, plant_name, capacity_mwp, prefix, aoi_wkb_hex, clean_modules, string_pca_map):
     sql_lines = [
         "BEGIN;",
         "CREATE TEMP TABLE tmp_ingest_modules (",
@@ -349,15 +338,38 @@ ANALYZE solar_modules;
     ))
 
     joined_sql = "\n".join(sql_lines)
-    if isinstance(joined_sql, bytes):
-        sql_payload = joined_sql
-    else:
-        sql_payload = joined_sql.encode("utf-8")
+    return joined_sql if isinstance(joined_sql, bytes) else joined_sql.encode("utf-8")
+
+
+def ingest_single_gpkg(gpkg_path, plant_code, container_name="solargis_postgis", db_user="solargis", db_name="solargis_db"):
+    plant_code = plant_code.upper()
+    if plant_code not in PLANT_META:
+        raise ValueError("Unsupported plant_code: {}".format(plant_code))
+
+    safe_gpkg_path = _resolve_safe_gpkg_path(gpkg_path, plant_code)
+    safe_container, safe_db_user, safe_db_name = _validate_db_targets(container_name, db_user, db_name)
+
+    plant_name, capacity_mwp, _, mvt_base = PLANT_META[plant_code]
+    prefix = plant_code.lower()
+
+    print("=================================================================")
+    print("[1/4] Đang đọc GeoPackage: {} (Mã nhà máy: {})...".format(safe_gpkg_path, plant_code))
+    aoi_wkb_hex, rows = _read_gpkg_modules(safe_gpkg_path)
+    print("      Đã đọc {} tấm pin từ bảng 'modules'.".format(len(rows)))
+
+    blocks_set, strings_set, clean_modules, string_pca_map = _prepare_clean_modules(rows, prefix, mvt_base)
+
+    print("[2/4] Chuẩn bị luồng nạp tốc độ cao (COPY) cho {} Blocks, {} Strings, {} Modules...".format(
+        len(blocks_set), len(strings_set), len(clean_modules)
+    ))
+    sql_payload = _build_ingest_sql(
+        plant_code, plant_name, capacity_mwp, prefix, aoi_wkb_hex, clean_modules, string_pca_map
+    )
 
     print("[3/4] Đang truyền dữ liệu vào container PostGIS '{}'...".format(safe_container))
     cmd = ["docker", "exec", "-i", safe_container, "psql", "-U", safe_db_user, "-d", safe_db_name, "-v", "ON_ERROR_STOP=1"]
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    out, err = proc.communicate(input=sql_payload)
+    _, err = proc.communicate(input=sql_payload)
 
     if proc.returncode != 0:
         print("LỖI KHI NẠP POSTGIS:\n", err.decode("utf-8", errors="replace"), file=sys.stderr)

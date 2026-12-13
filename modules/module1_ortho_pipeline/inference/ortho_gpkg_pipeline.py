@@ -70,6 +70,31 @@ class AutoCompleteStats:
         return asdict(self)
 
 
+def _suppress_intersecting_neighbors(
+    idx: int,
+    p_i: Polygon,
+    a_i: float,
+    polys: List[Polygon],
+    areas: np.ndarray,
+    tree: STRtree,
+    suppressed: np.ndarray,
+    iou_thres: float,
+    ios_thres: float,
+) -> None:
+    for nbr in tree.query(p_i, predicate="intersects"):
+        nbr = int(nbr)
+        if suppressed[nbr] or nbr == idx:
+            continue
+        inter = p_i.intersection(polys[nbr]).area
+        if inter <= 0.0:
+            continue
+        union = a_i + areas[nbr] - inter
+        iou = inter / max(union, 1e-9)
+        ios = inter / max(min(a_i, areas[nbr]), 1e-9)
+        if iou >= iou_thres or ios >= ios_thres:
+            suppressed[nbr] = True
+
+
 def rotational_nms_polygons(
     polys: List[Polygon],
     scores: List[float],
@@ -97,21 +122,9 @@ def rotational_nms_polygons(
         if suppressed[idx]:
             continue
         keep.append(int(idx))
-        p_i = polys[idx]
-        a_i = areas[idx]
-
-        for nbr in tree.query(p_i, predicate="intersects"):
-            nbr = int(nbr)
-            if suppressed[nbr] or nbr == idx:
-                continue
-            inter = p_i.intersection(polys[nbr]).area
-            if inter <= 0.0:
-                continue
-            union = a_i + areas[nbr] - inter
-            iou = inter / max(union, 1e-9)
-            ios = inter / max(min(a_i, areas[nbr]), 1e-9)
-            if iou >= iou_thres or ios >= ios_thres:
-                suppressed[nbr] = True
+        _suppress_intersecting_neighbors(
+            int(idx), polys[idx], areas[idx], polys, areas, tree, suppressed, iou_thres, ios_thres
+        )
 
     return keep
 
@@ -185,6 +198,55 @@ def load_and_normalize_gpkg(
     return gdf, aoi_gdf
 
 
+def _append_tile_polygons(
+    corners_px: np.ndarray,
+    confs: np.ndarray,
+    w_tf: Any,
+    raw_polys: List[Polygon],
+    raw_scores: List[float],
+) -> None:
+    for pts_px, conf in zip(corners_px, confs):
+        utm_pts = [w_tf * (float(px), float(py)) for px, py in pts_px]
+        poly = Polygon(utm_pts)
+        if poly.is_valid and poly.area > 0.3:
+            raw_polys.append(poly)
+            raw_scores.append(float(conf))
+
+
+def _scan_ortho_windows(
+    tif_path: Path,
+    detector: OnnxObbDetector,
+    tile_size: int,
+    stride: int,
+) -> Tuple[Any, int, List[Polygon], List[float]]:
+    raw_polys: List[Polygon] = []
+    raw_scores: List[float] = []
+    valid_tiles = 0
+
+    with rasterio.open(tif_path) as src:
+        crs = src.crs
+        windows = [
+            Window(c, r, tile_size, tile_size)
+            for r in range(0, src.height, stride)
+            for c in range(0, src.width, stride)
+        ]
+        for win in windows:
+            arr = src.read([1, 2, 3], window=win, boundless=True, fill_value=0)
+            rgb = np.transpose(arr, (1, 2, 0))
+            band_sum = rgb.sum(axis=2)
+            non_empty = float(((band_sum > 15) & (band_sum < 755)).mean())
+            if non_empty < 0.08:
+                continue
+
+            valid_tiles += 1
+            corners_px, confs = detector.predict(rgb[:, :, ::-1])
+            if len(confs) == 0:
+                continue
+            _append_tile_polygons(corners_px, confs, win_transform(win, src.transform), raw_polys, raw_scores)
+
+    return crs, valid_tiles, raw_polys, raw_scores
+
+
 def run_onnx_sliding_window(
     detector: OnnxObbDetector,
     plant_code: str,
@@ -202,40 +264,7 @@ def run_onnx_sliding_window(
 
     stride = int(tile_size * (1.0 - overlap))
     t_inf0 = time.perf_counter()
-    raw_polys: List[Polygon] = []
-    raw_scores: List[float] = []
-    valid_tiles = 0
-
-    with rasterio.open(tif_path) as src:
-        crs = src.crs
-        windows = [
-            Window(c, r, tile_size, tile_size)
-            for r in range(0, src.height, stride)
-            for c in range(0, src.width, stride)
-        ]
-
-        for win in windows:
-            arr = src.read([1, 2, 3], window=win, boundless=True, fill_value=0)
-            rgb = np.transpose(arr, (1, 2, 0))
-            band_sum = rgb.sum(axis=2)
-            non_empty = float(((band_sum > 15) & (band_sum < 755)).mean())
-            if non_empty < 0.08:
-                continue
-
-            valid_tiles += 1
-            bgr = rgb[:, :, ::-1]
-            corners_px, confs = detector.predict(bgr)
-            if len(confs) == 0:
-                continue
-
-            w_tf = win_transform(win, src.transform)
-            for pts_px, conf in zip(corners_px, confs):
-                utm_pts = [w_tf * (float(px), float(py)) for px, py in pts_px]
-                poly = Polygon(utm_pts)
-                if poly.is_valid and poly.area > 0.3:
-                    raw_polys.append(poly)
-                    raw_scores.append(float(conf))
-
+    crs, valid_tiles, raw_polys, raw_scores = _scan_ortho_windows(tif_path, detector, tile_size, stride)
     infer_sec = time.perf_counter() - t_inf0
 
     t_nms0 = time.perf_counter()
@@ -327,6 +356,94 @@ def _overlaps_existing(
     return False
 
 
+def _build_meta_lookup(gdf_in: gpd.GeoDataFrame) -> Dict[Tuple[str, str], Tuple[str, str]]:
+    meta_lookup: Dict[Tuple[str, str], Tuple[str, str]] = {}
+    for _, row in gdf_in.iterrows():
+        b_key = normalize_block_code(str(row["layer"]), str(row["module_id"]))
+        s_key = normalize_string_code(str(row["String_ID"]), str(row["module_id"]))
+        if (b_key, s_key) not in meta_lookup:
+            meta_lookup[(b_key, s_key)] = (str(row["layer"]), str(row.get("path", "")))
+    return meta_lookup
+
+
+def _allocate_unique_module_id(base_id: str, seen_ids: set) -> str:
+    cand_id = base_id
+    seq_bump = 1
+    while cand_id in seen_ids:
+        cand_id = f"{base_id}_r{seq_bump}"
+        seq_bump += 1
+    seen_ids.add(cand_id)
+    return cand_id
+
+
+def _is_valid_recovery_candidate(
+    sm: Any,
+    pred_scores: np.ndarray,
+    min_conf_for_recovery: float,
+    aoi_union: Any,
+    orig_tree: STRtree,
+    orig_geoms: np.ndarray,
+    extra_geoms: List[Polygon],
+) -> Optional[Polygon]:
+    if len(pred_scores) > sm.pred_index and float(pred_scores[sm.pred_index]) < min_conf_for_recovery:
+        return None
+    cand_poly = Polygon(sm.snapped_corners_utm)
+    if not cand_poly.is_valid or cand_poly.area <= 0.2:
+        return None
+    if aoi_union is not None and not aoi_union.contains(Point(sm.snapped_center_utm)):
+        return None
+    if _overlaps_existing(cand_poly, orig_tree, orig_geoms, extra_geoms):
+        return None
+    return cand_poly
+
+
+def _collect_recovered_rows(
+    snapped_modules: List[Any],
+    pred_scores: np.ndarray,
+    min_conf_for_recovery: float,
+    aoi_union: Any,
+    orig_tree: STRtree,
+    orig_geoms: np.ndarray,
+    seen_ids: set,
+    meta_lookup: Dict[Tuple[str, str], Tuple[str, str]],
+    geom_col: str,
+) -> Tuple[List[Dict[str, Any]], int]:
+    extra_geoms: List[Polygon] = []
+    recovered_rows: List[Dict[str, Any]] = []
+    rejected_cnt = 0
+
+    for sm in snapped_modules:
+        if sm.is_known_grid_node:
+            continue
+        cand_poly = _is_valid_recovery_candidate(
+            sm, pred_scores, min_conf_for_recovery, aoi_union, orig_tree, orig_geoms, extra_geoms
+        )
+        if cand_poly is None:
+            rejected_cnt += 1
+            continue
+
+        cand_id = _allocate_unique_module_id(sm.module_id, seen_ids)
+        layer_val, path_val = meta_lookup.get((sm.block_code, sm.string_code), (sm.block_code, ""))
+        extra_geoms.append(cand_poly)
+        recovered_rows.append(
+            {
+                "ID_Pin": int(sm.pin_index),
+                "Row_ID": int(sm.row_id),
+                "Tam_X": float(sm.snapped_center_utm[0]),
+                "Tam_Y": float(sm.snapped_center_utm[1]),
+                "layer": layer_val,
+                "path": path_val,
+                "String_ID": sm.string_code,
+                "module_id": cand_id,
+                "is_distorted_recovered": True,
+                "panel_type": "distorted_seamline",
+                geom_col: cand_poly,
+            }
+        )
+
+    return recovered_rows, rejected_cnt
+
+
 def complete_gpkg_with_spatial_index(
     plant_code: str,
     gdf_in: gpd.GeoDataFrame,
@@ -370,67 +487,23 @@ def complete_gpkg_with_spatial_index(
         max_gap_extension_m=max_gap_extension_m,
     )
 
-    # Chuẩn bị bảng tra thông tin layer/path theo (block_code, string_code)
-    meta_lookup: Dict[Tuple[str, str], Tuple[str, str]] = {}
-    for _, row in gdf_in.iterrows():
-        b_key = normalize_block_code(str(row["layer"]), str(row["module_id"]))
-        s_key = normalize_string_code(str(row["String_ID"]), str(row["module_id"]))
-        if (b_key, s_key) not in meta_lookup:
-            meta_lookup[(b_key, s_key)] = (str(row["layer"]), str(row.get("path", "")))
-
+    meta_lookup = _build_meta_lookup(gdf_in)
     aoi_union = aoi_gdf.geometry.union_all() if aoi_gdf is not None and len(aoi_gdf) > 0 else None
     orig_geoms = gdf_in.geometry.to_numpy()
     orig_tree = STRtree(orig_geoms)
     seen_ids = set(gdf_in["module_id"].astype(str).tolist())
 
-    extra_geoms: List[Polygon] = []
-    recovered_rows: List[Dict[str, Any]] = []
-    rejected_cnt = 0
-
-    for sm in snap_res.snapped_modules:
-        if sm.is_known_grid_node:
-            continue
-        if len(pred_scores) > sm.pred_index and float(pred_scores[sm.pred_index]) < min_conf_for_recovery:
-            rejected_cnt += 1
-            continue
-
-        cand_poly = Polygon(sm.snapped_corners_utm)
-        if not cand_poly.is_valid or cand_poly.area <= 0.2:
-            rejected_cnt += 1
-            continue
-
-        if aoi_union is not None and not aoi_union.contains(Point(sm.snapped_center_utm)):
-            rejected_cnt += 1
-            continue
-
-        if _overlaps_existing(cand_poly, orig_tree, orig_geoms, extra_geoms):
-            rejected_cnt += 1
-            continue
-
-        cand_id = sm.module_id
-        seq_bump = 1
-        while cand_id in seen_ids:
-            cand_id = f"{sm.module_id}_r{seq_bump}"
-            seq_bump += 1
-        seen_ids.add(cand_id)
-
-        layer_val, path_val = meta_lookup.get((sm.block_code, sm.string_code), (sm.block_code, ""))
-        extra_geoms.append(cand_poly)
-        recovered_rows.append(
-            {
-                "ID_Pin": int(sm.pin_index),
-                "Row_ID": int(sm.row_id),
-                "Tam_X": float(sm.snapped_center_utm[0]),
-                "Tam_Y": float(sm.snapped_center_utm[1]),
-                "layer": layer_val,
-                "path": path_val,
-                "String_ID": sm.string_code,
-                "module_id": cand_id,
-                "is_distorted_recovered": True,
-                "panel_type": "distorted_seamline",
-                gdf_in.geometry.name: cand_poly,
-            }
-        )
+    recovered_rows, rejected_cnt = _collect_recovered_rows(
+        snap_res.snapped_modules,
+        pred_scores,
+        min_conf_for_recovery,
+        aoi_union,
+        orig_tree,
+        orig_geoms,
+        seen_ids,
+        meta_lookup,
+        gdf_in.geometry.name,
+    )
 
     if recovered_rows:
         rec_gdf = gpd.GeoDataFrame(recovered_rows, geometry=gdf_in.geometry.name, crs=gdf_in.crs)

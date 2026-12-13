@@ -5,6 +5,9 @@ let mapInstance = null;
 let pmtilesProtocolRegistered = false;
 let currentIsLatestCampaign = true;
 let selectedModuleMvtId = null;
+let mapReadyForFeatureState = false;
+let pendingCampaignSync = null;
+let pendingFilterArgs = null;
 
 // Tên source-layer phải khớp chính xác với ST_AsMVT(..., 'solar_modules_layer', ...) trong PostGIS
 const MVT_SOURCE_LAYER = 'solar_modules_layer';
@@ -250,11 +253,16 @@ export function init_solargis_map(
   activeFeatureStateIds.clear();
   selectedModuleMvtId = null;
   currentIsLatestCampaign = true;
+  mapReadyForFeatureState = false;
+  pendingCampaignSync = null;
+  pendingFilterArgs = null;
 
   if (mapInstance) {
     try {
       mapInstance.remove();
-    } catch (_) {}
+    } catch (_) {
+      // Ignore cleanup errors when re-initializing map instance
+    }
     mapInstance = null;
   }
 
@@ -277,9 +285,28 @@ export function init_solargis_map(
 
   mapInstance = map;
 
+  // Replay trạng thái chiến dịch & bộ lọc WASM nếu API trả về nhanh hơn sự kiện style load của MapLibre
+  map.once('load', () => {
+    if (mapInstance !== map) return;
+    mapReadyForFeatureState = true;
+    if (pendingCampaignSync) {
+      const syncData = pendingCampaignSync;
+      apply_campaign_fault_states(syncData.isLatest, syncData.faults);
+    }
+    if (pendingFilterArgs) {
+      const fArgs = pendingFilterArgs;
+      apply_coa_or_fault_filter(
+        fArgs.matchedMvtIds,
+        fArgs.showAll,
+        fArgs.filterMode,
+        fArgs.targetCoa
+      );
+    }
+  });
+
   // Bắt lỗi PMTiles/tile một cách im lặng để không làm sập phiên bản đồ khi chưa sinh PMTiles
   map.on('error', (e) => {
-    if (e && e.error && e.error.message) {
+    if (e?.error?.message) {
       console.warn('[SolarGIS Map Notice]', e.error.message);
     }
   });
@@ -293,7 +320,7 @@ export function init_solargis_map(
   });
 
   map.on('click', 'modules-coa-fill', (e) => {
-    if (!e.features || e.features.length === 0) return;
+    if (!e.features?.length) return;
     const feat = e.features[0];
     const props = feat.properties || {};
     const mvtId = Number(feat.id ?? props.mvt_id_prop ?? 0);
@@ -322,10 +349,15 @@ export function init_solargis_map(
       coa_class: Number(
         state.coa_class !== undefined
           ? state.coa_class
-          : props.current_coa_class || 1
+          : currentIsLatestCampaign
+            ? props.current_coa_class || 1
+            : 1
       ),
       fault_class: String(
-        state.fault_class || props.current_health_status || 'NORMAL'
+        state.fault_class ||
+          (currentIsLatestCampaign
+            ? props.current_health_status || 'NORMAL'
+            : 'NORMAL')
       ),
       om_priority: String(state.om_priority || 'LOW'),
       qc_status: String(state.qc_status || 'AUTO_VERIFIED'),
@@ -339,14 +371,7 @@ export function init_solargis_map(
   });
 }
 
-/**
- * 2. FFI Lõi: Đồng bộ hàng loạt trạng thái lỗi chiến dịch lên WebGL (chống Ghost State 3 bước)
- */
-export function apply_campaign_fault_states(isLatest, faults) {
-  if (!mapInstance) return 0;
-  const t0 = performance.now();
-
-  // Bước 1: Gỡ bỏ toàn bộ feature-state cũ trên source-layer tránh Ghost State
+function clearAllFeatureStates() {
   try {
     mapInstance.removeFeatureState({
       source: 'solargis-mvt',
@@ -360,33 +385,32 @@ export function apply_campaign_fault_states(isLatest, faults) {
           sourceLayer: MVT_SOURCE_LAYER,
           id: oldId,
         });
-      } catch (_) {}
+      } catch (_) {
+        // Ignore if feature state was already removed or tile unloaded
+      }
     }
   }
   activeFeatureStateIds.clear();
 
-  // Khôi phục highlight chọn nếu đang mở Inspector
   if (selectedModuleMvtId !== null) {
     try {
       mapInstance.setFeatureState(
         { source: 'solargis-mvt', sourceLayer: MVT_SOURCE_LAYER, id: selectedModuleMvtId },
         { selected: true }
       );
-    } catch (_) {}
+    } catch (_) {
+      // Ignore if selected feature source is not yet ready
+    }
   }
+}
 
-  // Bước 2: Cập nhật mode đợt mới nhất hay đợt lịch sử
-  currentIsLatestCampaign = Boolean(isLatest);
-  applyPaintMode(currentIsLatestCampaign);
-
-  // Bước 3: Bơm feature-state mới (mvt_id số nguyên 53-bit an toàn)
+function applyFaultFeatureStates(safeFaults) {
   const faultHeatmapIds = [];
-  if (Array.isArray(faults)) {
-    for (let i = 0; i < faults.length; i++) {
-      const f = faults[i];
-      const id = Number(f.mvt_id);
-      if (!Number.isFinite(id)) continue;
-      const coa = Number(f.iec_coa_class || 1);
+  for (const f of safeFaults) {
+    const id = Number(f.mvt_id);
+    if (!Number.isFinite(id)) continue;
+    const coa = Number(f.iec_coa_class || 1);
+    try {
       mapInstance.setFeatureState(
         { source: 'solargis-mvt', sourceLayer: MVT_SOURCE_LAYER, id },
         {
@@ -400,36 +424,62 @@ export function apply_campaign_fault_states(isLatest, faults) {
       if (coa >= 2) {
         faultHeatmapIds.push(id);
       }
+    } catch (_) {
+      // Ignore feature-state updates for features not yet loaded
     }
   }
+  return faultHeatmapIds;
+}
 
-  // Chống Ghost Heatmap khi xem chiến dịch lịch sử (!isLatest)
-  if (mapInstance.getLayer('modules-coa3-heatmap')) {
-    try {
-      if (currentIsLatestCampaign && faultHeatmapIds.length === 0) {
-        mapInstance.setFilter('modules-coa3-heatmap', [
-          '>=',
-          ['coalesce', ['get', 'current_coa_class'], 1],
-          2,
-        ]);
-      } else {
-        mapInstance.setFilter('modules-coa3-heatmap', [
-          'in',
-          ['id'],
-          ['literal', faultHeatmapIds],
-        ]);
-      }
-      mapInstance.setPaintProperty('modules-coa3-heatmap', 'heatmap-weight', [
-        'match',
-        effectiveCoaExpression(currentIsLatestCampaign),
-        3,
-        1.0,
+function syncHeatmapLayer(faultHeatmapIds) {
+  if (!mapInstance.getLayer('modules-coa3-heatmap')) return;
+  try {
+    if (currentIsLatestCampaign && faultHeatmapIds.length === 0) {
+      mapInstance.setFilter('modules-coa3-heatmap', [
+        '>=',
+        ['coalesce', ['get', 'current_coa_class'], 1],
         2,
-        0.5,
-        0.0,
       ]);
-    } catch (_) {}
+    } else {
+      mapInstance.setFilter('modules-coa3-heatmap', [
+        'in',
+        ['id'],
+        ['literal', faultHeatmapIds],
+      ]);
+    }
+    mapInstance.setPaintProperty('modules-coa3-heatmap', 'heatmap-weight', [
+      'match',
+      effectiveCoaExpression(currentIsLatestCampaign),
+      3,
+      1.0,
+      2,
+      0.5,
+      0.0,
+    ]);
+  } catch (_) {
+    // Ignore heatmap update errors before style is fully ready
   }
+}
+
+/**
+ * 2. FFI Lõi: Đồng bộ hàng loạt trạng thái lỗi chiến dịch lên WebGL (chống Ghost State 3 bước)
+ */
+export function apply_campaign_fault_states(isLatest, faults) {
+  const safeFaults = Array.isArray(faults) ? faults : [];
+  pendingCampaignSync = { isLatest: Boolean(isLatest), faults: safeFaults };
+  if (!mapInstance || !mapReadyForFeatureState) return 0;
+  const t0 = performance.now();
+
+  // Bước 1: Gỡ bỏ toàn bộ feature-state cũ trên source-layer tránh Ghost State
+  clearAllFeatureStates();
+
+  // Bước 2: Cập nhật mode đợt mới nhất hay đợt lịch sử
+  currentIsLatestCampaign = Boolean(isLatest);
+  applyPaintMode(currentIsLatestCampaign);
+
+  // Bước 3: Bơm feature-state mới (mvt_id số nguyên 53-bit an toàn) & đồng bộ heatmap
+  const faultHeatmapIds = applyFaultFeatureStates(safeFaults);
+  syncHeatmapLayer(faultHeatmapIds);
 
   return Math.round((performance.now() - t0) * 100) / 100;
 }
@@ -438,23 +488,28 @@ export function apply_campaign_fault_states(isLatest, faults) {
  * 3. FFI Lõi: Áp dụng bộ lọc trên MapLibre — lọc theo mảng ID từ Rust WASM để lách MapLibre Issue #6213
  */
 export function apply_coa_or_fault_filter(matchedMvtIds, showAll, filterMode, targetCoa) {
-  if (!mapInstance) return;
+  const idArr = Array.from(matchedMvtIds || []).map(Number);
+  pendingFilterArgs = {
+    matchedMvtIds: idArr,
+    showAll: Boolean(showAll),
+    filterMode,
+    targetCoa,
+  };
+  if (!mapInstance || !mapReadyForFeatureState) return;
   const targetLayers = ['modules-coa-fill', 'modules-outline'];
 
   let expr = null;
-  if (showAll) {
-    expr = null;
-  } else if (filterMode === 'DISTORTED_PCA') {
-    expr = ['==', ['boolean', ['get', 'is_distorted_recovered'], false], true];
-  } else if (filterMode === 'DB_COA') {
-    expr = ['==', ['coalesce', ['get', 'current_coa_class'], 1], Number(targetCoa)];
-  } else if (filterMode === 'WASM_EXCLUDE_IDS') {
-    const idList = Array.from(matchedMvtIds || []).map((v) => Number(v));
-    expr = ['!', ['in', ['id'], ['literal', idList]]];
-  } else {
-    // WASM_IDS: danh sách mvt_id đã được Rust lọc trong Linear Memory
-    const idList = Array.from(matchedMvtIds || []).map((v) => Number(v));
-    expr = ['in', ['id'], ['literal', idList]];
+  if (!showAll) {
+    if (filterMode === 'DISTORTED_PCA') {
+      expr = ['==', ['boolean', ['get', 'is_distorted_recovered'], false], true];
+    } else if (filterMode === 'DB_COA') {
+      expr = ['==', ['coalesce', ['get', 'current_coa_class'], 1], Number(targetCoa)];
+    } else if (filterMode === 'WASM_EXCLUDE_IDS') {
+      expr = ['!', ['in', ['id'], ['literal', idArr]]];
+    } else {
+      // WASM_IDS: danh sách mvt_id đã được Rust lọc trong Linear Memory
+      expr = ['in', ['id'], ['literal', idArr]];
+    }
   }
 
   for (const layerId of targetLayers) {
@@ -504,7 +559,7 @@ export function adjust_map_zoom(delta) {
 }
 
 export function set_ortho_layer_opacity(opacity) {
-  if (!mapInstance || !mapInstance.getLayer('ortho-raster-layer')) return;
+  if (!mapInstance?.getLayer('ortho-raster-layer')) return;
   const val = Math.max(0, Math.min(1, Number(opacity)));
   mapInstance.setPaintProperty('ortho-raster-layer', 'raster-opacity', val);
   mapInstance.setLayoutProperty(
@@ -539,7 +594,9 @@ export function clear_selected_module_highlight() {
       { source: 'solargis-mvt', sourceLayer: MVT_SOURCE_LAYER, id: selectedModuleMvtId },
       { selected: false }
     );
-  } catch (_) {}
+  } catch (_) {
+    // Ignore feature state errors when clearing selection highlight
+  }
   selectedModuleMvtId = null;
 }
 
@@ -553,7 +610,9 @@ export function highlight_module_mvt(mvtId) {
         { source: 'solargis-mvt', sourceLayer: MVT_SOURCE_LAYER, id: selectedModuleMvtId },
         { selected: false }
       );
-    } catch (_) {}
+    } catch (_) {
+      // Ignore feature state errors when clearing previous highlight
+    }
   }
   selectedModuleMvtId = id;
   try {
@@ -561,7 +620,9 @@ export function highlight_module_mvt(mvtId) {
       { source: 'solargis-mvt', sourceLayer: MVT_SOURCE_LAYER, id },
       { selected: true }
     );
-  } catch (_) {}
+  } catch (_) {
+    // Ignore feature state errors when applying selection highlight
+  }
 }
 
 export function register_cursor_move_callback(callback) {
@@ -576,14 +637,12 @@ export function register_cursor_move_callback(callback) {
 }
 
 export function copy_text_to_clipboard(text) {
-  if (typeof navigator !== 'undefined' && navigator.clipboard && navigator.clipboard.writeText) {
+  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
     navigator.clipboard.writeText(String(text || '')).catch(() => {});
   }
 }
 
 export function focus_element_by_id(elemId) {
   const el = document.getElementById(elemId);
-  if (el && typeof el.focus === 'function') {
-    el.focus();
-  }
+  el?.focus?.();
 }

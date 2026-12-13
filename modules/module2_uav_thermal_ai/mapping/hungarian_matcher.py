@@ -175,6 +175,36 @@ def compute_pair_assignment_cost(
     return float(cost), float(iou), float(dist_m)
 
 
+def _bfs_bipartite_component(
+    start_det: int,
+    det_to_cands: Dict[int, List[int]],
+    cand_to_dets: Dict[int, List[int]],
+    visited_dets: set[int],
+    visited_cands: set[int],
+) -> Tuple[List[int], List[int]]:
+    comp_dets: List[int] = []
+    comp_cands: List[int] = []
+    q_det: deque[int] = deque([start_det])
+    visited_dets.add(start_det)
+
+    while q_det:
+        u = q_det.popleft()
+        comp_dets.append(u)
+        for v in det_to_cands.get(u, []):
+            if v in visited_cands:
+                continue
+            visited_cands.add(v)
+            comp_cands.append(v)
+            for nxt_u in cand_to_dets.get(v, []):
+                if nxt_u not in visited_dets:
+                    visited_dets.add(nxt_u)
+                    q_det.append(nxt_u)
+
+    comp_dets.sort()
+    comp_cands.sort()
+    return comp_dets, comp_cands
+
+
 def _find_bipartite_connected_components(
     det_to_cands: Dict[int, List[int]],
 ) -> List[Tuple[List[int], List[int]]]:
@@ -196,26 +226,11 @@ def _find_bipartite_connected_components(
     for start_det in sorted(det_to_cands.keys()):
         if start_det in visited_dets or not det_to_cands[start_det]:
             continue
-        comp_dets: List[int] = []
-        comp_cands: List[int] = []
-        q_det: deque[int] = deque([start_det])
-        visited_dets.add(start_det)
-
-        while q_det:
-            u = q_det.popleft()
-            comp_dets.append(u)
-            for v in det_to_cands.get(u, []):
-                if v not in visited_cands:
-                    visited_cands.add(v)
-                    comp_cands.append(v)
-                    for nxt_u in cand_to_dets.get(v, []):
-                        if nxt_u not in visited_dets:
-                            visited_dets.add(nxt_u)
-                            q_det.append(nxt_u)
-
-        comp_dets.sort()
-        comp_cands.sort()
-        components.append((comp_dets, comp_cands))
+        components.append(
+            _bfs_bipartite_component(
+                start_det, det_to_cands, cand_to_dets, visited_dets, visited_cands
+            )
+        )
 
     return components
 
@@ -341,6 +356,83 @@ class DualThresholdHungarianMatcher:
 
         return float(best_alt_cost), best_alt_id
 
+    def _build_bipartite_graph(
+        self,
+        code: str,
+        detections: Sequence[ProjectedDetectionUTM],
+    ) -> Tuple[
+        List[ModuleCandidate],
+        Dict[int, List[int]],
+        Dict[Tuple[int, int], Tuple[float, float, float]],
+        List[Dict[str, float]],
+        List[Tuple[float, float]],
+    ]:
+        cand_id_to_col: Dict[str, int] = {}
+        col_to_cand: List[ModuleCandidate] = []
+        det_to_cands: Dict[int, List[int]] = {}
+        edge_metrics: Dict[Tuple[int, int], Tuple[float, float, float]] = {}
+        det_local_costs: List[Dict[str, float]] = [{} for _ in range(len(detections))]
+        det_centroids: List[Tuple[float, float]] = []
+
+        for i, det in enumerate(detections):
+            cx, cy = det.resolved_centroid()
+            det_centroids.append((cx, cy))
+            cands = self.grid_index.get_candidates_in_radius(
+                plant_code=code,
+                x_utm=cx,
+                y_utm=cy,
+                radius_m=self.radius_m,
+            )
+            cols: List[int] = []
+            for cand in cands:
+                mid = cand.module_id
+                if mid not in cand_id_to_col:
+                    cand_id_to_col[mid] = len(col_to_cand)
+                    col_to_cand.append(cand)
+                c_col = cand_id_to_col[mid]
+                cost, iou, dist_m = compute_pair_assignment_cost(
+                    det_corners_utm=det.corners_utm,
+                    det_centroid_utm=(cx, cy),
+                    candidate=cand,
+                    alpha=self.alpha_iou,
+                    d_max_m=self.radius_m,
+                )
+                if dist_m <= self.radius_m + 1e-9:
+                    cols.append(c_col)
+                    edge_metrics[(i, c_col)] = (cost, iou, dist_m)
+                    det_local_costs[i][mid] = cost
+            det_to_cands[i] = cols
+
+        return col_to_cand, det_to_cands, edge_metrics, det_local_costs, det_centroids
+
+    @staticmethod
+    def _solve_component_hungarian(
+        comp_id: int,
+        comp_dets: List[int],
+        comp_cands: List[int],
+        edge_metrics: Dict[Tuple[int, int], Tuple[float, float, float]],
+        assigned_col_for_det: Dict[int, Tuple[int, int]],
+    ) -> None:
+        m_c = len(comp_dets)
+        n_c = len(comp_cands)
+        if m_c == 1 and n_c == 1:
+            d_i, c_j = comp_dets[0], comp_cands[0]
+            if (d_i, c_j) in edge_metrics:
+                assigned_col_for_det[d_i] = (c_j, comp_id)
+            return
+
+        cost_mat = np.full((m_c, n_c + m_c), _FORBIDDEN_EDGE_COST, dtype=np.float64)
+        for r_idx, d_i in enumerate(comp_dets):
+            for c_idx, c_j in enumerate(comp_cands):
+                if (d_i, c_j) in edge_metrics:
+                    cost_mat[r_idx, c_idx] = edge_metrics[(d_i, c_j)][0]
+            cost_mat[r_idx, n_c + r_idx] = _UNASSIGNED_DUMMY_COST
+
+        row_ind, col_ind = linear_sum_assignment(cost_mat)
+        for r_idx, c_idx in zip(row_ind, col_ind):
+            if c_idx < n_c and cost_mat[r_idx, c_idx] < _UNASSIGNED_DUMMY_COST * 0.5:
+                assigned_col_for_det[comp_dets[r_idx]] = (comp_cands[c_idx], comp_id)
+
     def match_frame(
         self,
         plant_code: str,
@@ -379,44 +471,9 @@ class DualThresholdHungarianMatcher:
             )
 
         # Bước 1: Truy vấn ứng viên R-Tree/KD-Tree và tính chi phí các cạnh hợp lệ
-        cand_registry: Dict[str, ModuleCandidate] = {}
-        cand_id_to_col: Dict[str, int] = {}
-        col_to_cand: List[ModuleCandidate] = []
-
-        det_to_cands: Dict[int, List[int]] = {}
-        edge_metrics: Dict[Tuple[int, int], Tuple[float, float, float]] = {}  # (i, c_col) -> (cost, iou, dist_m)
-        det_local_costs: List[Dict[str, float]] = [{} for _ in range(n_det)]
-        det_centroids: List[Tuple[float, float]] = []
-
-        for i, det in enumerate(detections):
-            cx, cy = det.resolved_centroid()
-            det_centroids.append((cx, cy))
-            cands = self.grid_index.get_candidates_in_radius(
-                plant_code=code,
-                x_utm=cx,
-                y_utm=cy,
-                radius_m=self.radius_m,
-            )
-            cols: List[int] = []
-            for cand in cands:
-                mid = cand.module_id
-                if mid not in cand_id_to_col:
-                    cand_id_to_col[mid] = len(col_to_cand)
-                    col_to_cand.append(cand)
-                    cand_registry[mid] = cand
-                c_col = cand_id_to_col[mid]
-                cost, iou, dist_m = compute_pair_assignment_cost(
-                    det_corners_utm=det.corners_utm,
-                    det_centroid_utm=(cx, cy),
-                    candidate=cand,
-                    alpha=self.alpha_iou,
-                    d_max_m=self.radius_m,
-                )
-                if dist_m <= self.radius_m + 1e-9:
-                    cols.append(c_col)
-                    edge_metrics[(i, c_col)] = (cost, iou, dist_m)
-                    det_local_costs[i][mid] = cost
-            det_to_cands[i] = cols
+        col_to_cand, det_to_cands, edge_metrics, det_local_costs, det_centroids = (
+            self._build_bipartite_graph(code, detections)
+        )
 
         # Bước 2: Phân rã thành phần liên thông trên đồ thị hai phía thưa
         components = _find_bipartite_connected_components(det_to_cands)
@@ -424,33 +481,9 @@ class DualThresholdHungarianMatcher:
         # Bước 3: Giải Hungarian tối ưu độc lập trên từng thành phần liên thông
         assigned_col_for_det: Dict[int, Tuple[int, int]] = {}  # det_pos -> (global_c_col, comp_id)
         for comp_id, (comp_dets, comp_cands) in enumerate(components):
-            m_c = len(comp_dets)
-            n_c = len(comp_cands)
-            if m_c == 1 and n_c == 1:
-                # Nhánh tốc độ cao O(1) cho thành phần đơn (phổ biến khi tách cụm sạch)
-                d_i = comp_dets[0]
-                c_j = comp_cands[0]
-                if (d_i, c_j) in edge_metrics:
-                    assigned_col_for_det[d_i] = (c_j, comp_id)
-                continue
-
-            # Lập ma trận chi phí mở rộng (m_c x (n_c + m_c)):
-            # - n_c cột đầu: ứng viên thực (cạnh hợp lệ ∈ [0, 1], không có cạnh = 1e6)
-            # - m_c cột sau: cột bù "không ghép" có chi phí 10.0 (> 1.0, << 1e6)
-            cost_mat = np.full((m_c, n_c + m_c), _FORBIDDEN_EDGE_COST, dtype=np.float64)
-            for r_idx, d_i in enumerate(comp_dets):
-                for c_idx, c_j in enumerate(comp_cands):
-                    if (d_i, c_j) in edge_metrics:
-                        cost_mat[r_idx, c_idx] = edge_metrics[(d_i, c_j)][0]
-                # Đường chéo cột bù cho phép giữ phát hiện ở trạng thái chưa ghép nếu thiếu ứng viên
-                cost_mat[r_idx, n_c + r_idx] = _UNASSIGNED_DUMMY_COST
-
-            row_ind, col_ind = linear_sum_assignment(cost_mat)
-            for r_idx, c_idx in zip(row_ind, col_ind):
-                if c_idx < n_c and cost_mat[r_idx, c_idx] < _UNASSIGNED_DUMMY_COST * 0.5:
-                    d_i = comp_dets[r_idx]
-                    c_j = comp_cands[c_idx]
-                    assigned_col_for_det[d_i] = (c_j, comp_id)
+            self._solve_component_hungarian(
+                comp_id, comp_dets, comp_cands, edge_metrics, assigned_col_for_det
+            )
 
         # Bước 4: Áp dụng Dual-Threshold Gating & tính toán Decision Margin
         results: List[HungarianMatchResult] = []

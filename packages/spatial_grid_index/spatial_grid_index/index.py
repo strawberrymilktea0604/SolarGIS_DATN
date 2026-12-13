@@ -67,7 +67,7 @@ def normalize_block_code(layer_val: str, module_id: Optional[str] = None) -> str
     m = re.search(r"(block\s*\d+)", cleaned, re.IGNORECASE)
     if m:
         return m.group(1).replace(" ", "").lower()
-    norm = re.sub(r"[^a-zA-Z0-9_]", "_", cleaned).lower()
+    norm = re.sub(r"\W", "_", cleaned, flags=re.ASCII).lower()
     return norm if norm else "block1"
 
 
@@ -108,9 +108,7 @@ def _compute_row_locked_pca_axis(
     if cov_sum < -1e-12:
         u = -u
     elif abs(cov_sum) <= 1e-12:
-        if fallback_u is not None and float(np.dot(u, fallback_u)) < 0.0:
-            u = -u
-        elif u[0] < 0.0:
+        if (fallback_u is not None and float(np.dot(u, fallback_u)) < 0.0) or u[0] < 0.0:
             u = -u
     return u
 
@@ -192,20 +190,159 @@ def _extract_4_corners_batch(geoms: np.ndarray, axes_u: np.ndarray) -> np.ndarra
     return out
 
 
+def _extract_centroids(gdf_clean: gpd.GeoDataFrame, geoms: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+    if "Tam_X" in gdf_clean.columns and "Tam_Y" in gdf_clean.columns:
+        return (
+            gdf_clean["Tam_X"].to_numpy(dtype=np.float64),
+            gdf_clean["Tam_Y"].to_numpy(dtype=np.float64),
+        )
+    cents = shapely.centroid(geoms)
+    return (
+        shapely.get_x(cents).astype(np.float64),
+        shapely.get_y(cents).astype(np.float64),
+    )
+
+
+def _group_modules_and_axes(
+    blk_codes: np.ndarray,
+    sid_codes: np.ndarray,
+    pts_all_plant: np.ndarray,
+    row_ids: np.ndarray,
+    pin_ids: np.ndarray,
+) -> Tuple[Dict[Tuple[str, str], List[int]], Dict[Tuple[str, str], np.ndarray], np.ndarray]:
+    n_mod = len(blk_codes)
+    group_map: Dict[Tuple[str, str], List[int]] = {}
+    for i in range(n_mod):
+        group_map.setdefault((str(blk_codes[i]), str(sid_codes[i])), []).append(i)
+
+    string_axis_u: Dict[Tuple[str, str], np.ndarray] = {}
+    axes_per_module = np.zeros((n_mod, 2), dtype=np.float64)
+    axes_per_module[:, 0] = 1.0
+
+    for key, idx_list in group_map.items():
+        idxs = np.asarray(idx_list, dtype=np.int64)
+        u_str = _compute_row_locked_pca_axis(
+            pts=pts_all_plant[idxs],
+            row_ids=row_ids[idxs],
+            pin_ids=pin_ids[idxs],
+        )
+        string_axis_u[key] = u_str
+        axes_per_module[idxs] = u_str
+
+    return group_map, string_axis_u, axes_per_module
+
+
+def _find_max_seq_number(mod_ids_group: np.ndarray) -> int:
+    max_seq = 0
+    for mid in mod_ids_group:
+        tail = str(mid).rsplit("_", 1)[-1]
+        if tail.isdigit():
+            max_seq = max(max_seq, int(tail))
+    return max_seq
+
+
+def _estimate_dv_spacing(row_v_offsets: Dict[int, float], default_dv: float) -> float:
+    sorted_rkeys = sorted(row_v_offsets.keys())
+    if len(sorted_rkeys) < 2:
+        return float(default_dv)
+    dv_diffs = [
+        abs(row_v_offsets[sorted_rkeys[k + 1]] - row_v_offsets[sorted_rkeys[k]])
+        for k in range(len(sorted_rkeys) - 1)
+        if (sorted_rkeys[k + 1] - sorted_rkeys[k]) == 1
+    ]
+    return float(np.median(dv_diffs)) if dv_diffs else float(default_dv)
+
+
+@dataclass(frozen=True)
+class _PlantArrays:
+    plant_code: str
+    pts: np.ndarray
+    cx: np.ndarray
+    cy: np.ndarray
+    row_ids: np.ndarray
+    pin_ids: np.ndarray
+    mod_ids: np.ndarray
+    mvt_ids: np.ndarray
+    corners: np.ndarray
+    default_du: float
+    default_dv: float
+
+
+@dataclass(frozen=True)
+class _ClusterSpec:
+    blk_clean: str
+    sid_clean: str
+    cluster_idx: int
+    has_multi_clusters: bool
+    max_seq: int
+    sub_idxs: np.ndarray
+    fallback_u: Optional[np.ndarray]
+
+
+def _build_row_anchors_and_spacing(
+    data: _PlantArrays,
+    sub_idxs: np.ndarray,
+    u_proj: np.ndarray,
+    v_proj: np.ndarray,
+) -> Tuple[
+    Dict[int, float],
+    Dict[int, Tuple[np.ndarray, np.ndarray, List[str], np.ndarray]],
+    Dict[Tuple[int, int], Tuple[str, int]],
+    float,
+    float,
+]:
+    sub_rows = data.row_ids[sub_idxs]
+    sub_pins = data.pin_ids[sub_idxs]
+    row_v_offsets: Dict[int, float] = {}
+    row_u_anchors: Dict[int, Tuple[np.ndarray, np.ndarray, List[str], np.ndarray]] = {}
+    existing_nodes: Dict[Tuple[int, int], Tuple[str, int]] = {}
+    du_samples: List[np.ndarray] = []
+
+    for rid in sorted(np.unique(sub_rows).tolist()):
+        rmask = sub_rows == rid
+        ru = u_proj[rmask]
+        rv = v_proj[rmask]
+        rp = sub_pins[rmask]
+        rmids = data.mod_ids[sub_idxs[rmask]]
+        rmvts = data.mvt_ids[sub_idxs[rmask]]
+        row_v_offsets[int(rid)] = float(np.median(rv))
+
+        order = np.argsort(ru)
+        ru_s = ru[order]
+        rp_s = rp[order]
+        rmid_s = [str(x) for x in rmids[order]]
+        rmvt_s = rmvts[order]
+        row_u_anchors[int(rid)] = (ru_s, rp_s, rmid_s, rmvt_s)
+
+        for p_val, m_str, mv_val in zip(rp_s, rmid_s, rmvt_s):
+            existing_nodes[(int(rid), int(p_val))] = (m_str, int(mv_val))
+
+        if len(ru_s) >= 2:
+            diffs = np.diff(ru_s)
+            valid_d = diffs[(diffs > 0.4 * data.default_du) & (diffs < 1.8 * data.default_du)]
+            if len(valid_d) > 0:
+                du_samples.append(valid_d)
+
+    du_est = float(np.median(np.concatenate(du_samples))) if du_samples else float(data.default_du)
+    dv_est = _estimate_dv_spacing(row_v_offsets, data.default_dv)
+    return row_v_offsets, row_u_anchors, existing_nodes, du_est, dv_est
+
+
+def _compute_u_distance(u_obs: float, u_min: float, u_max: float) -> float:
+    if u_obs < u_min:
+        return u_min - u_obs
+    if u_obs > u_max:
+        return u_obs - u_max
+    return 0.0
+
+
 class _PlantIndexData:
     def __init__(self, gdf: gpd.GeoDataFrame, plant_code: str):
         gdf_clean = gdf.reset_index(drop=True)
         n_mod = len(gdf_clean)
         geoms = gdf_clean.geometry.to_numpy()
 
-        if "Tam_X" in gdf_clean.columns and "Tam_Y" in gdf_clean.columns:
-            cx_arr = gdf_clean["Tam_X"].to_numpy(dtype=np.float64)
-            cy_arr = gdf_clean["Tam_Y"].to_numpy(dtype=np.float64)
-        else:
-            cents = shapely.centroid(geoms)
-            cx_arr = shapely.get_x(cents).astype(np.float64)
-            cy_arr = shapely.get_y(cents).astype(np.float64)
-
+        cx_arr, cy_arr = _extract_centroids(gdf_clean, geoms)
         pts_all_plant = np.column_stack([cx_arr, cy_arr])
         mod_ids = gdf_clean["module_id"].astype(str).to_numpy()
         mvt_ids = (
@@ -227,25 +364,9 @@ class _PlantIndexData:
             dtype=object,
         )
 
-        # Nhóm theo (block_code, string_code) đã chuẩn hóa chữ thường
-        group_map: Dict[Tuple[str, str], List[int]] = {}
-        for i in range(n_mod):
-            group_map.setdefault((str(blk_codes[i]), str(sid_codes[i])), []).append(i)
-
-        string_axis_u: Dict[Tuple[str, str], np.ndarray] = {}
-        axes_per_module = np.zeros((n_mod, 2), dtype=np.float64)
-        axes_per_module[:, 0] = 1.0
-
-        for key, idx_list in group_map.items():
-            idxs = np.asarray(idx_list, dtype=np.int64)
-            u_str = _compute_row_locked_pca_axis(
-                pts=pts_all_plant[idxs],
-                row_ids=row_ids[idxs],
-                pin_ids=pin_ids[idxs],
-            )
-            string_axis_u[key] = u_str
-            axes_per_module[idxs] = u_str
-
+        group_map, string_axis_u, axes_per_module = _group_modules_and_axes(
+            blk_codes, sid_codes, pts_all_plant, row_ids, pin_ids
+        )
         corners_all = _extract_4_corners_batch(geoms, axes_per_module)
 
         self.candidates: List[ModuleCandidate] = [
@@ -268,158 +389,137 @@ class _PlantIndexData:
         self.landmarks: List[BoundaryLandmark] = []
         self.lattices: List[StringLattice] = []
         self.module_lattice_idx = np.full(n_mod, -1, dtype=np.int64)
-        lm_points = []
-        cluster_idx = 0
         default_du, default_dv = PLANT_DEFAULT_SPACING.get(plant_code.upper(), (1.13, 2.27))
+        plant_arrays = _PlantArrays(
+            plant_code=plant_code,
+            pts=pts_all_plant,
+            cx=cx_arr,
+            cy=cy_arr,
+            row_ids=row_ids,
+            pin_ids=pin_ids,
+            mod_ids=mod_ids,
+            mvt_ids=mvt_ids,
+            corners=corners_all,
+            default_du=default_du,
+            default_dv=default_dv,
+        )
+        lm_points = self._build_landmarks_and_lattices(plant_arrays, group_map, string_axis_u)
+
+        self.landmark_tree = STRtree(lm_points) if lm_points else None
+        self._corridor_cache: Optional[Tuple[float, STRtree, List[Tuple[float, float, np.ndarray]]]] = None
+
+    def _build_landmarks_and_lattices(
+        self,
+        data: _PlantArrays,
+        group_map: Dict[Tuple[str, str], List[int]],
+        string_axis_u: Dict[Tuple[str, str], np.ndarray],
+    ) -> List[Point]:
+        lm_points: List[Point] = []
+        cluster_idx = 0
 
         for (blk_clean, sid_clean), idx_list in group_map.items():
             if len(idx_list) < 4:
                 continue
             g_idxs = np.asarray(idx_list, dtype=np.int64)
-            pts_grp = pts_all_plant[g_idxs]
-            labels = DBSCAN(eps=3.0, min_samples=2).fit_predict(pts_grp)
+            labels = DBSCAN(eps=3.0, min_samples=2).fit_predict(data.pts[g_idxs])
             valid_cids = sorted(c for c in set(labels) if c >= 0)
             has_multi_clusters = len(valid_cids) > 1
-
-            # Tìm số thứ tự đuôi lớn nhất của (block, string) để cấp mã mới không bao giờ trùng
-            max_seq = 0
-            for mid in mod_ids[g_idxs]:
-                tail = str(mid).rsplit("_", 1)[-1]
-                if tail.isdigit():
-                    max_seq = max(max_seq, int(tail))
+            max_seq = _find_max_seq_number(data.mod_ids[g_idxs])
 
             for cid in valid_cids:
-                c_mask = labels == cid
-                sub_idxs = g_idxs[c_mask]
+                sub_idxs = g_idxs[labels == cid]
                 if len(sub_idxs) < 4:
                     continue
-
-                pts = pts_all_plant[sub_idxs]
-                sub_rows = row_ids[sub_idxs]
-                sub_pins = pin_ids[sub_idxs]
-                origin = pts.mean(axis=0)
-                centered = pts - origin
-
-                u = _compute_row_locked_pca_axis(
-                    pts=pts,
-                    row_ids=sub_rows,
-                    pin_ids=sub_pins,
+                spec = _ClusterSpec(
+                    blk_clean=blk_clean,
+                    sid_clean=sid_clean,
+                    cluster_idx=cluster_idx,
+                    has_multi_clusters=has_multi_clusters,
+                    max_seq=max_seq,
+                    sub_idxs=sub_idxs,
                     fallback_u=string_axis_u.get((blk_clean, sid_clean)),
                 )
-                v = np.array([-u[1], u[0]], dtype=np.float64)
-                u_proj = centered @ u
-                v_proj = centered @ v
-
-                lm_type: Literal["TABLE_CORNER", "AISLE_GAP_EDGE", "BLOCK_BOUNDARY"] = (
-                    "AISLE_GAP_EDGE" if has_multi_clusters else "TABLE_CORNER"
-                )
-
-                for tag, pos in [("START", int(np.argmin(u_proj))), ("END", int(np.argmax(u_proj)))]:
-                    g_pos = int(sub_idxs[pos])
-                    pt = (float(cx_arr[g_pos]), float(cy_arr[g_pos]))
-                    self.landmarks.append(
-                        BoundaryLandmark(
-                            landmark_id=f"{plant_code}_{blk_clean}_{sid_clean}_c{cluster_idx}_{tag}",
-                            landmark_type=lm_type,
-                            block_code=blk_clean,
-                            string_code=sid_clean,
-                            pin_index_anchor=int(pin_ids[g_pos]),
-                            point_utm=pt,
-                        )
-                    )
-                    lm_points.append(Point(pt[0], pt[1]))
-
-                # Xây dựng mô hình lưới tô-pô StringLattice cho cụm bàn pin vật lý này
-                row_v_offsets: Dict[int, float] = {}
-                row_u_anchors: Dict[int, Tuple[np.ndarray, np.ndarray, List[str], np.ndarray]] = {}
-                existing_nodes: Dict[Tuple[int, int], Tuple[str, int]] = {}
-                du_samples: List[np.ndarray] = []
-
-                for rid in sorted(np.unique(sub_rows).tolist()):
-                    rmask = sub_rows == rid
-                    ru = u_proj[rmask]
-                    rv = v_proj[rmask]
-                    rp = sub_pins[rmask]
-                    rmids = mod_ids[sub_idxs[rmask]]
-                    rmvts = mvt_ids[sub_idxs[rmask]]
-                    row_v_offsets[int(rid)] = float(np.median(rv))
-
-                    order = np.argsort(ru)
-                    ru_s = ru[order]
-                    rp_s = rp[order]
-                    rmid_s = [str(x) for x in rmids[order]]
-                    rmvt_s = rmvts[order]
-                    row_u_anchors[int(rid)] = (ru_s, rp_s, rmid_s, rmvt_s)
-
-                    for p_val, m_str, mv_val in zip(rp_s, rmid_s, rmvt_s):
-                        existing_nodes[(int(rid), int(p_val))] = (m_str, int(mv_val))
-
-                    if len(ru_s) >= 2:
-                        diffs = np.diff(ru_s)
-                        valid_d = diffs[(diffs > 0.4 * default_du) & (diffs < 1.8 * default_du)]
-                        if len(valid_d) > 0:
-                            du_samples.append(valid_d)
-
-                du_est = float(np.median(np.concatenate(du_samples))) if du_samples else float(default_du)
-                sorted_rkeys = sorted(row_v_offsets.keys())
-                if len(sorted_rkeys) >= 2:
-                    dv_diffs = [
-                        abs(row_v_offsets[sorted_rkeys[k + 1]] - row_v_offsets[sorted_rkeys[k]])
-                        for k in range(len(sorted_rkeys) - 1)
-                        if (sorted_rkeys[k + 1] - sorted_rkeys[k]) == 1
-                    ]
-                    dv_est = float(np.median(dv_diffs)) if dv_diffs else float(default_dv)
-                else:
-                    dv_est = float(default_dv)
-
-                # Kích thước chuẩn tấm pin dọc (u, v) từ 4 đỉnh [TL, TR, BR, BL]
-                sub_corners = corners_all[sub_idxs]
-                w_u_med = float(np.median(np.linalg.norm(sub_corners[:, 1, :] - sub_corners[:, 0, :], axis=1)))
-                h_v_med = float(np.median(np.linalg.norm(sub_corners[:, 0, :] - sub_corners[:, 3, :], axis=1)))
-
-                min_pos = int(np.argmin(u_proj))
-                u0_anchor = float(u_proj[min_pos])
-                pin0_anchor = int(sub_pins[min_pos])
-
-                lat_idx = len(self.lattices)
-                self.lattices.append(
-                    StringLattice(
-                        lattice_id=f"{plant_code}_{blk_clean}_{sid_clean}_c{cluster_idx}",
-                        plant_code=plant_code,
-                        block_code=blk_clean,
-                        string_code=sid_clean,
-                        axis_u=u,
-                        axis_v=v,
-                        origin_utm=origin,
-                        du=du_est,
-                        dv=dv_est,
-                        u0_anchor=u0_anchor,
-                        pin0_anchor=pin0_anchor,
-                        row_v_offsets=row_v_offsets,
-                        panel_width_u=w_u_med,
-                        panel_height_v=h_v_med,
-                        existing_nodes=existing_nodes,
-                        row_u_anchors=row_u_anchors,
-                        max_seq_num=max_seq,
-                    )
-                )
-                self.module_lattice_idx[sub_idxs] = lat_idx
+                self._register_cluster(data, spec, lm_points)
                 cluster_idx += 1
 
-        self.landmark_tree = STRtree(lm_points) if lm_points else None
-        self._corridor_cache: Optional[Tuple[float, STRtree, List[Tuple[float, float, np.ndarray]]]] = None
+        return lm_points
 
-    def match_gap_corridors(
+    def _register_cluster(
         self,
-        pts: np.ndarray,
-        lat_ids: np.ndarray,
-        max_gap_extension_m: float = 20.0,
+        data: _PlantArrays,
+        spec: _ClusterSpec,
+        lm_points: List[Point],
     ) -> None:
-        """Gán thêm các hộp AI 1 nằm trong vùng khuyết dài dọc hành lang (u, v) của StringLattice."""
-        unmatched = np.flatnonzero(lat_ids < 0)
-        if len(unmatched) == 0 or not self.lattices:
-            return
+        sub_idxs = spec.sub_idxs
+        pts = data.pts[sub_idxs]
+        sub_rows = data.row_ids[sub_idxs]
+        sub_pins = data.pin_ids[sub_idxs]
+        origin = pts.mean(axis=0)
+        centered = pts - origin
 
+        u = _compute_row_locked_pca_axis(
+            pts=pts,
+            row_ids=sub_rows,
+            pin_ids=sub_pins,
+            fallback_u=spec.fallback_u,
+        )
+        v = np.array([-u[1], u[0]], dtype=np.float64)
+        u_proj = centered @ u
+        v_proj = centered @ v
+
+        lm_type: Literal["TABLE_CORNER", "AISLE_GAP_EDGE", "BLOCK_BOUNDARY"] = (
+            "AISLE_GAP_EDGE" if spec.has_multi_clusters else "TABLE_CORNER"
+        )
+
+        for tag, pos in [("START", int(np.argmin(u_proj))), ("END", int(np.argmax(u_proj)))]:
+            g_pos = int(sub_idxs[pos])
+            pt = (float(data.cx[g_pos]), float(data.cy[g_pos]))
+            self.landmarks.append(
+                BoundaryLandmark(
+                    landmark_id=f"{data.plant_code}_{spec.blk_clean}_{spec.sid_clean}_c{spec.cluster_idx}_{tag}",
+                    landmark_type=lm_type,
+                    block_code=spec.blk_clean,
+                    string_code=spec.sid_clean,
+                    pin_index_anchor=int(data.pin_ids[g_pos]),
+                    point_utm=pt,
+                )
+            )
+            lm_points.append(Point(pt[0], pt[1]))
+
+        row_v_offsets, row_u_anchors, existing_nodes, du_est, dv_est = _build_row_anchors_and_spacing(
+            data, sub_idxs, u_proj, v_proj
+        )
+
+        sub_corners = data.corners[sub_idxs]
+        w_u_med = float(np.median(np.linalg.norm(sub_corners[:, 1, :] - sub_corners[:, 0, :], axis=1)))
+        h_v_med = float(np.median(np.linalg.norm(sub_corners[:, 0, :] - sub_corners[:, 3, :], axis=1)))
+
+        min_pos = int(np.argmin(u_proj))
+        lat_idx = len(self.lattices)
+        self.lattices.append(
+            StringLattice(
+                lattice_id=f"{data.plant_code}_{spec.blk_clean}_{spec.sid_clean}_c{spec.cluster_idx}",
+                plant_code=data.plant_code,
+                block_code=spec.blk_clean,
+                string_code=spec.sid_clean,
+                axis_u=u,
+                axis_v=v,
+                origin_utm=origin,
+                du=du_est,
+                dv=dv_est,
+                u0_anchor=float(u_proj[min_pos]),
+                pin0_anchor=int(sub_pins[min_pos]),
+                row_v_offsets=row_v_offsets,
+                panel_width_u=w_u_med,
+                panel_height_v=h_v_med,
+                existing_nodes=existing_nodes,
+                row_u_anchors=row_u_anchors,
+                max_seq_num=spec.max_seq,
+            )
+        )
+        self.module_lattice_idx[sub_idxs] = lat_idx
+
+    def _ensure_corridor_cache(self, max_gap_extension_m: float) -> Tuple[STRtree, List[Tuple[float, float, np.ndarray]]]:
         if self._corridor_cache is None or self._corridor_cache[0] != float(max_gap_extension_m):
             corridor_polys: List[Polygon] = []
             corridor_meta: List[Tuple[float, float, np.ndarray]] = []
@@ -439,8 +539,21 @@ class _PlantIndexData:
                 corridor_polys.append(poly_utm)
                 corridor_meta.append((u_min, u_max, vs))
             self._corridor_cache = (float(max_gap_extension_m), STRtree(corridor_polys), corridor_meta)
-
         _, ctree, cmeta = self._corridor_cache
+        return ctree, cmeta
+
+    def match_gap_corridors(
+        self,
+        pts: np.ndarray,
+        lat_ids: np.ndarray,
+        max_gap_extension_m: float = 20.0,
+    ) -> None:
+        """Gán thêm các hộp AI 1 nằm trong vùng khuyết dài dọc hành lang (u, v) của StringLattice."""
+        unmatched = np.flatnonzero(lat_ids < 0)
+        if len(unmatched) == 0 or not self.lattices:
+            return
+
+        ctree, cmeta = self._ensure_corridor_cache(max_gap_extension_m)
         query_pts = shapely.points(pts[unmatched, 0], pts[unmatched, 1])
         hit_pairs = ctree.query(query_pts, predicate="intersects")
         if hit_pairs.size == 0:
@@ -459,13 +572,7 @@ class _PlantIndexData:
             if v_err > 0.50 * lat.dv:
                 continue
 
-            if u_obs < u_min:
-                u_dist = u_min - u_obs
-            elif u_obs > u_max:
-                u_dist = u_obs - u_max
-            else:
-                u_dist = 0.0
-
+            u_dist = _compute_u_distance(u_obs, u_min, u_max)
             if u_dist > max_gap_extension_m:
                 continue
 
@@ -522,10 +629,9 @@ class SpatialGridIndex:
         try:
             import psycopg
 
-            with psycopg.connect(self._source) as conn:
-                with conn.cursor() as cur:
-                    cur.execute(sql_wkb, (plant_code,))
-                    rows = cur.fetchall()
+            with psycopg.connect(self._source) as conn, conn.cursor() as cur:
+                cur.execute(sql_wkb, (plant_code,))
+                rows = cur.fetchall()
             if not rows:
                 return gpd.GeoDataFrame(
                     columns=["module_id", "mvt_id", "layer", "String_ID", "Row_ID", "ID_Pin", "Tam_X", "Tam_Y", "geometry"],

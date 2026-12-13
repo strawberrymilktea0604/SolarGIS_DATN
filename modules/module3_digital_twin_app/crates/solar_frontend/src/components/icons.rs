@@ -1,6 +1,6 @@
 //! Thư viện biểu tượng SVG mảnh 1.5px chuẩn SCADA (0% Emoji)
 
-use leptos::*;
+use leptos::{component, view, IntoView};
 
 #[component]
 pub fn IconSun(#[prop(default = 16)] size: u32) -> impl IntoView {

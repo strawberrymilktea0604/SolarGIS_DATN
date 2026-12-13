@@ -74,6 +74,18 @@ def extract_dji_key(filename: str) -> Optional[str]:
     return None
 
 
+def _index_raw_uav_file(root: str, rel_root: str, filename: str, index: Dict[str, str]) -> None:
+    if not filename.lower().endswith((".jpg", ".jpeg")):
+        return
+    m = DJI_KEY_PATTERN.search(filename)
+    if m:
+        index[m.group(1).upper()] = os.path.join(root, filename)
+        return
+    m_short = DJI_SHORT_PATTERN.search(filename)
+    if m_short and "BIM2\\GSD3 T1" in rel_root:
+        index[f"BIM2_GSD3_T1::{m_short.group(1).upper()}"] = os.path.join(root, filename)
+
+
 def build_raw_uav_index(raw_uav_root: str) -> Dict[str, str]:
     """
     Quét thư mục Dataset gốc 1 lần để lập từ điển ánh xạ sang đường dẫn ảnh gốc.
@@ -83,16 +95,7 @@ def build_raw_uav_index(raw_uav_root: str) -> Dict[str, str]:
     for root, _, files in os.walk(raw_uav_root):
         rel_root = os.path.relpath(root, raw_uav_root).replace("/", "\\").upper()
         for f in files:
-            if f.lower().endswith((".jpg", ".jpeg")):
-                m = DJI_KEY_PATTERN.search(f)
-                if m:
-                    index[m.group(1).upper()] = os.path.join(root, f)
-                else:
-                    m_short = DJI_SHORT_PATTERN.search(f)
-                    if m_short and "BIM2\\GSD3 T1" in rel_root:
-                        index[f"BIM2_GSD3_T1::{m_short.group(1).upper()}"] = os.path.join(
-                            root, f
-                        )
+            _index_raw_uav_file(root, rel_root, f, index)
     print(f"[OK] Đã lập chỉ mục {len(index)} ảnh gốc từ thư mục UAV gốc: {raw_uav_root}")
     return index
 
@@ -114,7 +117,7 @@ def read_dji_metadata_native(raw_img_path: str) -> dict:
     )
 
     xmp_tags: Dict[str, str] = {}
-    for m in re.finditer(r'drone-dji:([A-Za-z0-9_]+)="([^"]*)"', xmp_str):
+    for m in re.finditer(r'drone-dji:(\w+)="([^"]*)"', xmp_str, re.ASCII):
         xmp_tags[m.group(1)] = m.group(2)
 
     with Image.open(raw_img_path) as im:
@@ -245,6 +248,43 @@ def infer_plant_and_strip_group(lbl_filename: str) -> Tuple[str, str]:
     return "UNKNOWN", prefix
 
 
+def _assign_strip_group_sequences(strip_group: str, items: List[dict]) -> None:
+    items.sort(key=lambda r: r["labeled_filename"])
+    strip_num = 1
+    seq_idx = 0
+    prev_xy: Optional[Tuple[float, float]] = None
+    prev_vec: Optional[np.ndarray] = None
+
+    for r in items:
+        cur_xy = (r["gps_x_utm"], r["gps_y_utm"])
+        if prev_xy is None:
+            seq_idx = 1
+        else:
+            dx = cur_xy[0] - prev_xy[0]
+            dy = cur_xy[1] - prev_xy[1]
+            dist = math.hypot(dx, dy)
+            cur_vec = np.array([dx, dy], dtype=np.float64) / max(dist, 1e-6)
+
+            # Ngắt dải mới khi nhảy sang đường bay khác (> 25m) hoặc quay đầu (> 90°)
+            turned_around = (
+                prev_vec is not None
+                and dist > 1.0
+                and float(np.dot(prev_vec, cur_vec)) < -0.2
+            )
+            if dist > 25.0 or turned_around:
+                strip_num += 1
+                seq_idx = 1
+                prev_vec = None
+            else:
+                seq_idx += 1
+                if dist > 1.0:
+                    prev_vec = cur_vec
+
+        r["strip_id"] = f"{strip_group}_STRIP_{strip_num:02d}"
+        r["strip_sequence_idx"] = seq_idx
+        prev_xy = cur_xy
+
+
 def assign_strip_ids_and_sequences(records: List[dict]) -> None:
     """
     Tự động gán `strip_id` và `strip_sequence_idx` (chuẩn DATA_CONTRACT.md) cho từng ảnh
@@ -256,40 +296,66 @@ def assign_strip_ids_and_sequences(records: List[dict]) -> None:
         groups.setdefault(r["strip_group"], []).append(r)
 
     for strip_group, items in groups.items():
-        items.sort(key=lambda r: r["labeled_filename"])
-        strip_num = 1
-        seq_idx = 0
-        prev_xy: Optional[Tuple[float, float]] = None
-        prev_vec: Optional[np.ndarray] = None
+        _assign_strip_group_sequences(strip_group, items)
 
-        for r in items:
-            cur_xy = (r["gps_x_utm"], r["gps_y_utm"])
-            if prev_xy is not None:
-                dx = cur_xy[0] - prev_xy[0]
-                dy = cur_xy[1] - prev_xy[1]
-                dist = math.hypot(dx, dy)
-                cur_vec = np.array([dx, dy], dtype=np.float64) / max(dist, 1e-6)
 
-                # Ngắt dải mới khi nhảy sang đường bay khác (> 25m) hoặc quay đầu (> 90°)
-                turned_around = (
-                    prev_vec is not None
-                    and dist > 1.0
-                    and float(np.dot(prev_vec, cur_vec)) < -0.2
-                )
-                if dist > 25.0 or turned_around:
-                    strip_num += 1
-                    seq_idx = 1
-                    prev_vec = None
-                else:
-                    seq_idx += 1
-                    if dist > 1.0:
-                        prev_vec = cur_vec
-            else:
-                seq_idx = 1
+def _count_split_partitions(
+    xs: np.ndarray,
+    fp_xmins: np.ndarray,
+    fp_xmaxs: np.ndarray,
+    b1_lo: float,
+    b1_hi: float,
+    b2_lo: float,
+    b2_hi: float,
+    mode: str,
+) -> Tuple[int, int, int]:
+    if mode == "footprint":
+        n_tr = int(np.sum(fp_xmaxs < b1_lo))
+        n_va = int(np.sum((fp_xmins > b1_hi) & (fp_xmaxs < b2_lo)))
+        n_te = int(np.sum(fp_xmins > b2_hi))
+    else:
+        n_tr = int(np.sum(xs < b1_lo))
+        n_va = int(np.sum((xs > b1_hi) & (xs < b2_lo)))
+        n_te = int(np.sum(xs > b2_hi))
+    return n_tr, n_va, n_te
 
-            r["strip_id"] = f"{strip_group}_STRIP_{strip_num:02d}"
-            r["strip_sequence_idx"] = seq_idx
-            prev_xy = cur_xy
+
+def _evaluate_split_candidate(
+    xs: np.ndarray,
+    fp_xmins: np.ndarray,
+    fp_xmaxs: np.ndarray,
+    b1_lo: float,
+    b1_hi: float,
+    b2_lo: float,
+    b2_hi: float,
+    mode: str,
+    target_ratios: Tuple[float, float, float],
+) -> Optional[Tuple[float, Tuple[float, float, float, float, Dict[str, int]]]]:
+    if b2_lo <= b1_hi + 10.0:
+        return None
+    n_tr, n_va, n_te = _count_split_partitions(
+        xs, fp_xmins, fp_xmaxs, b1_lo, b1_hi, b2_lo, b2_hi, mode
+    )
+    n_kept = n_tr + n_va + n_te
+    if n_kept < 10 or n_tr == 0 or n_va == 0 or n_te == 0:
+        return None
+
+    r_tr, r_va, r_te = n_tr / n_kept, n_va / n_kept, n_te / n_kept
+    err = (
+        abs(r_tr - target_ratios[0])
+        + abs(r_va - target_ratios[1])
+        + abs(r_te - target_ratios[2])
+    )
+    # Ưu tiên bám sát 60/15/25, đồng thời giữ nhiều ảnh hợp lệ nhất khi sai số tương đương
+    score = err - 0.0005 * (n_kept / float(len(xs)))
+    stats = {
+        "train": n_tr,
+        "valid": n_va,
+        "test": n_te,
+        "kept": n_kept,
+        "buffer_dropped": int(len(xs) - n_kept),
+    }
+    return score, (b1_lo, b1_hi, b2_lo, b2_hi, stats)
 
 
 def find_optimal_split_bounds(
@@ -321,45 +387,11 @@ def find_optimal_split_bounds(
         for q2 in np.linspace(0.52, 0.92, 81):
             b2_lo = float(np.quantile(xs, q2))
             b2_hi = b2_lo + buffer_m
-            if b2_lo <= b1_hi + 10.0:
-                continue
-
-            if mode == "footprint":
-                n_tr = int(np.sum(fp_xmaxs < b1_lo))
-                n_va = int(np.sum((fp_xmins > b1_hi) & (fp_xmaxs < b2_lo)))
-                n_te = int(np.sum(fp_xmins > b2_hi))
-            else:
-                n_tr = int(np.sum(xs < b1_lo))
-                n_va = int(np.sum((xs > b1_hi) & (xs < b2_lo)))
-                n_te = int(np.sum(xs > b2_hi))
-
-            n_kept = n_tr + n_va + n_te
-            if n_kept < 10 or n_tr == 0 or n_va == 0 or n_te == 0:
-                continue
-
-            r_tr, r_va, r_te = n_tr / n_kept, n_va / n_kept, n_te / n_kept
-            err = (
-                abs(r_tr - target_ratios[0])
-                + abs(r_va - target_ratios[1])
-                + abs(r_te - target_ratios[2])
+            cand = _evaluate_split_candidate(
+                xs, fp_xmins, fp_xmaxs, b1_lo, b1_hi, b2_lo, b2_hi, mode, target_ratios
             )
-            # Ưu tiên bám sát 60/15/25, đồng thời giữ nhiều ảnh hợp lệ nhất khi sai số tương đương
-            score = err - 0.0005 * (n_kept / float(len(xs)))
-            if score < best_score:
-                best_score = score
-                best_res = (
-                    b1_lo,
-                    b1_hi,
-                    b2_lo,
-                    b2_hi,
-                    {
-                        "train": n_tr,
-                        "valid": n_va,
-                        "test": n_te,
-                        "kept": n_kept,
-                        "buffer_dropped": int(len(xs) - n_kept),
-                    },
-                )
+            if cand is not None and cand[0] < best_score:
+                best_score, best_res = cand
 
     assert best_res is not None, f"Không tìm được ranh giới chia dải đệm hợp lệ (mode={mode}, buffer={buffer_m}m)."
     return best_res
@@ -396,32 +428,24 @@ def build_obb_lines_from_annotations_json(
     return obb_map
 
 
-def run_pipeline(
-    raw_uav_root: str,
-    labeled_root: str,
-    output_root: str,
-    buffer_m: float = 15.0,
-    split_mode: str = "footprint",
-    fallback_xml_path: Optional[str] = None,
-) -> None:
-    raw_index = build_raw_uav_index(raw_uav_root)
-    transformer = Transformer.from_crs("EPSG:4326", "EPSG:32649", always_xy=True)
+def _resolve_dewarp_params(meta: dict, fallback_xml_path: Optional[str]) -> Optional[dict]:
+    if meta["dewarp_applied_in_camera"]:
+        return None
+    if meta["dewarp_data"]:
+        return parse_dewarp_data(meta["dewarp_data"], meta["orig_w"], meta["orig_h"])
+    if fallback_xml_path and os.path.exists(fallback_xml_path):
+        return parse_calibration_xml(fallback_xml_path, meta["orig_w"], meta["orig_h"])
+    return None
 
-    lbl_images_dir = os.path.join(labeled_root, "images")
-    lbl_labels_dir = os.path.join(labeled_root, "labels")
-    annotations_json_path = os.path.join(labeled_root, "metadata_and_annotations.json")
 
-    obb_map = build_obb_lines_from_annotations_json(annotations_json_path)
-
-    img_files = sorted(
-        [
-            f
-            for f in os.listdir(lbl_images_dir)
-            if f.lower().endswith((".jpg", ".jpeg", ".png"))
-        ]
-    )
-    print(f"[INFO] Tổng số ảnh trong Datasethaslabel: {len(img_files)}")
-
+def _collect_matched_records(
+    img_files: List[str],
+    raw_index: Dict[str, str],
+    transformer: Transformer,
+    lbl_images_dir: str,
+    obb_map: Dict[str, Tuple[int, int, List[np.ndarray]]],
+    fallback_xml_path: Optional[str],
+) -> Tuple[List[dict], List[str]]:
     records: List[dict] = []
     unmatched: List[str] = []
 
@@ -449,78 +473,101 @@ def run_pipeline(
             yaw_deg=meta["yaw_deg"],
             uav_camera_model=meta["uav_camera_model"],
         )
-        fp_xmin = float(np.min(footprint_corners[:, 0]))
-        fp_xmax = float(np.max(footprint_corners[:, 0]))
-        fp_ymin = float(np.min(footprint_corners[:, 1]))
-        fp_ymax = float(np.max(footprint_corners[:, 1]))
-
         plant_code, strip_group = infer_plant_and_strip_group(img_name)
-
         fp_coords_str = ", ".join(
             [f"{pt[0]:.3f} {pt[1]:.3f}" for pt in footprint_corners]
             + [f"{footprint_corners[0][0]:.3f} {footprint_corners[0][1]:.3f}"]
         )
-        footprint_wkt = f"POLYGON(({fp_coords_str}))"
 
-        dewarp_params = None
-        if not meta["dewarp_applied_in_camera"]:
-            if meta["dewarp_data"]:
-                dewarp_params = parse_dewarp_data(
-                    meta["dewarp_data"], meta["orig_w"], meta["orig_h"]
-                )
-            elif fallback_xml_path and os.path.exists(fallback_xml_path):
-                dewarp_params = parse_calibration_xml(
-                    fallback_xml_path, meta["orig_w"], meta["orig_h"]
-                )
+        records.append(
+            {
+                "labeled_filename": img_name,
+                "dji_match_key": key,
+                "raw_uav_path": raw_path,
+                "plant_code": plant_code,
+                "strip_group": strip_group,
+                "strip_id": "",
+                "strip_sequence_idx": 0,
+                "uav_camera_model": meta["uav_camera_model"],
+                "camera_model_raw": meta["camera_model_raw"],
+                "orig_w": meta["orig_w"],
+                "orig_h": meta["orig_h"],
+                "curr_w": curr_w,
+                "curr_h": curr_h,
+                "aspect_ratio_orig": round(meta["orig_w"] / float(meta["orig_h"]), 6),
+                "aspect_ratio_curr": round(curr_w / float(curr_h), 6),
+                "lat": meta["lat"],
+                "lon": meta["lon"],
+                "gps_x_utm": round(x_utm, 3),
+                "gps_y_utm": round(y_utm, 3),
+                "abs_alt_m": meta["abs_alt_m"],
+                "recorded_agl_m": meta["agl_m"],
+                "gimbal_yaw": meta["yaw_deg"],
+                "gimbal_pitch": meta["pitch_deg"],
+                "flight_yaw": meta["flight_yaw_deg"],
+                "rtk_fix_flag": meta["rtk_flag"],
+                "dewarp_flag": meta["dewarp_flag"],
+                "dewarp_applied_in_camera": meta["dewarp_applied_in_camera"],
+                "dewarp_data": meta["dewarp_data"],
+                "dewarp_params": _resolve_dewarp_params(meta, fallback_xml_path),
+                "footprint_w_m": round(fp_w_m, 2),
+                "footprint_h_m": round(fp_h_m, 2),
+                "fp_xmin_utm": round(float(np.min(footprint_corners[:, 0])), 3),
+                "fp_xmax_utm": round(float(np.max(footprint_corners[:, 0])), 3),
+                "fp_ymin_utm": round(float(np.min(footprint_corners[:, 1])), 3),
+                "fp_ymax_utm": round(float(np.max(footprint_corners[:, 1])), 3),
+                "footprint_wkt_epsg32649": f"POLYGON(({fp_coords_str}))",
+            }
+        )
 
-        rec = {
-            "labeled_filename": img_name,
-            "dji_match_key": key,
-            "raw_uav_path": raw_path,
-            "plant_code": plant_code,
-            "strip_group": strip_group,
-            "strip_id": "",
-            "strip_sequence_idx": 0,
-            "uav_camera_model": meta["uav_camera_model"],
-            "camera_model_raw": meta["camera_model_raw"],
-            "orig_w": meta["orig_w"],
-            "orig_h": meta["orig_h"],
-            "curr_w": curr_w,
-            "curr_h": curr_h,
-            "aspect_ratio_orig": round(meta["orig_w"] / float(meta["orig_h"]), 6),
-            "aspect_ratio_curr": round(curr_w / float(curr_h), 6),
-            "lat": meta["lat"],
-            "lon": meta["lon"],
-            "gps_x_utm": round(x_utm, 3),
-            "gps_y_utm": round(y_utm, 3),
-            "abs_alt_m": meta["abs_alt_m"],
-            "recorded_agl_m": meta["agl_m"],
-            "gimbal_yaw": meta["yaw_deg"],
-            "gimbal_pitch": meta["pitch_deg"],
-            "flight_yaw": meta["flight_yaw_deg"],
-            "rtk_fix_flag": meta["rtk_flag"],
-            "dewarp_flag": meta["dewarp_flag"],
-            "dewarp_applied_in_camera": meta["dewarp_applied_in_camera"],
-            "dewarp_data": meta["dewarp_data"],
-            "dewarp_params": dewarp_params,
-            "footprint_w_m": round(fp_w_m, 2),
-            "footprint_h_m": round(fp_h_m, 2),
-            "fp_xmin_utm": round(fp_xmin, 3),
-            "fp_xmax_utm": round(fp_xmax, 3),
-            "fp_ymin_utm": round(fp_ymin, 3),
-            "fp_ymax_utm": round(fp_ymax, 3),
-            "footprint_wkt_epsg32649": footprint_wkt,
+    return records, unmatched
+
+
+def _compute_sensitivity_for_mode_and_buffer(
+    records: List[dict],
+    plants: List[str],
+    mode_arg: str,
+    test_buf: float,
+) -> dict:
+    tot_tr, tot_va, tot_te, tot_drop = 0, 0, 0, 0
+    per_plant_info = {}
+    for plant in plants:
+        p_recs = [r for r in records if r["plant_code"] == plant]
+        xs = np.array([r["gps_x_utm"] for r in p_recs], dtype=np.float64)
+        fp_xmins = np.array([r["fp_xmin_utm"] for r in p_recs], dtype=np.float64)
+        fp_xmaxs = np.array([r["fp_xmax_utm"] for r in p_recs], dtype=np.float64)
+        b1_lo, b1_hi, b2_lo, b2_hi, stats = find_optimal_split_bounds(
+            xs, fp_xmins, fp_xmaxs, buffer_m=test_buf, mode=mode_arg
+        )
+        tot_tr += stats["train"]
+        tot_va += stats["valid"]
+        tot_te += stats["test"]
+        tot_drop += stats["buffer_dropped"]
+        per_plant_info[plant] = {
+            "b1_buffer_utm": [round(b1_lo, 2), round(b1_hi, 2)],
+            "b2_buffer_utm": [round(b2_lo, 2), round(b2_hi, 2)],
+            **stats,
         }
-        records.append(rec)
+    kept_total = tot_tr + tot_va + tot_te
+    return {
+        "buffer_m": test_buf,
+        "total_images": len(records),
+        "kept_images": kept_total,
+        "dropped_in_buffer": tot_drop,
+        "dropped_pct": round(tot_drop / len(records) * 100.0, 2),
+        "train": tot_tr,
+        "valid": tot_va,
+        "test": tot_te,
+        "train_pct": round(tot_tr / kept_total * 100.0, 2),
+        "valid_pct": round(tot_va / kept_total * 100.0, 2),
+        "test_pct": round(tot_te / kept_total * 100.0, 2),
+        "plants": per_plant_info,
+    }
 
-    assign_strip_ids_and_sequences(records)
-    unique_strips = len(set(r["strip_id"] for r in records))
-    print(
-        f"[OK] Đã khớp và trích xuất EXIF/XMP thành công: {len(records)}/{len(img_files)} ảnh "
-        f"(Không khớp: {len(unmatched)}, Số dải bay strip_id: {unique_strips})"
-    )
 
-    # 2. Khảo sát độ nhạy của dải đệm (5m, 10m, 15m, 20m) cho cả 2 chế độ: footprint_strict & center_only
+def _build_sensitivity_report(
+    records: List[dict], split_mode: str, buffer_m: float
+) -> Tuple[dict, List[dict]]:
     sensitivity_report = {
         "active_split_mode": split_mode,
         "active_buffer_m": buffer_m,
@@ -528,64 +575,62 @@ def run_pipeline(
         "center_only": {},
     }
     csv_sens_rows = []
+    plants = sorted({r["plant_code"] for r in records})
 
     for mode_key, mode_arg in [("footprint_strict", "footprint"), ("center_only", "center")]:
         for test_buf in [5.0, 10.0, 15.0, 20.0]:
-            tot_tr, tot_va, tot_te, tot_drop = 0, 0, 0, 0
-            per_plant_info = {}
-            for plant in sorted(set(r["plant_code"] for r in records)):
-                p_recs = [r for r in records if r["plant_code"] == plant]
-                xs = np.array([r["gps_x_utm"] for r in p_recs], dtype=np.float64)
-                fp_xmins = np.array([r["fp_xmin_utm"] for r in p_recs], dtype=np.float64)
-                fp_xmaxs = np.array([r["fp_xmax_utm"] for r in p_recs], dtype=np.float64)
-                b1_lo, b1_hi, b2_lo, b2_hi, stats = find_optimal_split_bounds(
-                    xs, fp_xmins, fp_xmaxs, buffer_m=test_buf, mode=mode_arg
-                )
-                tot_tr += stats["train"]
-                tot_va += stats["valid"]
-                tot_te += stats["test"]
-                tot_drop += stats["buffer_dropped"]
-                per_plant_info[plant] = {
-                    "b1_buffer_utm": [round(b1_lo, 2), round(b1_hi, 2)],
-                    "b2_buffer_utm": [round(b2_lo, 2), round(b2_hi, 2)],
-                    **stats,
-                }
-            kept_total = tot_tr + tot_va + tot_te
-            entry = {
-                "buffer_m": test_buf,
-                "total_images": len(records),
-                "kept_images": kept_total,
-                "dropped_in_buffer": tot_drop,
-                "dropped_pct": round(tot_drop / len(records) * 100.0, 2),
-                "train": tot_tr,
-                "valid": tot_va,
-                "test": tot_te,
-                "train_pct": round(tot_tr / kept_total * 100.0, 2),
-                "valid_pct": round(tot_va / kept_total * 100.0, 2),
-                "test_pct": round(tot_te / kept_total * 100.0, 2),
-                "plants": per_plant_info,
-            }
+            entry = _compute_sensitivity_for_mode_and_buffer(records, plants, mode_arg, test_buf)
             sensitivity_report[mode_key][f"{int(test_buf)}m"] = entry
             csv_sens_rows.append(
                 {
                     "mode": mode_key,
                     "buffer_m": int(test_buf),
                     "total_images": len(records),
-                    "kept_images": kept_total,
-                    "dropped_in_buffer": tot_drop,
+                    "kept_images": entry["kept_images"],
+                    "dropped_in_buffer": entry["dropped_in_buffer"],
                     "dropped_pct": entry["dropped_pct"],
-                    "train": tot_tr,
+                    "train": entry["train"],
                     "train_pct": entry["train_pct"],
-                    "valid": tot_va,
+                    "valid": entry["valid"],
                     "valid_pct": entry["valid_pct"],
-                    "test": tot_te,
+                    "test": entry["test"],
                     "test_pct": entry["test_pct"],
                 }
             )
+    return sensitivity_report, csv_sens_rows
 
-    # 3. Áp dụng dải đệm chính thức (mặc định 15.0m, mode='footprint') để gán nhãn split
-    plant_bounds = {}
-    for plant in sorted(set(r["plant_code"] for r in records)):
+
+def _classify_record_split(
+    r: dict,
+    b1_lo: float,
+    b1_hi: float,
+    b2_lo: float,
+    b2_hi: float,
+    split_mode: str,
+) -> str:
+    if split_mode == "footprint":
+        if r["fp_xmax_utm"] < b1_lo:
+            return "train"
+        if r["fp_xmin_utm"] > b1_hi and r["fp_xmax_utm"] < b2_lo:
+            return "valid"
+        if r["fp_xmin_utm"] > b2_hi:
+            return "test"
+        return "buffer_15m_dropped"
+
+    x = r["gps_x_utm"]
+    if x < b1_lo:
+        return "train"
+    if b1_hi < x < b2_lo:
+        return "valid"
+    if x > b2_hi:
+        return "test"
+    return "buffer_15m_dropped"
+
+
+def _assign_and_verify_splits(
+    records: List[dict], buffer_m: float, split_mode: str
+) -> None:
+    for plant in sorted({r["plant_code"] for r in records}):
         p_recs = [r for r in records if r["plant_code"] == plant]
         xs = np.array([r["gps_x_utm"] for r in p_recs], dtype=np.float64)
         fp_xmins = np.array([r["fp_xmin_utm"] for r in p_recs], dtype=np.float64)
@@ -593,28 +638,9 @@ def run_pipeline(
         b1_lo, b1_hi, b2_lo, b2_hi, _ = find_optimal_split_bounds(
             xs, fp_xmins, fp_xmaxs, buffer_m=buffer_m, mode=split_mode
         )
-        plant_bounds[plant] = (b1_lo, b1_hi, b2_lo, b2_hi)
 
         for r in p_recs:
-            if split_mode == "footprint":
-                if r["fp_xmax_utm"] < b1_lo:
-                    r["split_15m"] = "train"
-                elif r["fp_xmin_utm"] > b1_hi and r["fp_xmax_utm"] < b2_lo:
-                    r["split_15m"] = "valid"
-                elif r["fp_xmin_utm"] > b2_hi:
-                    r["split_15m"] = "test"
-                else:
-                    r["split_15m"] = "buffer_15m_dropped"
-            else:
-                x = r["gps_x_utm"]
-                if x < b1_lo:
-                    r["split_15m"] = "train"
-                elif b1_hi < x < b2_lo:
-                    r["split_15m"] = "valid"
-                elif x > b2_hi:
-                    r["split_15m"] = "test"
-                else:
-                    r["split_15m"] = "buffer_15m_dropped"
+            r["split_15m"] = _classify_record_split(r, b1_lo, b1_hi, b2_lo, b2_hi, split_mode)
 
         # Kiểm chứng toán học khoảng cách cách ly tối thiểu giữa các footprint
         if split_mode == "footprint":
@@ -632,86 +658,110 @@ def run_pipeline(
                 f"Valid-Test = {gap_va_te:.2f}m (>= {buffer_m}m) -> 0% rò rỉ!"
             )
 
-    # 4. Dọn sạch và tạo cấu trúc thư mục đích, sao chép (hoặc khử méo nếu DewarpFlag==0) cặp ảnh + nhãn
-    splits = ["train", "valid", "test", "buffer_15m_dropped"]
-    for sp in splits:
-        sp_dir = os.path.join(output_root, sp)
-        if os.path.exists(sp_dir):
-            shutil.rmtree(sp_dir)
-        os.makedirs(os.path.join(sp_dir, "images"), exist_ok=True)
-        os.makedirs(os.path.join(sp_dir, "labels"), exist_ok=True)
-        os.makedirs(os.path.join(sp_dir, "labels_obb"), exist_ok=True)
 
-    print(f"[INFO] Đang xuất bộ ảnh và nhãn sang: {output_root} ...")
-    for r in records:
-        sp = r["split_15m"]
-        img_name = r["labeled_filename"]
-        stem = os.path.splitext(img_name)[0]
-        txt_name = stem + ".txt"
+def _export_single_record_files(
+    r: dict,
+    lbl_images_dir: str,
+    lbl_labels_dir: str,
+    output_root: str,
+    obb_map: Dict[str, Tuple[int, int, List[np.ndarray]]],
+    fallback_xml_path: Optional[str],
+) -> None:
+    sp = r["split_15m"]
+    img_name = r["labeled_filename"]
+    txt_name = os.path.splitext(img_name)[0] + ".txt"
 
-        src_img = os.path.join(lbl_images_dir, img_name)
-        src_txt = os.path.join(lbl_labels_dir, txt_name)
+    src_img = os.path.join(lbl_images_dir, img_name)
+    src_txt = os.path.join(lbl_labels_dir, txt_name)
+    dst_img = os.path.join(output_root, sp, "images", img_name)
+    dst_txt = os.path.join(output_root, sp, "labels", txt_name)
+    dst_obb_txt = os.path.join(output_root, sp, "labels_obb", txt_name)
 
-        dst_img = os.path.join(output_root, sp, "images", img_name)
-        dst_txt = os.path.join(output_root, sp, "labels", txt_name)
-        dst_obb_txt = os.path.join(output_root, sp, "labels_obb", txt_name)
-
-        K_scaled, dist_coeffs = None, None
-        if not r["dewarp_applied_in_camera"] and (r["dewarp_data"] or fallback_xml_path):
-            img_bgr = cv2.imread(src_img)
-            if img_bgr is not None:
-                img_undist, _, K_scaled, dist_coeffs = undistort_image_if_needed(
-                    img_bgr,
-                    r["dewarp_flag"],
-                    r["dewarp_data"],
-                    r["orig_w"],
-                    r["orig_h"],
-                    fallback_xml_path=fallback_xml_path,
-                )
-                cv2.imwrite(dst_img, img_undist)
-            else:
-                shutil.copy2(src_img, dst_img)
+    k_scaled, dist_coeffs = None, None
+    if not r["dewarp_applied_in_camera"] and (r["dewarp_data"] or fallback_xml_path):
+        img_bgr = cv2.imread(src_img)
+        if img_bgr is not None:
+            img_undist, _, k_scaled, dist_coeffs = undistort_image_if_needed(
+                img_bgr,
+                r["dewarp_flag"],
+                r["dewarp_data"],
+                r["orig_w"],
+                r["orig_h"],
+                fallback_xml_path=fallback_xml_path,
+            )
+            cv2.imwrite(dst_img, img_undist)
         else:
             shutil.copy2(src_img, dst_img)
+    else:
+        shutil.copy2(src_img, dst_img)
 
-        if os.path.exists(src_txt):
-            if K_scaled is not None and dist_coeffs is not None:
-                # Khử méo trực tiếp nhãn .txt YOLO-OBB bằng cv2.undistortPoints(..., P=K_scaled)
-                with open(src_txt, "r", encoding="utf-8") as fh_in:
-                    raw_lines = [ln.strip() for ln in fh_in if ln.strip()]
-                out_lines = []
-                for ln in raw_lines:
-                    parts = ln.split()
-                    cls_id = parts[0]
-                    coords = np.array([float(v) for v in parts[1:9]], dtype=np.float64).reshape(4, 2)
-                    u_coords = undistort_obb_normalized_points(
-                        coords, r["curr_w"], r["curr_h"], K_scaled, dist_coeffs
-                    )
-                    coords_str = " ".join([f"{pt[0]:.6f} {pt[1]:.6f}" for pt in u_coords])
-                    out_lines.append(f"{cls_id} {coords_str}\n")
-                with open(dst_txt, "w", encoding="utf-8") as fh_out:
-                    fh_out.writelines(out_lines)
-            else:
-                shutil.copy2(src_txt, dst_txt)
+    if os.path.exists(src_txt):
+        _export_record_txt_label(src_txt, dst_txt, r, k_scaled, dist_coeffs)
 
-        if img_name in obb_map:
-            curr_w, curr_h, polys = obb_map[img_name]
-            if K_scaled is None and not r["dewarp_applied_in_camera"] and r["dewarp_data"]:
-                K_scaled, dist_coeffs = scale_dewarp_matrix_to_resized_image(
-                    r["dewarp_data"], r["orig_w"], r["orig_h"], curr_w, curr_h
-                )
-            obb_lines = []
-            for poly in polys:
-                if K_scaled is not None and dist_coeffs is not None:
-                    poly = undistort_obb_normalized_points(
-                        poly, curr_w, curr_h, K_scaled, dist_coeffs
-                    )
-                coords_str = " ".join([f"{pt[0]:.6f} {pt[1]:.6f}" for pt in poly])
-                obb_lines.append(f"0 {coords_str}\n")
-            with open(dst_obb_txt, "w", encoding="utf-8") as fh_obb:
-                fh_obb.writelines(obb_lines)
+    if img_name in obb_map:
+        _export_record_obb_label(dst_obb_txt, r, obb_map[img_name], k_scaled, dist_coeffs)
 
-    # 5. Ghi file cấu hình data.yaml, classes.txt và các bảng siêu dữ liệu / khảo sát
+
+def _export_record_txt_label(
+    src_txt: str,
+    dst_txt: str,
+    r: dict,
+    k_scaled: Optional[np.ndarray],
+    dist_coeffs: Optional[np.ndarray],
+) -> None:
+    if k_scaled is None or dist_coeffs is None:
+        shutil.copy2(src_txt, dst_txt)
+        return
+    # Khử méo trực tiếp nhãn .txt YOLO-OBB bằng cv2.undistortPoints(..., P=k_scaled)
+    with open(src_txt, "r", encoding="utf-8") as fh_in:
+        raw_lines = [ln.strip() for ln in fh_in if ln.strip()]
+    out_lines = []
+    for ln in raw_lines:
+        parts = ln.split()
+        cls_id = parts[0]
+        coords = np.array([float(v) for v in parts[1:9]], dtype=np.float64).reshape(4, 2)
+        u_coords = undistort_obb_normalized_points(
+            coords, r["curr_w"], r["curr_h"], k_scaled, dist_coeffs
+        )
+        coords_str = " ".join([f"{pt[0]:.6f} {pt[1]:.6f}" for pt in u_coords])
+        out_lines.append(f"{cls_id} {coords_str}\n")
+    with open(dst_txt, "w", encoding="utf-8") as fh_out:
+        fh_out.writelines(out_lines)
+
+
+def _export_record_obb_label(
+    dst_obb_txt: str,
+    r: dict,
+    obb_entry: Tuple[int, int, List[np.ndarray]],
+    k_scaled: Optional[np.ndarray],
+    dist_coeffs: Optional[np.ndarray],
+) -> None:
+    curr_w, curr_h, polys = obb_entry
+    if k_scaled is None and not r["dewarp_applied_in_camera"] and r["dewarp_data"]:
+        k_scaled, dist_coeffs = scale_dewarp_matrix_to_resized_image(
+            r["dewarp_data"], r["orig_w"], r["orig_h"], curr_w, curr_h
+        )
+    obb_lines = []
+    for poly in polys:
+        if k_scaled is not None and dist_coeffs is not None:
+            poly = undistort_obb_normalized_points(
+                poly, curr_w, curr_h, k_scaled, dist_coeffs
+            )
+        coords_str = " ".join([f"{pt[0]:.6f} {pt[1]:.6f}" for pt in poly])
+        obb_lines.append(f"0 {coords_str}\n")
+    with open(dst_obb_txt, "w", encoding="utf-8") as fh_obb:
+        fh_obb.writelines(obb_lines)
+
+
+def _write_pipeline_metadata_and_summary(
+    output_root: str,
+    records: List[dict],
+    sensitivity_report: dict,
+    csv_sens_rows: List[dict],
+    num_img_files: int,
+    split_mode: str,
+    buffer_m: float,
+) -> None:
     data_yaml_content = (
         f"path: {output_root.replace(os.sep, '/')}\n"
         f"train: train/images\n"
@@ -758,7 +808,7 @@ def run_pipeline(
     print(f"[HOÀN TẤT ĐẦU VIỆC 1.4] CHIA TẬP CÁCH LY {buffer_m:.0f}M ({active_key}) TẠI:")
     print(f"  {output_root}")
     print(
-        f"  - Tổng ảnh khớp EXIF từ Dataset gốc : {s15['total_images']}/{len(img_files)} (100%)"
+        f"  - Tổng ảnh khớp EXIF từ Dataset gốc : {s15['total_images']}/{num_img_files} (100%)"
     )
     print(
         f"  - Ảnh giữ lại huấn luyện/đánh giá   : {s15['kept_images']} ảnh "
@@ -768,6 +818,70 @@ def run_pipeline(
     print(f"  - Tập Valid : {s15['valid']:4d} ảnh ({s15['valid_pct']:.2f}%)")
     print(f"  - Tập Test  : {s15['test']:4d} ảnh ({s15['test_pct']:.2f}%)")
     print("=" * 74)
+
+
+def run_pipeline(
+    raw_uav_root: str,
+    labeled_root: str,
+    output_root: str,
+    buffer_m: float = 15.0,
+    split_mode: str = "footprint",
+    fallback_xml_path: Optional[str] = None,
+) -> None:
+    raw_index = build_raw_uav_index(raw_uav_root)
+    transformer = Transformer.from_crs("EPSG:4326", "EPSG:32649", always_xy=True)
+
+    lbl_images_dir = os.path.join(labeled_root, "images")
+    lbl_labels_dir = os.path.join(labeled_root, "labels")
+    annotations_json_path = os.path.join(labeled_root, "metadata_and_annotations.json")
+
+    obb_map = build_obb_lines_from_annotations_json(annotations_json_path)
+
+    img_files = sorted(
+        [
+            f
+            for f in os.listdir(lbl_images_dir)
+            if f.lower().endswith((".jpg", ".jpeg", ".png"))
+        ]
+    )
+    print(f"[INFO] Tổng số ảnh trong Datasethaslabel: {len(img_files)}")
+
+    records, unmatched = _collect_matched_records(
+        img_files, raw_index, transformer, lbl_images_dir, obb_map, fallback_xml_path
+    )
+
+    assign_strip_ids_and_sequences(records)
+    unique_strips = len({r["strip_id"] for r in records})
+    print(
+        f"[OK] Đã khớp và trích xuất EXIF/XMP thành công: {len(records)}/{len(img_files)} ảnh "
+        f"(Không khớp: {len(unmatched)}, Số dải bay strip_id: {unique_strips})"
+    )
+
+    # 2. Khảo sát độ nhạy của dải đệm (5m, 10m, 15m, 20m) cho cả 2 chế độ: footprint_strict & center_only
+    sensitivity_report, csv_sens_rows = _build_sensitivity_report(records, split_mode, buffer_m)
+
+    # 3. Áp dụng dải đệm chính thức (mặc định 15.0m, mode='footprint') để gán nhãn split
+    _assign_and_verify_splits(records, buffer_m, split_mode)
+
+    # 4. Dọn sạch và tạo cấu trúc thư mục đích, sao chép (hoặc khử méo nếu DewarpFlag==0) cặp ảnh + nhãn
+    for sp in ["train", "valid", "test", "buffer_15m_dropped"]:
+        sp_dir = os.path.join(output_root, sp)
+        if os.path.exists(sp_dir):
+            shutil.rmtree(sp_dir)
+        os.makedirs(os.path.join(sp_dir, "images"), exist_ok=True)
+        os.makedirs(os.path.join(sp_dir, "labels"), exist_ok=True)
+        os.makedirs(os.path.join(sp_dir, "labels_obb"), exist_ok=True)
+
+    print(f"[INFO] Đang xuất bộ ảnh và nhãn sang: {output_root} ...")
+    for r in records:
+        _export_single_record_files(
+            r, lbl_images_dir, lbl_labels_dir, output_root, obb_map, fallback_xml_path
+        )
+
+    # 5. Ghi file cấu hình data.yaml, classes.txt và các bảng siêu dữ liệu / khảo sát
+    _write_pipeline_metadata_and_summary(
+        output_root, records, sensitivity_report, csv_sens_rows, len(img_files), split_mode, buffer_m
+    )
 
 
 if __name__ == "__main__":

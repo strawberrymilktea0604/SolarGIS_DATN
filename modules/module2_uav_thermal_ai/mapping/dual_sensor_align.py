@@ -97,8 +97,8 @@ class AltitudeHomographyProfile:
     altitude_band: str  # "31M" | "35M" | "42M"
     nominal_altitude_m: float
     camera_model: str
-    rgb_size: Tuple[int, int]  # (W, H) = (4056, 3040)
-    thermal_size: Tuple[int, int]  # (W, H) = (640, 512)
+    rgb_size: Tuple[int, int]  # width x height, e.g. 4056x3040
+    thermal_size: Tuple[int, int]  # width x height, e.g. 640x512
     homography_matrix: List[List[float]]  # 3x3
     n_calibration_pairs: int = 0
     n_corner_correspondences: int = 0
@@ -111,16 +111,27 @@ class AltitudeHomographyProfile:
     motion_beta_along: float = 0.0  # Hệ số bù lệch chụp động dọc đường bay (inter-shutter Δy = β * d_along / GSD)
 
     def as_matrix(self, d_along_m: float = 0.0, recorded_agl_m: Optional[float] = None) -> np.ndarray:
-        H = np.asarray(self.homography_matrix, dtype=np.float64).copy()
-        if abs(H[2, 2]) > 1e-12:
-            H = H / H[2, 2]
+        h_mat = np.asarray(self.homography_matrix, dtype=np.float64).copy()
+        if abs(h_mat[2, 2]) > 1e-12:
+            h_mat = h_mat / h_mat[2, 2]
         if abs(self.motion_beta_along) > 1e-9 and abs(d_along_m) > 1e-6:
             alt_m = float(recorded_agl_m) if recorded_agl_m is not None else self.nominal_altitude_m
             gsd_m = estimate_rgb_gsd_cm(alt_m, camera_model=self.camera_model) / 100.0
             dcy_px = self.motion_beta_along * (float(d_along_m) / max(gsd_m, 1e-4))
-            T = np.array([[1.0, 0.0, 0.0], [0.0, 1.0, dcy_px], [0.0, 0.0, 1.0]], dtype=np.float64)
-            H = T @ H
-        return H
+            t_shift = np.array([[1.0, 0.0, 0.0], [0.0, 1.0, dcy_px], [0.0, 0.0, 1.0]], dtype=np.float64)
+            h_mat = t_shift @ h_mat
+        return h_mat
+
+
+@dataclass
+class FaultAlignmentOptions:
+    """Tùy chọn kích thước ảnh, khử méo ống kính và ngưỡng Skew-IoU cho align_faults_to_rgb_panels."""
+
+    rgb_size: Tuple[int, int] = ZH20T_RGB_SIZE
+    dewarp_applied_in_camera: bool = True
+    dewarp_params: Optional[Dict[str, float]] = None
+    dewarp_str: Optional[str] = None
+    iou_threshold: Optional[float] = None
 
 
 @dataclass
@@ -226,7 +237,7 @@ def compute_skew_iou(poly_a: np.ndarray, poly_b: np.ndarray) -> float:
 
 def project_thermal_corners_to_rgb(
     corners_thermal_px: np.ndarray,
-    H_thermal_to_rgb: np.ndarray,
+    h_thermal_to_rgb: np.ndarray,
 ) -> np.ndarray:
     """
     Chiếu 4 đỉnh (4, 2) hoặc N hộp (N, 4, 2) từ hệ pixel ảnh nhiệt `_T.JPG`
@@ -235,7 +246,7 @@ def project_thermal_corners_to_rgb(
     pts = np.asarray(corners_thermal_px, dtype=np.float64)
     orig_shape = pts.shape
     pts_flat = pts.reshape(-1, 1, 2)
-    proj = cv2.perspectiveTransform(pts_flat, np.asarray(H_thermal_to_rgb, dtype=np.float64))
+    proj = cv2.perspectiveTransform(pts_flat, np.asarray(h_thermal_to_rgb, dtype=np.float64))
     return proj.reshape(orig_shape)
 
 
@@ -262,11 +273,11 @@ def undistort_rgb_panel_boxes_px(
     oh = orig_h if orig_h is not None else rgb_h
 
     if dewarp_params is not None:
-        K_scaled, dist_coeffs = build_camera_matrices_from_params(
+        k_scaled, dist_coeffs = build_camera_matrices_from_params(
             dewarp_params, orig_w=ow, orig_h=oh, curr_w=rgb_w, curr_h=rgb_h
         )
     elif dewarp_str is not None:
-        K_scaled, dist_coeffs = scale_dewarp_matrix_to_resized_image(
+        k_scaled, dist_coeffs = scale_dewarp_matrix_to_resized_image(
             dewarp_str, orig_w=ow, orig_h=oh, curr_w=rgb_w, curr_h=rgb_h
         )
     else:
@@ -275,7 +286,7 @@ def undistort_rgb_panel_boxes_px(
     scale_wh = np.array([float(rgb_w), float(rgb_h)], dtype=np.float64)
     pts_norm = boxes / scale_wh
     pts_undist_norm = undistort_obb_normalized_points(
-        pts_norm, curr_w=rgb_w, curr_h=rgb_h, K_scaled=K_scaled, dist_coeffs=dist_coeffs
+        pts_norm, curr_w=rgb_w, curr_h=rgb_h, k_scaled=k_scaled, dist_coeffs=dist_coeffs
     )
     return pts_undist_norm * scale_wh
 
@@ -302,7 +313,7 @@ def compute_dist_to_optical_center_px(
 
 
 def decompose_homography_diagnostics(
-    H: np.ndarray,
+    h_mat: np.ndarray,
     thermal_size: Tuple[int, int] = ZH20T_THERMAL_SIZE,
 ) -> Dict[str, Any]:
     """Trích xuất các đặc trưng hình học của ma trận H_thermal->rgb để kiểm định chất lượng."""
@@ -316,7 +327,7 @@ def decompose_homography_diagnostics(
         ],
         dtype=np.float64,
     )
-    proj = project_thermal_corners_to_rgb(pts, H)
+    proj = project_thermal_corners_to_rgb(pts, h_mat)
     sx = float(np.linalg.norm(proj[1] - proj[0]) / wt)
     sy = float(np.linalg.norm(proj[2] - proj[0]) / ht)
     center = (float(proj[3, 0]), float(proj[3, 1]))
@@ -383,10 +394,211 @@ def extract_pair_intershutter_displacement_m(
     return float(d_along), float(d_cross)
 
 
+def _compute_pair_dcy(
+    rec: Dict[str, Any],
+    beta: float,
+    nominal_alt: float,
+    camera_model: str,
+) -> float:
+    da = float(rec.get("d_along_m", 0.0))
+    if abs(beta) < 1e-9 or abs(da) < 1e-6:
+        return 0.0
+    alt_m = float(rec.get("recorded_agl_m", nominal_alt))
+    gsd_m = estimate_rgb_gsd_cm(alt_m, camera_model=camera_model) / 100.0
+    return beta * (da / max(gsd_m, 1e-4))
+
+
+def _score_motion_beta(
+    pair_records: Sequence[Dict[str, Any]],
+    h_base: np.ndarray,
+    beta_cand: float,
+    nominal_alt: float,
+    camera_model: str,
+    search_radius_px: float,
+) -> float:
+    ious_c: List[float] = []
+    for rec in pair_records:
+        t_boxes = np.asarray(rec["thermal_boxes_px"], dtype=np.float64)
+        r_boxes = np.asarray(rec["rgb_panels_px"], dtype=np.float64)
+        if t_boxes.size == 0 or r_boxes.size == 0:
+            continue
+        h_c = h_base.copy()
+        h_c[1, 2] += _compute_pair_dcy(rec, beta_cand, nominal_alt, camera_model)
+        r_centers = r_boxes.mean(axis=1)
+        for t_poly in t_boxes:
+            proj = project_thermal_corners_to_rgb(t_poly, h_c)
+            pc = proj.mean(axis=0)
+            cands = np.nonzero(np.linalg.norm(r_centers - pc, axis=1) < search_radius_px)[0]
+            bi = max((compute_skew_iou(proj, r_boxes[j]) for j in cands), default=0.0)
+            ious_c.append(bi)
+    return float(np.mean(ious_c)) if ious_c else 0.0
+
+
+def _optimize_motion_beta(
+    pair_records: Sequence[Dict[str, Any]],
+    h_base: np.ndarray,
+    beta_grid: np.ndarray,
+    nominal_alt: float,
+    camera_model: str,
+    search_radius_px: float,
+) -> Tuple[float, float]:
+    best_beta = 0.0
+    best_score = -1.0
+    for beta_cand in beta_grid:
+        score = _score_motion_beta(
+            pair_records, h_base, float(beta_cand), nominal_alt, camera_model, search_radius_px
+        )
+        if score > best_score:
+            best_score = score
+            best_beta = float(beta_cand)
+    return best_beta, best_score
+
+
+def _match_best_rgb_panel(
+    proj: np.ndarray,
+    r_boxes: np.ndarray,
+    r_centers: np.ndarray,
+    center_radius: float,
+) -> Tuple[float, int]:
+    pc = proj.mean(axis=0)
+    dists = np.linalg.norm(r_centers - pc, axis=1)
+    cands = np.nonzero(dists < center_radius)[0]
+    b_iou = 0.0
+    b_j = -1
+    for j in cands:
+        iou = compute_skew_iou(proj, r_boxes[j])
+        if iou > b_iou:
+            b_iou = iou
+            b_j = int(j)
+    return b_iou, b_j
+
+
+def _append_matched_corners(
+    t_poly: np.ndarray,
+    r_poly: np.ndarray,
+    proj: np.ndarray,
+    corner_dist_gate: float,
+    dcy: float,
+    src_pts: List[np.ndarray],
+    dst_pts: List[np.ndarray],
+) -> None:
+    for k in range(4):
+        dk = np.linalg.norm(r_poly - proj[k], axis=1)
+        mk = int(np.argmin(dk))
+        if dk[mk] < corner_dist_gate:
+            src_pts.append(t_poly[k])
+            pt_static = r_poly[mk].copy()
+            pt_static[1] -= dcy
+            dst_pts.append(pt_static)
+
+
+def _collect_corner_correspondences(
+    pair_records: Sequence[Dict[str, Any]],
+    h_curr: np.ndarray,
+    best_beta: float,
+    nominal_alt: float,
+    camera_model: str,
+    iou_gate: float,
+    corner_dist_gate: float,
+    center_radius: float,
+) -> Tuple[List[np.ndarray], List[np.ndarray], List[float]]:
+    src_pts: List[np.ndarray] = []
+    dst_pts_decompensated: List[np.ndarray] = []
+    matched_ious: List[float] = []
+
+    for rec in pair_records:
+        t_boxes = np.asarray(rec["thermal_boxes_px"], dtype=np.float64)
+        r_boxes = np.asarray(rec["rgb_panels_px"], dtype=np.float64)
+        if t_boxes.size == 0 or r_boxes.size == 0:
+            continue
+
+        dcy = _compute_pair_dcy(rec, best_beta, nominal_alt, camera_model)
+        h_eff = h_curr.copy()
+        h_eff[1, 2] += dcy
+        r_centers = r_boxes.mean(axis=1)
+
+        for t_poly in t_boxes:
+            proj = project_thermal_corners_to_rgb(t_poly, h_eff)
+            b_iou, b_j = _match_best_rgb_panel(proj, r_boxes, r_centers, center_radius)
+            if b_iou < iou_gate or b_j < 0:
+                continue
+            matched_ious.append(b_iou)
+            _append_matched_corners(
+                t_poly, r_boxes[b_j], proj, corner_dist_gate, dcy, src_pts, dst_pts_decompensated
+            )
+
+    return src_pts, dst_pts_decompensated, matched_ious
+
+
+def _estimate_and_refine_homography(
+    src_arr: np.ndarray,
+    dst_arr: np.ndarray,
+    affine_inlier_threshold: int,
+    reproj_thresh: float,
+) -> Tuple[Optional[np.ndarray], int, float]:
+    if len(src_arr) < affine_inlier_threshold:
+        m_aff, mask = cv2.estimateAffine2D(
+            src_arr,
+            dst_arr,
+            method=cv2.RANSAC,
+            ransacReprojThreshold=reproj_thresh,
+            maxIters=4000,
+            confidence=0.995,
+        )
+        if m_aff is None or mask is None:
+            return None, 0, float("inf")
+        h_est = np.vstack([m_aff.astype(np.float64), np.array([[0.0, 0.0, 1.0]], dtype=np.float64)])
+    else:
+        h_est, mask = cv2.findHomography(
+            src_arr,
+            dst_arr,
+            method=cv2.RANSAC,
+            ransacReprojThreshold=reproj_thresh,
+            maxIters=4000,
+            confidence=0.995,
+        )
+        if h_est is None or mask is None:
+            return None, 0, float("inf")
+
+    inlier_mask = mask.ravel() == 1
+    n_inliers = int(inlier_mask.sum())
+    if n_inliers < 4:
+        return None, 0, float("inf")
+
+    if n_inliers < affine_inlier_threshold:
+        a_ls = np.hstack([src_arr[inlier_mask], np.ones((n_inliers, 1), dtype=np.float64)])
+        coef_x, _, _, _ = np.linalg.lstsq(a_ls, dst_arr[inlier_mask, 0], rcond=None)
+        coef_y, _, _, _ = np.linalg.lstsq(a_ls, dst_arr[inlier_mask, 1], rcond=None)
+        h_est = np.array(
+            [
+                [coef_x[0], coef_x[1], coef_x[2]],
+                [coef_y[0], coef_y[1], coef_y[2]],
+                [0.0, 0.0, 1.0],
+            ],
+            dtype=np.float64,
+        )
+    else:
+        h_refined, _ = cv2.findHomography(src_arr[inlier_mask], dst_arr[inlier_mask], method=0)
+        if h_refined is not None:
+            h_est = h_refined
+
+    h_est = h_est / h_est[2, 2]
+    proj_in = cv2.perspectiveTransform(src_arr[inlier_mask].reshape(-1, 1, 2), h_est).reshape(-1, 2)
+    rmse = float(np.sqrt(np.mean(np.sum((proj_in - dst_arr[inlier_mask]) ** 2, axis=1))))
+    return h_est, n_inliers, rmse
+
+
+_CALIB_ITER_GATES: Tuple[Tuple[float, float, float], ...] = (
+    (0.25, 60.0, 120.0),
+    (0.40, 40.0, 85.0),
+    (0.50, 28.0, 85.0),
+)
+
+
 def calibrate_homography_from_correspondences(
     pair_records: Sequence[Dict[str, Any]],
     altitude_band: str,
-    init_H: Optional[np.ndarray] = None,
+    init_h: Optional[np.ndarray] = None,
     n_iterations: int = 4,
     ransac_reproj_threshold_px: float = 8.0,
     camera_model: str = "DJI_ZH20T",
@@ -405,201 +617,79 @@ def calibrate_homography_from_correspondences(
       - `d_along_m` (optional): độ dịch chuyển GPS dọc hướng gimbal giữa W và T (mét)
       - `recorded_agl_m` (optional): độ cao bay thực tế (mét)
     """
-    H = (
-        init_H.copy()
-        if init_H is not None
+    h_curr = (
+        init_h.copy()
+        if init_h is not None
         else build_optical_prior_homography(thermal_size=thermal_size, camera_model=camera_model)
     )
     nominal_alt = ALTITUDE_TIERS_M.get(altitude_band, 35.0)
     res_scale = float(rgb_size[0]) / float(ZH20T_RGB_SIZE[0])  # 1.0 cho ZH20T, ~1.97 cho M2EA
-
-    def _pair_dcy(rec: Dict[str, Any], beta: float) -> float:
-        da = float(rec.get("d_along_m", 0.0))
-        if abs(beta) < 1e-9 or abs(da) < 1e-6:
-            return 0.0
-        alt_m = float(rec.get("recorded_agl_m", nominal_alt))
-        gsd_m = estimate_rgb_gsd_cm(alt_m, camera_model=camera_model) / 100.0
-        return beta * (da / max(gsd_m, 1e-4))
+    has_motion = fit_motion_beta and any(abs(float(r.get("d_along_m", 0.0))) > 0.05 for r in pair_records)
 
     # Bước 0: Quét 1D tìm hệ số bù lệch chụp động β^(h) tối ưu trên tập train (không đụng test)
     best_beta = 0.0
-    if fit_motion_beta and any(abs(float(r.get("d_along_m", 0.0))) > 0.05 for r in pair_records):
-        best_score = -1.0
-        for beta_cand in np.linspace(-0.70, 0.10, 17):
-            ious_c: List[float] = []
-            for rec in pair_records:
-                t_boxes = np.asarray(rec["thermal_boxes_px"], dtype=np.float64)
-                r_boxes = np.asarray(rec["rgb_panels_px"], dtype=np.float64)
-                if t_boxes.size == 0 or r_boxes.size == 0:
-                    continue
-                H_c = H.copy()
-                H_c[1, 2] += _pair_dcy(rec, float(beta_cand))
-                r_centers = r_boxes.mean(axis=1)
-                for t_poly in t_boxes:
-                    proj = project_thermal_corners_to_rgb(t_poly, H_c)
-                    pc = proj.mean(axis=0)
-                    cands = np.where(np.linalg.norm(r_centers - pc, axis=1) < 120.0 * res_scale)[0]
-                    bi = max((compute_skew_iou(proj, r_boxes[j]) for j in cands), default=0.0)
-                    ious_c.append(bi)
-            score = float(np.mean(ious_c)) if ious_c else 0.0
-            if score > best_score:
-                best_score = score
-                best_beta = float(beta_cand)
+    if has_motion:
+        best_beta, _ = _optimize_motion_beta(
+            pair_records, h_curr, np.linspace(-0.70, 0.10, 17), nominal_alt, camera_model, 120.0 * res_scale
+        )
 
-    best_H = H.copy()
+    best_h = h_curr.copy()
     best_inliers = 0
     best_total = 0
     best_rmse = float("inf")
     best_mean_iou = 0.0
 
     for it in range(n_iterations):
-        iou_gate = 0.25 if it == 0 else (0.40 if it == 1 else 0.50)
-        corner_dist_gate = (60.0 if it == 0 else (40.0 if it == 1 else 28.0)) * res_scale
-        center_radius = (120.0 if it == 0 else 85.0) * res_scale
-
-        src_pts: List[np.ndarray] = []
-        dst_pts_decompensated: List[np.ndarray] = []
-        matched_ious: List[float] = []
-
-        for rec in pair_records:
-            t_boxes = np.asarray(rec["thermal_boxes_px"], dtype=np.float64)
-            r_boxes = np.asarray(rec["rgb_panels_px"], dtype=np.float64)
-            if t_boxes.size == 0 or r_boxes.size == 0:
-                continue
-
-            dcy = _pair_dcy(rec, best_beta)
-            H_eff = H.copy()
-            H_eff[1, 2] += dcy
-            r_centers = r_boxes.mean(axis=1)
-
-            for t_poly in t_boxes:
-                proj = project_thermal_corners_to_rgb(t_poly, H_eff)
-                pc = proj.mean(axis=0)
-                dists = np.linalg.norm(r_centers - pc, axis=1)
-                cands = np.where(dists < center_radius)[0]
-                if len(cands) == 0:
-                    continue
-
-                b_iou = 0.0
-                b_j = -1
-                for j in cands:
-                    iou = compute_skew_iou(proj, r_boxes[j])
-                    if iou > b_iou:
-                        b_iou = iou
-                        b_j = int(j)
-
-                if b_iou >= iou_gate and b_j >= 0:
-                    matched_ious.append(b_iou)
-                    r_poly = r_boxes[b_j]
-                    for k in range(4):
-                        dk = np.linalg.norm(r_poly - proj[k], axis=1)
-                        mk = int(np.argmin(dk))
-                        if dk[mk] < corner_dist_gate:
-                            src_pts.append(t_poly[k])
-                            # Trừ ngược phần dịch chuyển động dcy để giải ma trận tĩnh H_static^(h)
-                            pt_static = r_poly[mk].copy()
-                            pt_static[1] -= dcy
-                            dst_pts_decompensated.append(pt_static)
-
+        iou_gate, base_corner_gate, base_center_radius = _CALIB_ITER_GATES[min(it, len(_CALIB_ITER_GATES) - 1)]
+        src_pts, dst_pts, matched_ious = _collect_corner_correspondences(
+            pair_records=pair_records,
+            h_curr=h_curr,
+            best_beta=best_beta,
+            nominal_alt=nominal_alt,
+            camera_model=camera_model,
+            iou_gate=iou_gate,
+            corner_dist_gate=base_corner_gate * res_scale,
+            center_radius=base_center_radius * res_scale,
+        )
         if len(src_pts) < 8:
             break
 
         src_arr = np.asarray(src_pts, dtype=np.float64)
-        dst_arr = np.asarray(dst_pts_decompensated, dtype=np.float64)
-
-        # Khi số cặp đỉnh tương ứng còn thưa (< affine_inlier_threshold), dùng 6-DoF Affine RANSAC
-        # để triệt tiêu hoàn toàn hiện tượng méo hình thang (keystone overfitting) ở bậc tự do phối cảnh
-        if len(src_arr) < affine_inlier_threshold:
-            M_aff, mask = cv2.estimateAffine2D(
-                src_arr,
-                dst_arr,
-                method=cv2.RANSAC,
-                ransacReprojThreshold=ransac_reproj_threshold_px * res_scale,
-                maxIters=4000,
-                confidence=0.995,
-            )
-            if M_aff is None or mask is None:
-                break
-            H_est = np.vstack([M_aff.astype(np.float64), np.array([[0.0, 0.0, 1.0]], dtype=np.float64)])
-        else:
-            H_est, mask = cv2.findHomography(
-                src_arr,
-                dst_arr,
-                method=cv2.RANSAC,
-                ransacReprojThreshold=ransac_reproj_threshold_px * res_scale,
-                maxIters=4000,
-                confidence=0.995,
-            )
-            if H_est is None or mask is None:
-                break
-
-        inlier_mask = mask.ravel() == 1
-        n_inliers = int(inlier_mask.sum())
-        if n_inliers < 4:
+        dst_arr = np.asarray(dst_pts, dtype=np.float64)
+        h_est, n_inliers, rmse = _estimate_and_refine_homography(
+            src_arr, dst_arr, affine_inlier_threshold, ransac_reproj_threshold_px * res_scale
+        )
+        if h_est is None:
             break
 
-        if n_inliers < affine_inlier_threshold:
-            # Giải Least-Squares chuẩn trên toàn bộ tập inliers (tránh LMEDS bỏ qua 50% điểm)
-            A_ls = np.hstack([src_arr[inlier_mask], np.ones((n_inliers, 1), dtype=np.float64)])
-            coef_x, _, _, _ = np.linalg.lstsq(A_ls, dst_arr[inlier_mask, 0], rcond=None)
-            coef_y, _, _, _ = np.linalg.lstsq(A_ls, dst_arr[inlier_mask, 1], rcond=None)
-            H_est = np.array(
-                [
-                    [coef_x[0], coef_x[1], coef_x[2]],
-                    [coef_y[0], coef_y[1], coef_y[2]],
-                    [0.0, 0.0, 1.0],
-                ],
-                dtype=np.float64,
-            )
-        else:
-            H_refined, _ = cv2.findHomography(src_arr[inlier_mask], dst_arr[inlier_mask], method=0)
-            if H_refined is not None:
-                H_est = H_refined
-        H_est = H_est / H_est[2, 2]
-
-        proj_in = cv2.perspectiveTransform(src_arr[inlier_mask].reshape(-1, 1, 2), H_est).reshape(-1, 2)
-        rmse = float(np.sqrt(np.mean(np.sum((proj_in - dst_arr[inlier_mask]) ** 2, axis=1))))
-
-        H = H_est
-        best_H = H_est
+        h_curr = h_est
+        best_h = h_est
         best_inliers = n_inliers
         best_total = len(src_arr)
         best_rmse = rmse
         best_mean_iou = float(np.mean(matched_ious)) if matched_ious else 0.0
 
     # Tinh chỉnh mịn lại β^(h) quanh best_beta sau khi H_static đã hội tụ
-    if fit_motion_beta and any(abs(float(r.get("d_along_m", 0.0))) > 0.05 for r in pair_records):
-        best_score = -1.0
-        for beta_cand in np.linspace(best_beta - 0.12, best_beta + 0.12, 25):
-            ious_c = []
-            for rec in pair_records:
-                t_boxes = np.asarray(rec["thermal_boxes_px"], dtype=np.float64)
-                r_boxes = np.asarray(rec["rgb_panels_px"], dtype=np.float64)
-                if t_boxes.size == 0 or r_boxes.size == 0:
-                    continue
-                H_c = best_H.copy()
-                H_c[1, 2] += _pair_dcy(rec, float(beta_cand))
-                r_centers = r_boxes.mean(axis=1)
-                for t_poly in t_boxes:
-                    proj = project_thermal_corners_to_rgb(t_poly, H_c)
-                    pc = proj.mean(axis=0)
-                    cands = np.where(np.linalg.norm(r_centers - pc, axis=1) < 100.0 * res_scale)[0]
-                    bi = max((compute_skew_iou(proj, r_boxes[j]) for j in cands), default=0.0)
-                    ious_c.append(bi)
-            score = float(np.mean(ious_c)) if ious_c else 0.0
-            if score > best_score:
-                best_score = score
-                best_beta = float(beta_cand)
-                best_mean_iou = score
+    if has_motion:
+        best_beta, refined_iou = _optimize_motion_beta(
+            pair_records,
+            best_h,
+            np.linspace(best_beta - 0.12, best_beta + 0.12, 25),
+            nominal_alt,
+            camera_model,
+            100.0 * res_scale,
+        )
+        if refined_iou > 0.0:
+            best_mean_iou = refined_iou
 
-    diag = decompose_homography_diagnostics(best_H, thermal_size=thermal_size)
+    diag = decompose_homography_diagnostics(best_h, thermal_size=thermal_size)
     return AltitudeHomographyProfile(
         altitude_band=altitude_band,
         nominal_altitude_m=nominal_alt,
         camera_model=camera_model,
         rgb_size=rgb_size,
         thermal_size=thermal_size,
-        homography_matrix=best_H.tolist(),
+        homography_matrix=best_h.tolist(),
         n_calibration_pairs=len(pair_records),
         n_corner_correspondences=best_total,
         n_ransac_inliers=best_inliers,
@@ -674,6 +764,34 @@ class DualSensorAligner:
         }
         out_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
 
+    def _interpolate_homography_by_inv_alt(
+        self,
+        recorded_agl_m: float,
+        d_along_m: float,
+    ) -> Optional[Tuple[str, np.ndarray, float]]:
+        h_alt = float(recorded_agl_m)
+        sorted_profs = sorted(self.profiles.values(), key=lambda p: p.nominal_altitude_m)
+        for i in range(len(sorted_profs) - 1):
+            p_lo, p_hi = sorted_profs[i], sorted_profs[i + 1]
+            if not (p_lo.nominal_altitude_m < h_alt < p_hi.nominal_altitude_m):
+                continue
+            if (h_alt - p_lo.nominal_altitude_m) <= 1.0 or (p_hi.nominal_altitude_m - h_alt) <= 1.0:
+                continue
+            inv_lo = 1.0 / p_lo.nominal_altitude_m
+            inv_hi = 1.0 / p_hi.nominal_altitude_m
+            w_hi = (1.0 / h_alt - inv_lo) / (inv_hi - inv_lo)
+            w_lo = 1.0 - w_hi
+            h_interp = w_lo * p_lo.as_matrix(0.0) + w_hi * p_hi.as_matrix(0.0)
+            h_interp = h_interp / h_interp[2, 2]
+            beta_interp = w_lo * p_lo.motion_beta_along + w_hi * p_hi.motion_beta_along
+            if abs(beta_interp) > 1e-9 and abs(d_along_m) > 1e-6:
+                gsd_m = estimate_rgb_gsd_cm(h_alt, camera_model=self.camera_model) / 100.0
+                dcy_px = beta_interp * (float(d_along_m) / max(gsd_m, 1e-4))
+                t_shift = np.array([[1.0, 0.0, 0.0], [0.0, 1.0, dcy_px], [0.0, 0.0, 1.0]], dtype=np.float64)
+                h_interp = t_shift @ h_interp
+            return f"INTERP({p_lo.altitude_band}-{p_hi.altitude_band})", h_interp, h_alt
+        return None
+
     def get_homography(
         self,
         altitude_band: Optional[str] = None,
@@ -688,27 +806,9 @@ class DualSensorAligner:
         homography phẳng song cảm biến H(h) = K_W (R - t n^T / h) K_T^-1.
         """
         if altitude_band is None and recorded_agl_m is not None and interpolate_inverse_alt and len(self.profiles) >= 2:
-            h = float(recorded_agl_m)
-            sorted_profs = sorted(self.profiles.values(), key=lambda p: p.nominal_altitude_m)
-            for i in range(len(sorted_profs) - 1):
-                p_lo, p_hi = sorted_profs[i], sorted_profs[i + 1]
-                if p_lo.nominal_altitude_m < h < p_hi.nominal_altitude_m:
-                    # Chỉ nội suy khi h cách cả 2 tầng > 1.0m (tránh nội suy thừa khi đúng tầng 31/35/42m)
-                    if (h - p_lo.nominal_altitude_m) > 1.0 and (p_hi.nominal_altitude_m - h) > 1.0:
-                        inv_lo = 1.0 / p_lo.nominal_altitude_m
-                        inv_hi = 1.0 / p_hi.nominal_altitude_m
-                        w_hi = (1.0 / h - inv_lo) / (inv_hi - inv_lo)
-                        w_lo = 1.0 - w_hi
-                        H_interp = w_lo * p_lo.as_matrix(0.0) + w_hi * p_hi.as_matrix(0.0)
-                        H_interp = H_interp / H_interp[2, 2]
-                        beta_interp = w_lo * p_lo.motion_beta_along + w_hi * p_hi.motion_beta_along
-                        if abs(beta_interp) > 1e-9 and abs(d_along_m) > 1e-6:
-                            gsd_m = estimate_rgb_gsd_cm(h, camera_model=self.camera_model) / 100.0
-                            dcy_px = beta_interp * (float(d_along_m) / max(gsd_m, 1e-4))
-                            T = np.array([[1.0, 0.0, 0.0], [0.0, 1.0, dcy_px], [0.0, 0.0, 1.0]], dtype=np.float64)
-                            H_interp = T @ H_interp
-                        band_label = f"INTERP({p_lo.altitude_band}-{p_hi.altitude_band})"
-                        return band_label, H_interp, h
+            interpolated = self._interpolate_homography_by_inv_alt(recorded_agl_m, d_along_m)
+            if interpolated is not None:
+                return interpolated
 
         if altitude_band is None:
             if recorded_agl_m is None:
@@ -724,6 +824,98 @@ class DualSensorAligner:
         alt_m = float(recorded_agl_m) if recorded_agl_m is not None else prof.nominal_altitude_m
         return altitude_band, prof.as_matrix(d_along_m=d_along_m, recorded_agl_m=alt_m), alt_m
 
+    def _resolve_alignment_homography(
+        self,
+        altitude_band: Optional[str],
+        recorded_agl_m: Optional[float],
+        d_along_m: float,
+        h_override: Optional[np.ndarray],
+    ) -> Tuple[str, np.ndarray, float]:
+        if h_override is not None:
+            band = altitude_band or (select_altitude_band(recorded_agl_m) if recorded_agl_m else "CUSTOM")
+            h_mat = np.asarray(h_override, dtype=np.float64)
+            alt_m = float(recorded_agl_m) if recorded_agl_m is not None else ALTITUDE_TIERS_M.get(band, 35.0)
+            return band, h_mat, alt_m
+        return self.get_homography(
+            altitude_band=altitude_band,
+            recorded_agl_m=recorded_agl_m,
+            d_along_m=d_along_m,
+        )
+
+    @staticmethod
+    def _match_single_fault_to_rgb(
+        idx: int,
+        t_poly: np.ndarray,
+        fault_meta: Tuple[int, float, str],
+        h_mat: np.ndarray,
+        rgb_context: Tuple[np.ndarray, np.ndarray, List[float]],
+        search_radius_px: float,
+        gsd_cm: float,
+        thr: float,
+        opts: FaultAlignmentOptions,
+    ) -> AlignedFaultMatch:
+        cls_id, f_conf, band = fault_meta
+        r_boxes, r_centers, r_confs = rgb_context
+        rgb_w, rgb_h = opts.rgb_size
+        dewarp_params = opts.dewarp_params
+        cls_name = FAULT_CLASS_NAMES.get(cls_id, f"Class_{cls_id}")
+        proj_poly = project_thermal_corners_to_rgb(t_poly, h_mat)
+        proj_center = proj_poly.mean(axis=0)
+
+        best_iou = 0.0
+        best_j: Optional[int] = None
+        if len(r_boxes) > 0:
+            best_iou, raw_j = _match_best_rgb_panel(proj_poly, r_boxes, r_centers, search_radius_px)
+            best_j = raw_j if raw_j >= 0 else None
+
+        if best_j is None:
+            dist_opt = compute_dist_to_optical_center_px(
+                proj_poly, rgb_w=rgb_w, rgb_h=rgb_h, dewarp_params=dewarp_params
+            )
+            return AlignedFaultMatch(
+                fault_index=idx,
+                fault_class_id=cls_id,
+                fault_class_name=cls_name,
+                fault_confidence=round(f_conf, 4),
+                altitude_band=band,
+                thermal_corners_px=t_poly.tolist(),
+                projected_rgb_corners_px=proj_poly.tolist(),
+                is_matched=False,
+                matched_rgb_panel_idx=None,
+                matched_rgb_panel_conf=0.0,
+                matched_rgb_panel_corners_px=None,
+                skew_iou=0.0,
+                centroid_error_px=float("nan"),
+                centroid_error_cm=float("nan"),
+                dist_to_image_center_px=round(dist_opt, 2),
+            )
+
+        matched_poly = r_boxes[best_j]
+        matched_center = r_centers[best_j]
+        c_err_px = float(np.linalg.norm(proj_center - matched_center))
+        c_err_cm = c_err_px * gsd_cm
+        dist_opt = compute_dist_to_optical_center_px(
+            matched_poly, rgb_w=rgb_w, rgb_h=rgb_h, dewarp_params=dewarp_params
+        )
+        is_ok = best_iou >= thr
+        return AlignedFaultMatch(
+            fault_index=idx,
+            fault_class_id=cls_id,
+            fault_class_name=cls_name,
+            fault_confidence=round(f_conf, 4),
+            altitude_band=band,
+            thermal_corners_px=t_poly.tolist(),
+            projected_rgb_corners_px=proj_poly.tolist(),
+            is_matched=is_ok,
+            matched_rgb_panel_idx=best_j if is_ok else None,
+            matched_rgb_panel_conf=round(r_confs[best_j], 4) if is_ok else 0.0,
+            matched_rgb_panel_corners_px=matched_poly.tolist() if is_ok else None,
+            skew_iou=round(best_iou, 4),
+            centroid_error_px=round(c_err_px, 2),
+            centroid_error_cm=round(c_err_cm, 2),
+            dist_to_image_center_px=round(dist_opt, 2),
+        )
+
     def align_faults_to_rgb_panels(
         self,
         thermal_fault_boxes_px: np.ndarray,
@@ -734,12 +926,8 @@ class DualSensorAligner:
         altitude_band: Optional[str] = None,
         recorded_agl_m: Optional[float] = None,
         d_along_m: float = 0.0,
-        H_override: Optional[np.ndarray] = None,
-        rgb_size: Tuple[int, int] = ZH20T_RGB_SIZE,
-        dewarp_applied_in_camera: bool = True,
-        dewarp_params: Optional[Dict[str, float]] = None,
-        dewarp_str: Optional[str] = None,
-        iou_threshold: Optional[float] = None,
+        h_override: Optional[np.ndarray] = None,
+        options: Optional[FaultAlignmentOptions] = None,
     ) -> List[AlignedFaultMatch]:
         """
         Ghép cặp nội tại toàn bộ hộp lỗi nhiệt (_T.JPG) sang tấm pin tương ứng trên ảnh RGB (_W.JPG):
@@ -749,112 +937,44 @@ class DualSensorAligner:
         4. Tìm tấm pin RGB có chỉ số `Skew-IoU` lớn nhất (>= `iou_threshold`, mặc định 0.50).
         5. Tính `centroid_error_px`, `centroid_error_cm` và `dist_to_image_center_px`.
         """
-        rgb_w, rgb_h = rgb_size
-        thr = self.iou_threshold if iou_threshold is None else float(iou_threshold)
+        opts = options or FaultAlignmentOptions()
+        rgb_w, rgb_h = opts.rgb_size
+        thr = self.iou_threshold if opts.iou_threshold is None else float(opts.iou_threshold)
 
-        if H_override is not None:
-            band = altitude_band or (select_altitude_band(recorded_agl_m) if recorded_agl_m else "CUSTOM")
-            H = np.asarray(H_override, dtype=np.float64)
-            alt_m = float(recorded_agl_m) if recorded_agl_m is not None else ALTITUDE_TIERS_M.get(band, 35.0)
-        else:
-            band, H, alt_m = self.get_homography(
-                altitude_band=altitude_band,
-                recorded_agl_m=recorded_agl_m,
-                d_along_m=d_along_m,
-            )
+        band, h_mat, alt_m = self._resolve_alignment_homography(
+            altitude_band=altitude_band,
+            recorded_agl_m=recorded_agl_m,
+            d_along_m=d_along_m,
+            h_override=h_override,
+        )
 
         t_boxes = np.asarray(thermal_fault_boxes_px, dtype=np.float64)
         r_boxes = undistort_rgb_panel_boxes_px(
             rgb_panel_boxes_px,
             rgb_w=rgb_w,
             rgb_h=rgb_h,
-            dewarp_applied_in_camera=dewarp_applied_in_camera,
-            dewarp_params=dewarp_params,
-            dewarp_str=dewarp_str,
+            dewarp_applied_in_camera=opts.dewarp_applied_in_camera,
+            dewarp_params=opts.dewarp_params,
+            dewarp_str=opts.dewarp_str,
         )
-
-        if rgb_panel_confs is None:
-            r_confs = [1.0] * len(r_boxes)
-        else:
-            r_confs = [float(c) for c in rgb_panel_confs]
+        r_confs = [1.0] * len(r_boxes) if rgb_panel_confs is None else [float(c) for c in rgb_panel_confs]
 
         gsd_cm = estimate_rgb_gsd_cm(alt_m, camera_model=self.camera_model)
         search_radius_px = 220.0 * (float(rgb_w) / float(ZH20T_RGB_SIZE[0]))
         r_centers = r_boxes.mean(axis=1) if len(r_boxes) > 0 else np.empty((0, 2), dtype=np.float64)
+        rgb_context = (r_boxes, r_centers, r_confs)
 
-        matches: List[AlignedFaultMatch] = []
-        for idx in range(len(t_boxes)):
-            t_poly = t_boxes[idx]
-            cls_id = int(thermal_fault_classes[idx])
-            cls_name = FAULT_CLASS_NAMES.get(cls_id, f"Class_{cls_id}")
-            f_conf = float(thermal_fault_confs[idx])
-
-            proj_poly = project_thermal_corners_to_rgb(t_poly, H)
-            proj_center = proj_poly.mean(axis=0)
-
-            best_iou = 0.0
-            best_j: Optional[int] = None
-
-            if len(r_boxes) > 0:
-                # Lọc nhanh theo bán kính tâm tỷ lệ theo độ phân giải ảnh trước khi tính đa giác Shapely
-                dists = np.linalg.norm(r_centers - proj_center, axis=1)
-                cand_idxs = np.where(dists < search_radius_px)[0]
-                for j in cand_idxs:
-                    iou = compute_skew_iou(proj_poly, r_boxes[j])
-                    if iou > best_iou:
-                        best_iou = iou
-                        best_j = int(j)
-
-            if best_j is not None:
-                matched_poly = r_boxes[best_j]
-                matched_center = r_centers[best_j]
-                c_err_px = float(np.linalg.norm(proj_center - matched_center))
-                c_err_cm = c_err_px * gsd_cm
-                dist_opt = compute_dist_to_optical_center_px(
-                    matched_poly, rgb_w=rgb_w, rgb_h=rgb_h, dewarp_params=dewarp_params
-                )
-                is_ok = best_iou >= thr
-                matches.append(
-                    AlignedFaultMatch(
-                        fault_index=idx,
-                        fault_class_id=cls_id,
-                        fault_class_name=cls_name,
-                        fault_confidence=round(f_conf, 4),
-                        altitude_band=band,
-                        thermal_corners_px=t_poly.tolist(),
-                        projected_rgb_corners_px=proj_poly.tolist(),
-                        is_matched=is_ok,
-                        matched_rgb_panel_idx=best_j if is_ok else None,
-                        matched_rgb_panel_conf=round(r_confs[best_j], 4) if is_ok else 0.0,
-                        matched_rgb_panel_corners_px=matched_poly.tolist() if is_ok else None,
-                        skew_iou=round(best_iou, 4),
-                        centroid_error_px=round(c_err_px, 2),
-                        centroid_error_cm=round(c_err_cm, 2),
-                        dist_to_image_center_px=round(dist_opt, 2),
-                    )
-                )
-            else:
-                dist_opt = compute_dist_to_optical_center_px(
-                    proj_poly, rgb_w=rgb_w, rgb_h=rgb_h, dewarp_params=dewarp_params
-                )
-                matches.append(
-                    AlignedFaultMatch(
-                        fault_index=idx,
-                        fault_class_id=cls_id,
-                        fault_class_name=cls_name,
-                        fault_confidence=round(f_conf, 4),
-                        altitude_band=band,
-                        thermal_corners_px=t_poly.tolist(),
-                        projected_rgb_corners_px=proj_poly.tolist(),
-                        is_matched=False,
-                        matched_rgb_panel_idx=None,
-                        matched_rgb_panel_conf=0.0,
-                        matched_rgb_panel_corners_px=None,
-                        skew_iou=0.0,
-                        centroid_error_px=float("nan"),
-                        centroid_error_cm=float("nan"),
-                        dist_to_image_center_px=round(dist_opt, 2),
-                    )
-                )
-
-        return matches
+        return [
+            self._match_single_fault_to_rgb(
+                idx=idx,
+                t_poly=t_boxes[idx],
+                fault_meta=(int(thermal_fault_classes[idx]), float(thermal_fault_confs[idx]), band),
+                h_mat=h_mat,
+                rgb_context=rgb_context,
+                search_radius_px=search_radius_px,
+                gsd_cm=gsd_cm,
+                thr=thr,
+                opts=opts,
+            )
+            for idx in range(len(t_boxes))
+        ]
