@@ -339,6 +339,8 @@ export function init_solargis_map(
     );
 
     const state = feat.state || {};
+    const defaultCoa = currentIsLatestCampaign ? (props.current_coa_class || 1) : 1;
+    const defaultFault = currentIsLatestCampaign ? (props.current_health_status || 'NORMAL') : 'NORMAL';
     const payload = {
       mvt_id: mvtId,
       module_id: String(props.module_id || `MOD-${mvtId}`),
@@ -346,19 +348,8 @@ export function init_solargis_map(
       string_code: String(props.string_code || 'STR-01'),
       row_id: Number(props.row_id || 1),
       pin_index: Number(props.pin_index || 1),
-      coa_class: Number(
-        state.coa_class !== undefined
-          ? state.coa_class
-          : currentIsLatestCampaign
-            ? props.current_coa_class || 1
-            : 1
-      ),
-      fault_class: String(
-        state.fault_class ||
-          (currentIsLatestCampaign
-            ? props.current_health_status || 'NORMAL'
-            : 'NORMAL')
-      ),
+      coa_class: Number(state.coa_class !== undefined ? state.coa_class : defaultCoa),
+      fault_class: String(state.fault_class || defaultFault),
       om_priority: String(state.om_priority || 'LOW'),
       qc_status: String(state.qc_status || 'AUTO_VERIFIED'),
       lng: e.lngLat.lng,

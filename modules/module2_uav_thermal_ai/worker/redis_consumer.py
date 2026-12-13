@@ -626,7 +626,7 @@ class RealAIStripPipeline:
         pairs: List[Dict[str, Any]],
         env_params: Dict[str, Any],
         q_decoded: queue.Queue[Optional[_DecodedPairPacket]],
-        stage_errors: List[Exception],
+        stage_errors: queue.Queue[Exception],
     ) -> None:
         try:
             with ThreadPoolExecutor(max_workers=self.io_workers) as pool:
@@ -634,7 +634,7 @@ class RealAIStripPipeline:
                 for fut in futures:
                     q_decoded.put(fut.result())
         except Exception as exc:
-            stage_errors.append(exc)
+            stage_errors.put(exc)
         finally:
             q_decoded.put(None)
 
@@ -642,7 +642,7 @@ class RealAIStripPipeline:
         self,
         q_decoded: queue.Queue[Optional[_DecodedPairPacket]],
         inferred_results: List[_InferredPairPacket],
-        stage_errors: List[Exception],
+        stage_errors: queue.Queue[Exception],
     ) -> None:
         try:
             buf: List[_DecodedPairPacket] = []
@@ -657,7 +657,7 @@ class RealAIStripPipeline:
                     inferred_results.extend(self._infer_batch(buf))
                     buf = []
         except Exception as exc:
-            stage_errors.append(exc)
+            stage_errors.put(exc)
 
     def run_strip_pipelined(self, job: Dict[str, Any]) -> Tuple[MultiViewAggregationSummary, Dict[str, Any]]:
         """
@@ -675,7 +675,7 @@ class RealAIStripPipeline:
 
         q_decoded: queue.Queue[Optional[_DecodedPairPacket]] = queue.Queue(maxsize=max(self.batch_size * 2, 8))
         inferred_results: List[_InferredPairPacket] = []
-        stage_errors: List[Exception] = []
+        stage_errors: queue.Queue[Exception] = queue.Queue()
 
         t_prod = threading.Thread(
             target=self._run_stage1_producer,
@@ -694,8 +694,8 @@ class RealAIStripPipeline:
         t_prod.join()
         t_cons.join()
 
-        if stage_errors:
-            raise stage_errors[0]
+        if not stage_errors.empty():
+            raise stage_errors.get_nowait()
 
         agg_summary, stage3_diag = self._run_stage3_mapping_and_aggregation(job, inferred_results)
         total_ms = (time.perf_counter() - t_start) * 1000.0
