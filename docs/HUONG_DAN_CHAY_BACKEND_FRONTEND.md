@@ -2,7 +2,7 @@
 ## (`PostGIS 16-3.4` + `Redis 7` + `Rust Axum Backend` + `Rust Leptos WASM / Trunk` + `Python AI Worker`)
 
 **Dự án:** Hệ thống Bản sao số (Digital Twin) & AI Đa luồng Giám sát Nhà máy Điện mặt trời (`SolarGIS_DATN`)  
-**Module phụ trách:** Module 3 — Thành viên 3 (`100% Full-Stack Rust` theo Đặc tả V6.1)
+**Module phụ trách:** Module 3 — Thành viên 3 (`100% Full-Stack Rust` theo Đặc tả V6.3)
 
 ---
 
@@ -227,3 +227,22 @@ DELETE FROM flight_campaigns WHERE campaign_name LIKE 'Mock E2E%';
   ```powershell
   python modules/module3_digital_twin_app/scripts/benchmark_week2_m1.py --live
   ```
+
+---
+
+## 6. QUY TRÌNH ĐÓNG GÓI & TRIỂN KHAI THỰC TẾ GIAI ĐOẠN 3 (TUẦN 7 — ĐẦU VIỆC `7.0B`: `FIELD GCS DOCKER` & `VPS .id.vn + CLOUDFLARE R2 + CI/CD`)
+
+Từ đầu Tuần 7, hệ thống vận hành song song trên 2 môi trường bổ trợ mà không thay đổi bất kỳ lược đồ 7 bảng hay API nào trong [`DATA_CONTRACT.md`](./DATA_CONTRACT.md):
+
+1. **Môi trường 1 — Trạm mặt đất hiện trường (`Field GCS Local Docker Compose` — Phục vụ Demo chính 0ms tại Hội đồng):**
+   - Bổ sung `.dockerignore` ở thư mục gốc và container `frontend` (`infra/Dockerfile.frontend`: multi-stage `trunk build --release` $\rightarrow$ `nginx:alpine`) đứng trước `backend:8080`.
+   - Khởi chạy toàn bộ 5 dịch vụ bằng 1 lệnh duy nhất:
+     ```powershell
+     docker compose --env-file .env -f infra/docker-compose.yml up -d --build
+     ```
+2. **Môi trường 2 — Cổng WebGIS Trực tuyến (`https://solargis.<ten-mien>.id.vn` — Phục vụ Hội đồng quét Mã QR trải nghiệm trực tiếp):**
+   - **Phân phối bản đồ nền `.pmtiles` qua Cloudflare R2 (`Free 10GB`, `0đ Egress`):** Tải 4 tệp `tn19_ortho.pmtiles`, `bim2_ortho.pmtiles`, `tndl_ortho.pmtiles`, `tt12_ortho.pmtiles` lên bucket R2 gắn tên miền phụ `https://cdn.<ten-mien>.id.vn`, bật CORS mở header `Range` / `Content-Range` và cập nhật cột `solar_plants.pmtiles_url` tương ứng.
+   - **Cấu hình NGINX Single-Origin & SSL/TLS `Full (Strict)`:**
+     - Chuyển Nameserver tên miền `.id.vn` sang **Cloudflare DNS**, tạo chứng chỉ **Cloudflare Origin CA (15 năm)** gắn vào NGINX trên VPS Ubuntu `x86_64` (`>= 4GB RAM + 4GB Swap`).
+     - Đặt `client_max_body_size 100M;` (giao diện chia lô upload `5–8 cặp ảnh/request` `< 50 MB` dưới trần `100 MB` của Cloudflare Proxy) và tắt bộ đệm cho luồng SSE tại `location /api/events/stream` (`proxy_buffering off; proxy_cache off; proxy_read_timeout 3600s;`).
+   - **Tự động hóa CI/CD (`GitHub Actions -> ghcr.io -> VPS`):** Pipeline [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) bắt buộc vượt qua `cargo test`, `cargo check --target wasm32-unknown-unknown` và `pytest` trước khi đẩy image gắn nhãn `git SHA` lên `ghcr.io`; trên VPS đặt sẵn tệp `.env` riêng ngoài Git và cập nhật bằng `docker compose pull && docker compose up -d` (không biên dịch Rust/WASM trực tiếp trên VPS).

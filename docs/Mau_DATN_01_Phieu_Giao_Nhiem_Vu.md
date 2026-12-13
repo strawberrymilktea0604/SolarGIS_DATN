@@ -39,7 +39,7 @@
 - **Phần chung (Cả 03 thành viên phối hợp — 07 nhóm việc làm chung):**
   - Khảo sát nghiệp vụ quản lý vận hành & bảo trì (O&M) nhà máy điện mặt trời theo chuẩn IEC TS 62446-3:2017; xác định bài toán Đầu vào – Đầu ra trên 04 trang trại Ninh Thuận và chốt `Mẫu ĐATN-01`.
   - Gom dữ liệu tiền sơ khai 4 nhà máy và ký kết Hợp đồng Giao tiếp Dữ liệu Liên Module (`DATA_CONTRACT.md`); tích hợp sớm Mock End-to-End 10 cặp ảnh mẫu (Tuần 3) và thực nghiệm toàn trình `REAL_AI` 4 nhà máy (Tuần 6).
-  - Thống nhất tài sản học thuật nền tảng cho 03 quyển riêng (`Hình 1.1` khoanh ranh giới cá nhân, danh mục ký hiệu/chữ viết tắt), đóng gói `docker-compose.yml` chạy 1 lệnh, kiểm tra chéo chống trùng lặp văn bản 03 quyển riêng, lập Nhật ký họp nhóm `Mẫu ĐATN-02`, thiết kế 01 bộ Slide bảo vệ chung (Slide 1–6 không nêu thuật toán) và luyện tập phản biện.
+  - Thống nhất tài sản học thuật nền tảng cho 03 quyển riêng (`Hình 1.1` khoanh ranh giới cá nhân, danh mục ký hiệu/chữ viết tắt), đóng gói `docker-compose.yml` chạy 1 lệnh (tích hợp cổng `NGINX Reverse Proxy`, phân phối bản đồ `.pmtiles` qua `Cloudflare R2` và triển khai kiểm chứng trực tuyến trên tên miền `.id.vn` song hành cùng trạm mặt đất cục bộ), kiểm thử chéo liên module, rà soát chống trùng lặp văn bản 03 quyển riêng, lập Nhật ký họp nhóm `Mẫu ĐATN-02`, thiết kế 01 bộ Slide bảo vệ chung (Slide 1–6 không nêu thuật toán) và luyện tập phản biện.
 - **Sinh viên 1 — Phạm Hồng Thái (`Module 1 – 33%`):**
   - Khai thác bộ tệp `.gpkg` của 04 trang trại; xây dựng thuật toán quét phát hiện vùng khuyết và tự động nội suy khung bù vùng tấm pin bị méo do đường ghép ảnh Ortho (seamline) theo **Hệ trục nội tại PCA khóa hướng từng hàng (`Row-Wise Covariance Orientation-Locked PCA`)** kết hợp phân cụm không gian `DBSCAN`.
   - Tạo bộ dữ liệu mảnh cắt Ortho `1024 × 1024` kèm phép biến đổi giả lập đường ghép mảnh (`SeamlineShift` + `ElasticTransform`), khảo sát 04 họ kiến trúc & 02 chế độ khởi tạo trên `Stratified Subset`, huấn luyện mới hoàn toàn mô hình **AI 1 (`Ortho-OBB Detector`)** và tối ưu sang `ONNX Runtime`.
@@ -58,7 +58,7 @@
 ### 4. Các bản vẽ và sản phẩm phần mềm cần nộp
 - **03 Quyển Báo cáo thuyết minh ĐATN viết riêng theo cấu trúc 7 chương chuẩn Bộ môn KHMT** ($\le 150$ trang A4/quyển theo Điều 8 – QĐ `483/QĐ-ĐHXDHN`, kèm Lời cam đoan phân định phần chung/riêng, `Phụ lục C` Khai báo mức độ sử dụng AI thang 0–4 và `Phụ lục D` Nhật ký thực hiện ĐATN `Mẫu ĐATN-02`) + **01 Bộ Slide bảo vệ chung của nhóm** (tuân thủ nghiêm quy tắc Slide Mở đầu chỉ nêu Bài toán, Đầu vào và Đầu ra — không nêu tên thuật toán/mô hình).
 - Bộ bản vẽ 06 bước PTTKHT (`00_fdd_hierarchy.puml` $\rightarrow$ `05_clean_architecture.puml`, bảng phân tích quan hệ thực thể và từ điển dữ liệu 7 bảng PostGIS) cùng lưu đồ thuật toán AI / Ánh xạ không gian.
-- Mã nguồn hoàn chỉnh của 03 Module (`solargis-digital-twin-rust`), gói thư viện `spatial_grid_index`, bộ tệp `.gpkg` & `.pmtiles` của 04 nhà máy, bộ trọng số huấn luyện mới (`.pt`, `.onnx` tối ưu CPU/GPU) và hệ thống Docker Compose chạy thực tế.
+- Mã nguồn hoàn chỉnh của 03 Module (`solargis-digital-twin-rust`), gói thư viện `spatial_grid_index`, bộ tệp `.gpkg` & `.pmtiles` của 04 nhà máy, bộ trọng số huấn luyện mới (`.pt`, `.onnx` tối ưu CPU/GPU), quy trình `CI/CD` tự động kiểm thử – đóng gói container và hệ thống `Docker Compose` vận hành thực tế (trạm mặt đất cục bộ & cổng trực tuyến `.id.vn`).
 
 ### 5. Thời gian thực hiện
 - **Ngày giao nhiệm vụ:** `16/11/2026`
