@@ -193,7 +193,8 @@ def _estimate_visual_interframe_sift(
 
     both_rtk = (frame_prev.rtk_fix_flag == 50) and (frame_curr.rtk_fix_flag == 50)
     scale_res = float(max(frame_curr.rgb_size)) / 4056.0
-    gate_px = float(max_gate_px) if max_gate_px is not None else (120.0 if both_rtk else 1100.0) * scale_res
+    default_gate = 120.0 if both_rtk else 1100.0
+    gate_px = float(max_gate_px) if max_gate_px is not None else default_gate * scale_res
 
     p_curr_proj = project_points_homography(p_curr_c, t0)
     ok = np.linalg.norm(p_curr_proj - p_prev_c, axis=1) <= gate_px
