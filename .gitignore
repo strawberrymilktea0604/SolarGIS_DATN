@@ -95,6 +95,9 @@ env/
 **/dist/
 **/*.rs.bk
 
+# Graphify generated analysis output
+/graphify-out/
+
 # Node.js / Next.js & UI Prototypes (Google AI Studio scratch/duplicate assets)
 **/node_modules/
 **/.next/
