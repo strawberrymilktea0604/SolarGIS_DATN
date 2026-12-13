@@ -1,4 +1,4 @@
-# HỒ SƠ PHÂN TÍCH THIẾT KẾ HỆ THỐNG (PTTKHT) — BƯỚC 1 ĐẾN BƯỚC 5 (BẢN CHUẨN HÓA V6.1)
+# HỒ SƠ PHÂN TÍCH THIẾT KẾ HỆ THỐNG (PTTKHT) — BƯỚC 1 ĐẾN BƯỚC 5 (BẢN CHUẨN HÓA V6.3)
 **Học phần:** Đồ án tốt nghiệp Khoa học Máy tính (`7724162`)  
 **Thành viên phụ trách chính:** Thành viên 3 (Module 3 — Thiết kế PTTKHT 6 Bước, CSDL PostGIS & Phần mềm Web Quản trị Bản sao số 100% Full-Stack Rust: `Axum` + `Leptos WASM` + `MapLibre WebGL`)
 
@@ -236,12 +236,13 @@
 
 ---
 
-## 5. BƯỚC 5: SƠ ĐỒ KIẾN TRÚC HỆ THỐNG 4 TẦNG (CLEAN ARCHITECTURE — 100% FULL-STACK RUST)
-- **Sơ đồ Kiến trúc Clean Architecture (PlantUML):** [05_clean_architecture.puml](./05_clean_architecture.puml) — Tách biệt rõ 4 tầng độc lập:
+## 5. BƯỚC 5: SƠ ĐỒ KIẾN TRÚC HỆ THỐNG 4 TẦNG (`POLYGLOT HYBRID` & CLEAN ARCHITECTURE — 100% FULL-STACK RUST)
+- **Sơ đồ Kiến trúc Clean Architecture & Triển khai Lai (PlantUML):** [05_clean_architecture.puml](./05_clean_architecture.puml) — Tách biệt rõ 4 tầng độc lập kèm cổng biên bảo mật & phân tầng lưu trữ lai:
+  0. **Edge & Reverse Proxy Gateway (`Field GCS` hoặc `VPS .id.vn`):** Tên miền `.id.vn` qua `Cloudflare DNS + SSL/TLS Full (Strict) Origin CA` trỏ về container `NGINX Single-Origin` (phục vụ tĩnh `Leptos WASM` tại `/`, định tuyến `/api/*` sang `solar_backend:8080`, tắt `proxy_buffering` cho luồng `SSE` và loại bỏ mở `CORS` tùy tiện).
   1. **Presentation Layer (100% Rust WebAssembly + WebGL 60 FPS):** `crates/solar_frontend` (`Leptos CSR/WASM + Trunk`, Fine-Grained Reactive Signals, dùng chung `solar_shared` đạt End-to-End Type Safety) kết nối với `MapLibre GL JS (WebGL)` qua cầu nối mỏng `#[wasm_bindgen]` gồm 4 hàm FFI bậc cao.
-  2. **Application Layer (100% Rust Workspace):** `crates/solar_backend` (`Axum + Tokio + SQLx`), `Typst PDF Engine` (`spawn_blocking`) và `crates/solar_shared`.
-  3. **Domain AI & Spatial Computing Layer (`linux/amd64`):** `Module 1` (`spatial_grid_index`: R-Tree/KD-Tree, PCA Row-Wise, Topological Snapping, Mass-Spring) và `Module 2` (`DJI Thermal SDK`, `YOLO-OBB`, `Strip Anchoring`, `Hungarian`, `Multi-View Deduplication`).
-  4. **Infrastructure & Persistence Layer:** `PostGIS 16-3.4` (`EPSG:32649`), `Redis 7` (`ortho_jobs`, `strip_inspection_jobs`, `campaign_events`) và `Static PMTiles / XYZ WebP Tile Storage`.
+  2. **Application Layer (100% Rust Workspace):** `crates/solar_backend` (`Axum + Tokio + SQLx` + MVT Cache theo `plant_id`/`ETag`), `Typst PDF Engine` (`spawn_blocking`) và `crates/solar_shared` (chạy dưới quyền hạn tối thiểu non-root `appuser`).
+  3. **Domain AI & Spatial Computing Layer (`linux/amd64`, non-root `worker`):** `Module 1` (`spatial_grid_index`: R-Tree/KD-Tree, PCA Row-Wise, Topological Snapping, Mass-Spring) và `Module 2` (`DJI Thermal SDK`, `YOLO-OBB / ONNX Runtime`, `Strip Anchoring`, `Hungarian`, `Multi-View Deduplication` — tách rời bất đồng bộ khỏi Web Server để không nghẽn luồng bản đồ `< 5 ms`).
+  4. **Infrastructure & Hybrid Persistence Layer:** `PostGIS 16-3.4` (`EPSG:32649`, 7 bảng 3NF), `Redis 7` (`ortho_jobs`, `strip_inspection_jobs`, `campaign_events` có xác thực nội bộ), **Local Hot Volume** (chia sẻ ảnh thô `_W.JPG`/`_T.JPG` tốc độ đĩa cho C FFI `libdirp.so`) và **Cloudflare R2 Object Storage (`cdn.<ten-mien>.id.vn`)** (phân phối 4 gói `.pmtiles` qua giao thức `HTTP 206 Range Requests` không phí băng thông Egress).
 
 ---
 

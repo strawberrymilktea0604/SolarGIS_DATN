@@ -30,13 +30,16 @@ make check-rust
 
 ---
 
-## 3. Tài liệu Đặc tả & Thiết kế Hệ thống (Bản chuẩn hóa V6.1)
-- [Đặc tả Tổng quan Đề tài ĐATN V6.1](docs/dac_ta_tong_quan_datn_solargis.md)
-- [Kế hoạch Phân công Chi tiết 9 Tuần (`16/11/2026` – `17/01/2027`)](docs/ke_hoach_phan_cong_chi_tiet_9_tuan_solargis.md)
+## 3. Tài liệu Đặc tả, Phương pháp luận & Thiết kế Hệ thống (Bản chuẩn hóa V6.3)
+- [Phiếu Giao Nhiệm vụ ĐATN (`Mẫu ĐATN-01` — QĐ `483/QĐ-ĐHXDHN`)](docs/Mau_DATN_01_Phieu_Giao_Nhiem_Vu.md)
+- [Đặc tả Tổng quan Đề tài ĐATN V6.3](docs/dac_ta_tong_quan_datn_solargis.md)
+- [Kế hoạch Phân công Chi tiết 9 Tuần V6.3 (`16/11/2026` – `17/01/2027`)](docs/ke_hoach_phan_cong_chi_tiet_9_tuan_solargis.md)
+- [Chuẩn hóa Form Báo cáo 7 Chương, Slide, Phương pháp luận & Ma trận Khảo sát Toàn Dự án](docs/chuan_hoa_form_phuong_phap_luan_va_khao_sat_toan_du_an.md)
 - [Hợp đồng Giao tiếp Dữ liệu Liên Module (`DATA_CONTRACT.md`)](docs/DATA_CONTRACT.md)
-- [Hướng dẫn Khởi chạy & Kiểm thử Backend / Frontend](docs/HUONG_DAN_CHAY_BACKEND_FRONTEND.md)
+- [Đặc tả Thiết kế Giao diện SCADA/GIS (`DESIGN.md`)](docs/DESIGN.md)
+- [Hướng dẫn Khởi chạy Local & Triển khai Hybrid (`Field GCS Docker` + `VPS .id.vn / Cloudflare R2 / CI-CD`)](docs/HUONG_DAN_CHAY_BACKEND_FRONTEND.md)
 - [Cấu trúc Thư mục Dự án](docs/CauTrucThuMuc.md)
-- [Hồ sơ PTTKHT Bước 1 đến Bước 5 (FDD, 7 Use Cases, ERD 7 Bảng PostGIS, Activity, Sequence & Clean Architecture)](docs/pttkht/PTTKHT_Buoc1_2_3_UseCase_ERD.md)
+- [Hồ sơ PTTKHT Bước 1 đến Bước 5 V6.3 (FDD, 7 Use Cases, ERD 7 Bảng PostGIS, Activity, Sequence & Clean Architecture)](docs/pttkht/PTTKHT_Buoc1_2_3_UseCase_ERD.md)
   - Sơ đồ Phân rã Chức năng (FDD): [00_fdd_hierarchy.puml](docs/pttkht/00_fdd_hierarchy.puml)
   - Sơ đồ Use Case Tổng thể: [01_use_case.puml](docs/pttkht/01_use_case.puml)
   - Sơ đồ ERD 7 Bảng PostGIS: [02_erd_7tables.puml](docs/pttkht/02_erd_7tables.puml) | [02_erd_7tables.txt (DBML)](docs/pttkht/02_erd_7tables.txt)

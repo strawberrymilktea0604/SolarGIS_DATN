@@ -7,11 +7,13 @@ skinparam componentStyle rectangle
 skinparam DefaultFontName "Segoe UI"
 skinparam DefaultFontSize 11
 
-title <b>SƠ ĐỒ KIẾN TRÚC HỆ THỐNG 4 TẦNG (CLEAN ARCHITECTURE) — 100% FULL-STACK RUST & ĐÓNG GÓI DOCKER</b>\n(Presentation Leptos WASM & MapLibre 60 FPS - Application Rust Axum - Domain AI & Spatial - Infrastructure PostGIS/Redis)
+title <b>SƠ ĐỒ KIẾN TRÚC HỆ THỐNG 4 TẦNG (CLEAN ARCHITECTURE & POLYGLOT HYBRID V6.3)</b>\n(Edge Cloudflare .id.vn & NGINX - Presentation Leptos WASM 60 FPS - Application Rust Axum - Domain AI ONNX - Infra PostGIS/Redis/R2)
 
-package "Tầng 1: Presentation Layer (100% Rust WebAssembly + WebGL 60 FPS)" as L1 #EFF6FF {
+package "Tầng 1: Presentation & Single-Origin Edge Gateway (.id.vn / Field GCS)" as L1 #EFF6FF {
+    component "<b>Cloudflare Edge (.id.vn) + NGINX Reverse Proxy</b>\n- SSL/TLS <i>Full (Strict)</i> (Cloudflare Origin CA)\n- Phục vụ tĩnh WASM tại <i>/</i> & Proxy <i>/api/*</i> (<i>SSE buffering off</i>)" as EdgeGW
     component "<b>Crate: solar_frontend (Leptos CSR/WASM + Trunk)</b>\n- Fine-Grained Reactive Signals (Không dùng Virtual DOM)\n- Quản lý Chiến dịch Bay, Inspector Drawer & Hậu kiểm QC\n- Lọc mảng <i>Vec<i64></i> trực tiếp trên bộ nhớ tuyến tính WASM" as LeptosUI
     component "<b>MapLibre GL JS (WebGL Engine)</b>\n- Render Vector Tiles (.mvt) khóa nguyên <i>mvt_id</i>\n- Chống Ghost State: <i>removeFeatureState</i> + Fallback CoA 1\n- Bộ lọc mảng ID: <i>['in', ['id'], ['literal', faultMvtIds]]</i>" as MapLibre
+    EdgeGW -right-> LeptosUI : Static .wasm / .js
     LeptosUI <-> MapLibre : <b>#[wasm_bindgen]</b>\nThin JS-Bridge (4 hàm FFI)
 }
 
@@ -32,7 +34,7 @@ package "Tầng 3: Domain AI & Spatial Computing Layer (Python Workers - linux/a
 package "Tầng 4: Infrastructure & Persistence Layer (Docker Containers)" as L4 #F8FAFC {
     database "<b>PostgreSQL 16 + PostGIS 3.4 (EPSG:32649)</b>\n- 7 Bảng Cốt lõi + Chỉ mục R-Tree <i>GIST (geom)</i>\n- Hàm nội tại <i>get_solar_modules_mvt (ST_AsMVT)</i>\n- Trigger <i>trg_sync_module_health_after_inspection</i>\n  (Kiểm tra <i>MAX(flight_date)</i> & bắt đủ INSERT/UPDATE/DELETE)" as PostGIS
     queue "<b>Redis 7 Broker</b>\n- Queue AI 1: <i>queue:solargis:ortho_jobs</i>\n- Queue AI 2: <i>queue:solargis:strip_inspection_jobs</i>\n- Pub/Sub: <i>pubsub:solargis:campaign_events</i>" as Redis
-    storage "<b>Static Tile Storage</b>\n- Gói <i>.pmtiles</i> & Cây thư mục <i>XYZ WebP</i>\n  (<i>gdal2tiles ~--xyz ~--exclude -z 15-21</i>)" as TileStore
+    storage "<b>Hybrid Tile & Media Storage</b>\n- <b>Cloudflare R2</b> (<i>cdn.*.id.vn</i>): 4 gói <i>.pmtiles</i>\n  (<i>HTTP 206 Range Requests, 0 Egress</i>)\n- <b>Local Hot Volume</b>: Ảnh thô <i>_W.JPG / _T.JPG</i> cho <i>libdirp.so</i>" as TileStore
 }
 
 ' Khóa bố cục phân tầng từ trên xuống dưới (Tầng 1 -> Tầng 2 -> Tầng 3 -> Tầng 4)
