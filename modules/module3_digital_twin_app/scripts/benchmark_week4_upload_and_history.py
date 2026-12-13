@@ -22,6 +22,8 @@ from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
 
+CAMPAIGNS_API_PATH = "/api/campaigns"
+
 DJI_XMP_TEMPLATE = (
     b"\xff\xd8\xff\xe1\x02\x00http://ns.adobe.com/xap/1.0/\x00"
     b'<x:xmpmeta xmlns:x="adobe:ns:meta/">'
@@ -70,17 +72,21 @@ def upload_multipart(
     chunks: List[bytes] = []
 
     for name, val in [("strip_id", strip_id), ("dispatch_redis", "true" if dispatch_redis else "false")]:
-        chunks.append(f"--{boundary}\r\n".encode())
-        chunks.append(f'Content-Disposition: form-data; name="{name}"\r\n\r\n{val}\r\n'.encode())
+        chunks.extend([
+            f"--{boundary}\r\n".encode(),
+            f'Content-Disposition: form-data; name="{name}"\r\n\r\n{val}\r\n'.encode(),
+        ])
 
     for fname, data in files:
-        chunks.append(f"--{boundary}\r\n".encode())
-        chunks.append(
-            f'Content-Disposition: form-data; name="files"; filename="{fname}"\r\n'
-            f"Content-Type: image/jpeg\r\n\r\n".encode()
-        )
-        chunks.append(data)
-        chunks.append(b"\r\n")
+        chunks.extend([
+            f"--{boundary}\r\n".encode(),
+            (
+                f'Content-Disposition: form-data; name="files"; filename="{fname}"\r\n'
+                f"Content-Type: image/jpeg\r\n\r\n".encode()
+            ),
+            data,
+            b"\r\n",
+        ])
 
     chunks.append(f"--{boundary}--\r\n".encode())
     body = b"".join(chunks)
@@ -135,7 +141,7 @@ def main() -> None:
     status, created = http_json(
         args.url,
         "POST",
-        "/api/campaigns",
+        CAMPAIGNS_API_PATH,
         {
             "plant_code": "TN19",
             "campaign_name": f"BENCH_UPLOAD_{args.pairs}PAIRS",
@@ -157,8 +163,10 @@ def main() -> None:
     # Thêm nhiễu vài KB padding cho gần thực tế XMP + ảnh nhỏ (~4 KB/tệp)
     sample_jpeg = DJI_XMP_TEMPLATE + (b"\x00" * 3072)
     for i in range(1, args.pairs + 1):
-        files.append((f"DJI_20260411_{i:04d}_W.JPG", sample_jpeg))
-        files.append((f"DJI_20260411_{i:04d}_T.JPG", sample_jpeg))
+        files.extend([
+            (f"DJI_20260411_{i:04d}_W.JPG", sample_jpeg),
+            (f"DJI_20260411_{i:04d}_T.JPG", sample_jpeg),
+        ])
 
     up_status, up_resp, e2e_ms = upload_multipart(
         args.url,
@@ -191,7 +199,7 @@ def main() -> None:
     st1, c1 = http_json(
         args.url,
         "POST",
-        "/api/campaigns",
+        CAMPAIGNS_API_PATH,
         {
             "plant_code": "TN19",
             "campaign_name": "BENCH_HIST_T1_APR",
@@ -209,7 +217,7 @@ def main() -> None:
     st2, c2 = http_json(
         args.url,
         "POST",
-        "/api/campaigns",
+        CAMPAIGNS_API_PATH,
         {
             "plant_code": "TN19",
             "campaign_name": "BENCH_HIST_T2_NEWEST",

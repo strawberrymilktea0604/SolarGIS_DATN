@@ -122,7 +122,7 @@ def main() -> None:
             r_client.publish(PUBSUB_ORTHO_EVENTS, json.dumps(event, ensure_ascii=False))
             logger.info("Đã PUBLISH sự kiện ORTHO_GPKG_COMPLETED lên kênh %s.", PUBSUB_ORTHO_EVENTS)
         except redis.exceptions.ConnectionError as exc:
-            logger.error("Mất kết nối Redis (%s). Thử lại sau 3s...", exc)
+            logger.exception("Mất kết nối Redis (%s). Thử lại sau 3s...", exc)
             time.sleep(3)
         except Exception as exc:
             logger.exception("Lỗi khi xử lý Ortho job: %s", exc)

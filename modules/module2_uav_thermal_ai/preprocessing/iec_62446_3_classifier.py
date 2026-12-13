@@ -138,26 +138,18 @@ def classify_iec_coa(
     cls_id = FAULT_CLASS_NAME_TO_ID[fault_class]
     sev_rank = SEVERITY_RANK[fault_class]
 
-    if fault_class in ("Bypass", "ModuleOpenCircuit"):
+    if (
+        fault_class in ("Bypass", "ModuleOpenCircuit")
+        or delta_measured > HOTSPOT_COA3_DELTA_T_THRESHOLD_C
+    ):
         coa = 3
         priority = "HIGH"
-    elif fault_class == "SingleHotSpot":
-        if delta_measured > HOTSPOT_COA3_DELTA_T_THRESHOLD_C:
-            coa = 3
-            priority = "HIGH"
-        elif delta_measured > 10.0:
-            coa = 2
-            priority = "MEDIUM"
-        else:
-            coa = 2
-            priority = "LOW"
-    else:  # MultiHotSpot
-        if delta_measured > HOTSPOT_COA3_DELTA_T_THRESHOLD_C:
-            coa = 3
-            priority = "HIGH"
-        else:
-            coa = 2
-            priority = "MEDIUM"
+    elif fault_class == "SingleHotSpot" and delta_measured <= 10.0:
+        coa = 2
+        priority = "LOW"
+    else:
+        coa = 2
+        priority = "MEDIUM"
 
     return IECCoAResult(
         fault_class=fault_class,

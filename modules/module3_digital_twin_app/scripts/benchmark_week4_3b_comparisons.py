@@ -17,7 +17,6 @@ import json
 import math
 import os
 import statistics
-import subprocess
 import sys
 import time
 from pathlib import Path
@@ -78,25 +77,24 @@ def tile_to_bbox_wgs84(z: int, x: int, y: int) -> List[float]:
 
 def resolve_tn19_tile_and_bbox(db_url: str, z: int = 18) -> Tuple[int, int, int, List[float]]:
     """Truy vấn plant_id của TN19 và tọa độ tâm để chọn đúng tile Z/X/Y có mật độ tấm pin cao."""
-    with psycopg.connect(db_url, connect_timeout=5) as conn:
-        with conn.cursor() as cur:
-            cur.execute("SELECT id FROM solar_plants WHERE plant_code = 'TN19' LIMIT 1")
-            row = cur.fetchone()
-            if not row:
-                raise RuntimeError("Không tìm thấy nhà máy TN19 trong bảng solar_plants.")
-            plant_id = int(row[0])
-            cur.execute(
-                """
-                SELECT
-                    AVG(ST_X(ST_Transform(centroid_geom, 4326))),
-                    AVG(ST_Y(ST_Transform(centroid_geom, 4326)))
-                FROM solar_modules
-                WHERE plant_id = %s
-                """,
-                (plant_id,),
-            )
-            lon, lat = cur.fetchone()
-            lon, lat = float(lon), float(lat)
+    with psycopg.connect(db_url, connect_timeout=5) as conn, conn.cursor() as cur:
+        cur.execute("SELECT id FROM solar_plants WHERE plant_code = 'TN19' LIMIT 1")
+        row = cur.fetchone()
+        if not row:
+            raise RuntimeError("Không tìm thấy nhà máy TN19 trong bảng solar_plants.")
+        plant_id = int(row[0])
+        cur.execute(
+            """
+            SELECT
+                AVG(ST_X(ST_Transform(centroid_geom, 4326))),
+                AVG(ST_Y(ST_Transform(centroid_geom, 4326)))
+            FROM solar_modules
+            WHERE plant_id = %s
+            """,
+            (plant_id,),
+        )
+        lon, lat = cur.fetchone()
+        lon, lat = float(lon), float(lat)
     x, y = lonlat_to_tile(lon, lat, z)
     bbox = tile_to_bbox_wgs84(z, x, y)
     return plant_id, x, y, bbox
@@ -156,7 +154,7 @@ async def bench_http_endpoint(
     }
 
 
-def _launch_fastapi_reference_server(port: int, database_url: str) -> subprocess.Popen:
+async def _launch_fastapi_reference_server(port: int, database_url: str) -> asyncio.subprocess.Process:
     """Server đối chứng FastAPI dùng pool 8 kết nối bền vững (tránh tràn /dev/shm) + 2 route: /cached và /direct."""
     code = f"""
 import queue
@@ -200,24 +198,23 @@ def get_tile_cached(plant_id: int, z: int, x: int, y: int):
 if __name__ == "__main__":
     uvicorn.run(app, host="127.0.0.1", port={port}, log_level="error")
 """
-    return subprocess.Popen([sys.executable, "-c", code])
+    return await asyncio.create_subprocess_exec(sys.executable, "-c", code)
 
 
 def bench_postgis_direct_mvt(db_url: str, plant_id: int, z: int, x: int, y: int, runs: int = 50) -> Dict[str, Any]:
     latencies_ms: List[float] = []
     payload_bytes = 0
-    with psycopg.connect(db_url, connect_timeout=5) as conn:
-        with conn.cursor() as cur:
-            for _ in range(5):
-                cur.execute("SELECT get_solar_modules_mvt(%s, %s, %s, %s)", (z, x, y, plant_id))
-                cur.fetchone()
-            for _ in range(runs):
-                t0 = time.perf_counter()
-                cur.execute("SELECT get_solar_modules_mvt(%s, %s, %s, %s)", (z, x, y, plant_id))
-                row = cur.fetchone()
-                data = bytes(row[0]) if row and row[0] is not None else b""
-                latencies_ms.append((time.perf_counter() - t0) * 1000.0)
-                payload_bytes = len(data)
+    with psycopg.connect(db_url, connect_timeout=5) as conn, conn.cursor() as cur:
+        for _ in range(5):
+            cur.execute("SELECT get_solar_modules_mvt(%s, %s, %s, %s)", (z, x, y, plant_id))
+            cur.fetchone()
+        for _ in range(runs):
+            t0 = time.perf_counter()
+            cur.execute("SELECT get_solar_modules_mvt(%s, %s, %s, %s)", (z, x, y, plant_id))
+            row = cur.fetchone()
+            data = bytes(row[0]) if row and row[0] is not None else b""
+            latencies_ms.append((time.perf_counter() - t0) * 1000.0)
+            payload_bytes = len(data)
     latencies_ms.sort()
     return {
         "status": "OK",
@@ -252,31 +249,30 @@ def bench_mongodb_2dsphere(
     if col.estimated_document_count() == 0:
         print("[INFO] Đang nạp 36.739 tấm pin TN19 từ PostGIS sang MongoDB (2dsphere)...")
         docs_batch: List[Dict[str, Any]] = []
-        with psycopg.connect(db_url, connect_timeout=5) as conn:
-            with conn.cursor() as cur:
-                cur.execute(
-                    """
-                    SELECT mvt_id, module_id, current_coa_class,
-                           ST_AsGeoJSON(ST_Transform(geom, 4326))
-                    FROM solar_modules
-                    WHERE plant_id = %s
-                    """,
-                    (plant_id,),
+        with psycopg.connect(db_url, connect_timeout=5) as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT mvt_id, module_id, current_coa_class,
+                       ST_AsGeoJSON(ST_Transform(geom, 4326))
+                FROM solar_modules
+                WHERE plant_id = %s
+                """,
+                (plant_id,),
+            )
+            for mvt_id, mod_id, coa, gj in cur:
+                docs_batch.append(
+                    {
+                        "mvt_id": int(mvt_id),
+                        "module_id": mod_id,
+                        "current_coa_class": int(coa),
+                        "geometry": json.loads(gj),
+                    }
                 )
-                for mvt_id, mod_id, coa, gj in cur:
-                    docs_batch.append(
-                        {
-                            "mvt_id": int(mvt_id),
-                            "module_id": mod_id,
-                            "current_coa_class": int(coa),
-                            "geometry": json.loads(gj),
-                        }
-                    )
-                    if len(docs_batch) >= 5000:
-                        col.insert_many(docs_batch)
-                        docs_batch.clear()
-                if docs_batch:
+                if len(docs_batch) >= 5000:
                     col.insert_many(docs_batch)
+                    docs_batch.clear()
+            if docs_batch:
+                col.insert_many(docs_batch)
         col.create_index([("geometry", GEOSPHERE)])
         print(f"[INFO] Đã nạp xong {col.estimated_document_count()} tài liệu & tạo chỉ mục 2dsphere.")
 
@@ -351,7 +347,7 @@ async def main() -> None:
 
     # 2 & 3. Benchmark Python FastAPI (cả Cached 1:1 và Direct Pool 8 kết nối)
     fastapi_port = 18081
-    proc = _launch_fastapi_reference_server(fastapi_port, db_url)
+    proc = await _launch_fastapi_reference_server(fastapi_port, db_url)
     try:
         await asyncio.sleep(2.0)
         print("[2/5] Đang đo Python FastAPI (Cached — đối chứng 1:1 tầng HTTP/ASGI)...")
@@ -369,9 +365,10 @@ async def main() -> None:
     finally:
         proc.terminate()
         try:
-            proc.wait(timeout=5)
+            await asyncio.wait_for(proc.wait(), timeout=5)
         except Exception:
             proc.kill()
+            await proc.wait()
 
     # 4. Benchmark SQL trực tiếp PostGIS ST_AsMVT
     print("[4/5] Đang đo trực tiếp PostGIS ST_AsMVT...")

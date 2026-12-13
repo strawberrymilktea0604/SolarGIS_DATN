@@ -1,6 +1,6 @@
 //! Các thành phần UI nguyên thủy phẳng (Zero Card-in-Card Nesting)
 
-use leptos::*;
+use leptos::{component, view, CollectView, IntoView};
 
 #[component]
 pub fn SectionHeader(

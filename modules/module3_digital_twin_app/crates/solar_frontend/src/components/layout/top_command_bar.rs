@@ -1,6 +1,9 @@
 //! Top Command Bar (48px) — Điều hướng Nhà máy, Đợt bay, Tìm kiếm Ctrl+K & Tác vụ chính
 
-use leptos::*;
+use leptos::{
+    component, create_rw_signal, event_target_value, expect_context, view, CollectView, IntoView,
+    Show, SignalGet, SignalGetUntracked, SignalSet,
+};
 use wasm_bindgen_futures::spawn_local;
 
 use crate::api;
@@ -42,6 +45,44 @@ pub fn TopCommandBar() -> impl IntoView {
         search_open.set(false);
         fly_to_lng_lat(item.lon, item.lat, 19.8);
         highlight_module_mvt(item.mvt_id as f64);
+
+        let is_latest = signals.is_latest_campaign.get_untracked();
+        let (eff_coa, eff_fault, eff_prio, eff_qc) = if is_latest {
+            let prio = if item.current_coa_class >= 3 {
+                "HIGH".to_string()
+            } else if item.current_coa_class == 2 {
+                "MEDIUM".to_string()
+            } else {
+                "LOW".to_string()
+            };
+            (
+                item.current_coa_class,
+                item.current_health_status,
+                prio,
+                "AUTO_VERIFIED".to_string(),
+            )
+        } else {
+            let cached = signals
+                .fault_cache
+                .get_untracked()
+                .into_iter()
+                .find(|f| f.mvt_id == item.mvt_id);
+            match cached {
+                Some(f) => (
+                    f.iec_coa_class,
+                    format!("{:?}", f.fault_class),
+                    format!("{:?}", f.om_priority),
+                    format!("{:?}", f.qc_status),
+                ),
+                None => (
+                    1,
+                    "NORMAL".to_string(),
+                    "LOW".to_string(),
+                    "AUTO_VERIFIED".to_string(),
+                ),
+            }
+        };
+
         signals.selected_module.set(Some(SelectedModuleInfo {
             mvt_id: item.mvt_id,
             module_id: item.module_id,
@@ -49,16 +90,10 @@ pub fn TopCommandBar() -> impl IntoView {
             string_code: item.string_code,
             row_id: item.row_id,
             pin_index: item.pin_index,
-            coa_class: item.current_coa_class,
-            fault_class: item.current_health_status,
-            om_priority: if item.current_coa_class >= 3 {
-                "HIGH".to_string()
-            } else if item.current_coa_class == 2 {
-                "MEDIUM".to_string()
-            } else {
-                "LOW".to_string()
-            },
-            qc_status: "AUTO_VERIFIED".to_string(),
+            coa_class: eff_coa,
+            fault_class: eff_fault,
+            om_priority: eff_prio,
+            qc_status: eff_qc,
             lng: item.lon,
             lat: item.lat,
         }));
@@ -197,9 +232,24 @@ pub fn TopCommandBar() -> impl IntoView {
                                         </div>
                                     }.into_view()
                                 } else {
+                                    let is_latest = signals.is_latest_campaign.get();
+                                    let faults_snap = if is_latest {
+                                        Vec::new()
+                                    } else {
+                                        signals.fault_cache.get()
+                                    };
                                     items.into_iter().map(|item| {
                                         let item_clone = item.clone();
-                                        let coa_color = match item.current_coa_class {
+                                        let disp_coa = if is_latest {
+                                            item.current_coa_class
+                                        } else {
+                                            faults_snap
+                                                .iter()
+                                                .find(|f| f.mvt_id == item.mvt_id)
+                                                .map(|f| f.iec_coa_class)
+                                                .unwrap_or(1)
+                                        };
+                                        let coa_color = match disp_coa {
                                             3 => "var(--coa-3)",
                                             2 => "var(--coa-2)",
                                             _ => "var(--coa-1)",
@@ -218,7 +268,7 @@ pub fn TopCommandBar() -> impl IntoView {
                                                     </div>
                                                 </div>
                                                 <span class="text-mono-sm" style=format!("color: {};", coa_color)>
-                                                    {format!("CoA {}", item.current_coa_class)}
+                                                    {format!("CoA {}", disp_coa)}
                                                 </span>
                                             </button>
                                         }

@@ -233,9 +233,13 @@ def main() -> None:
         "opset": args.opset,
         "exports": results,
     }
-    args.manifest.parent.mkdir(parents=True, exist_ok=True)
-    args.manifest.write_text(json.dumps(manifest_data, indent=2, ensure_ascii=False), encoding="utf-8")
-    print(f"\n[DONE] Đã lưu export manifest tại: {args.manifest}")
+    base_dir = Path.cwd().resolve()
+    manifest_path = (base_dir / args.manifest).resolve() if not args.manifest.is_absolute() else args.manifest.resolve()
+    if not manifest_path.is_relative_to(base_dir):
+        raise ValueError(f"Đường dẫn manifest không hợp lệ (nằm ngoài thư mục làm việc): {args.manifest}")
+    manifest_path.parent.mkdir(parents=True, exist_ok=True)
+    manifest_path.write_text(json.dumps(manifest_data, indent=2, ensure_ascii=False), encoding="utf-8")
+    print(f"\n[DONE] Đã lưu export manifest tại: {manifest_path}")
 
 
 if __name__ == "__main__":

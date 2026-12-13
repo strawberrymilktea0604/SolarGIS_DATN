@@ -36,6 +36,6 @@ jobs:
           python-version: "3.11"
       - name: Install dependencies
         run: |
-          pip install -e ./packages/spatial_grid_index[dev]
+          pip install --only-binary :all: -e ./packages/spatial_grid_index[dev]
       - name: Run pytest
         run: pytest packages/spatial_grid_index/tests

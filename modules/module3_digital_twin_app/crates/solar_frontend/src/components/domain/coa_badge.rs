@@ -1,6 +1,6 @@
 //! Badge phân hạng IEC TS 62446-3 (CoA 1/2/3) & Trạng thái hậu kiểm QC
 
-use leptos::*;
+use leptos::{component, view, IntoView, Signal, SignalGet};
 
 #[component]
 pub fn CoaBadge(

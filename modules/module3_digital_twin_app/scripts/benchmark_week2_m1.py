@@ -100,6 +100,42 @@ def _write_benchmark_outputs(results: list[dict], csv_path: Path, json_path: Pat
     json_path.write_text(json.dumps(results, indent=2, ensure_ascii=False), encoding="utf-8")
 
 
+async def _warmup_tile_client(client) -> None:
+    for path in SAMPLE_TILE_PATHS:
+        try:
+            await client.get(path)
+        except Exception:
+            pass
+
+
+async def _send_single_tile_request(
+    client,
+    sem: asyncio.Semaphore,
+    idx: int,
+    t_start: float,
+    interval: float,
+    nocache: bool,
+) -> tuple[Optional[float], Optional[int]]:
+    scheduled_at = t_start + idx * interval
+    delay = scheduled_at - time.perf_counter()
+    if delay > 0.0:
+        await asyncio.sleep(delay)
+
+    path = SAMPLE_TILE_PATHS[idx % len(SAMPLE_TILE_PATHS)]
+    if nocache:
+        path = f"{path}?nocache=true"
+    async with sem:
+        t0 = time.perf_counter()
+        try:
+            resp = await client.get(path)
+            dt_ms = (time.perf_counter() - t0) * 1000.0
+            if resp.status_code == 200:
+                return dt_ms, len(resp.content)
+        except Exception:
+            return None, None
+    return None, None
+
+
 async def run_load_tier(
     base_url: str,
     target_rps: int,
@@ -113,48 +149,24 @@ async def run_load_tier(
     total_requests = max(1, int(round(target_rps * duration_sec)))
     concurrency = min(128, max(16, target_rps // 4))
     sem = asyncio.Semaphore(concurrency)
-    latencies_ms: list[float] = []
-    payload_bytes: list[int] = []
-    errors = 0
 
     limits = httpx.Limits(max_keepalive_connections=concurrency, max_connections=concurrency + 16)
-    async with httpx.AsyncClient(base_url=safe_base_url, limits=limits, timeout=5.0) as client:  # NOSONAR: CLI benchmark nội bộ đã validate URL
-        # Warm-up kết nối TCP keep-alive & Hot-Cache
-        for path in SAMPLE_TILE_PATHS:
-            try:
-                await client.get(path)
-            except Exception:
-                pass
+    # CLI benchmark nội bộ đã validate URL bằng _validate_benchmark_base_url
+    async with httpx.AsyncClient(base_url=safe_base_url, limits=limits, timeout=5.0) as client:  # NOSONAR
+        await _warmup_tile_client(client)
 
         t_start = time.perf_counter()
         interval = 1.0 / float(target_rps)
-
-        async def single_req(idx: int):
-            nonlocal errors
-            scheduled_at = t_start + idx * interval
-            delay = scheduled_at - time.perf_counter()
-            if delay > 0.0:
-                await asyncio.sleep(delay)
-
-            path = SAMPLE_TILE_PATHS[idx % len(SAMPLE_TILE_PATHS)]
-            if nocache:
-                path = f"{path}?nocache=true"
-            async with sem:
-                t0 = time.perf_counter()
-                try:
-                    resp = await client.get(path)
-                    dt_ms = (time.perf_counter() - t0) * 1000.0
-                    if resp.status_code == 200:
-                        latencies_ms.append(dt_ms)
-                        payload_bytes.append(len(resp.content))
-                    else:
-                        errors += 1
-                except Exception:
-                    errors += 1
-
-        tasks = [asyncio.create_task(single_req(i)) for i in range(total_requests)]
-        await asyncio.gather(*tasks)
+        tasks = [
+            asyncio.create_task(_send_single_tile_request(client, sem, i, t_start, interval, nocache))
+            for i in range(total_requests)
+        ]
+        outcomes = await asyncio.gather(*tasks)
         elapsed = time.perf_counter() - t_start
+
+    latencies_ms = [lat for lat, _ in outcomes if lat is not None]
+    payload_bytes = [size for _, size in outcomes if size is not None]
+    errors = total_requests - len(latencies_ms)
 
     if not latencies_ms:
         raise RuntimeError(
@@ -400,7 +412,8 @@ async def main():
 
     safe_url = _validate_benchmark_base_url(args.url)
     try:
-        async with httpx.AsyncClient(base_url=safe_url, timeout=3.0) as probe:  # NOSONAR: CLI benchmark nội bộ đã validate URL
+        # CLI benchmark nội bộ đã validate URL bằng _validate_benchmark_base_url
+        async with httpx.AsyncClient(base_url=safe_url, timeout=3.0) as probe:  # NOSONAR
             r_health = await probe.get("/api/health")
             if r_health.status_code >= 500:
                 raise RuntimeError(f"/api/health trả về HTTP {r_health.status_code}")

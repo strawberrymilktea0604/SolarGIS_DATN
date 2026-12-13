@@ -91,6 +91,33 @@ def topological_grid_snap(
     return snapped, np.column_stack([col_idx, row_idx])
 
 
+def _select_best_directed_neighbors(
+    i_idx: np.ndarray,
+    j_idx: np.ndarray,
+    primary_proj: np.ndarray,
+    cross_abs: np.ndarray,
+    target_step: float,
+) -> Dict[int, Tuple[float, int]]:
+    best: Dict[int, Tuple[float, int]] = {}
+    for ii, jj, d_prim, d_cross in zip(i_idx, j_idx, primary_proj, cross_abs):
+        src, dst = (int(ii), int(jj)) if d_prim >= 0.0 else (int(jj), int(ii))
+        score = abs(abs(float(d_prim)) - target_step) + 1.5 * float(d_cross)
+        prev = best.get(src)
+        if prev is None or score < prev[0]:
+            best[src] = (score, dst)
+    return best
+
+
+def _collect_undirected_edges(
+    best_map: Dict[int, Tuple[float, int]],
+    edge_type: EdgeType,
+    edges_set: set[Tuple[int, int, EdgeType]],
+) -> None:
+    for src, (_, dst) in best_map.items():
+        a, b = (src, dst) if src < dst else (dst, src)
+        edges_set.add((a, b, edge_type))
+
+
 def build_topological_neighbor_graph(
     points_utm: np.ndarray,
     axis_u: np.ndarray,
@@ -138,31 +165,19 @@ def build_topological_neighbor_graph(
 
     # 1. Chọn láng giềng trực tiếp dọc trục +u (cùng hàng Row_ID)
     mask_u = (abs_du >= min_u) & (abs_du <= max_u) & (abs_dv <= cross_v_for_u)
-    best_plus_u: Dict[int, Tuple[float, int]] = {}
-    for ii, jj, d_u, d_v in zip(i_idx[mask_u], j_idx[mask_u], du_proj[mask_u], abs_dv[mask_u]):
-        src, dst = (int(ii), int(jj)) if d_u >= 0.0 else (int(jj), int(ii))
-        score = abs(abs(float(d_u)) - float(du)) + 1.5 * float(d_v)
-        prev = best_plus_u.get(src)
-        if prev is None or score < prev[0]:
-            best_plus_u[src] = (score, dst)
+    best_plus_u = _select_best_directed_neighbors(
+        i_idx[mask_u], j_idx[mask_u], du_proj[mask_u], abs_dv[mask_u], float(du)
+    )
 
     # 2. Chọn láng giềng trực tiếp dọc trục +v (cùng cột ID_Pin)
     mask_v = (abs_dv >= min_v) & (abs_dv <= max_v) & (abs_du <= cross_u_for_v)
-    best_plus_v: Dict[int, Tuple[float, int]] = {}
-    for ii, jj, d_v, d_u in zip(i_idx[mask_v], j_idx[mask_v], dv_proj[mask_v], abs_du[mask_v]):
-        src, dst = (int(ii), int(jj)) if d_v >= 0.0 else (int(jj), int(ii))
-        score = abs(abs(float(d_v)) - float(dv)) + 1.5 * float(d_u)
-        prev = best_plus_v.get(src)
-        if prev is None or score < prev[0]:
-            best_plus_v[src] = (score, dst)
+    best_plus_v = _select_best_directed_neighbors(
+        i_idx[mask_v], j_idx[mask_v], dv_proj[mask_v], abs_du[mask_v], float(dv)
+    )
 
     edges_set: set[Tuple[int, int, EdgeType]] = set()
-    for src, (_, dst) in best_plus_u.items():
-        a, b = (src, dst) if src < dst else (dst, src)
-        edges_set.add((a, b, "ALONG_U"))
-    for src, (_, dst) in best_plus_v.items():
-        a, b = (src, dst) if src < dst else (dst, src)
-        edges_set.add((a, b, "ALONG_V"))
+    _collect_undirected_edges(best_plus_u, "ALONG_U", edges_set)
+    _collect_undirected_edges(best_plus_v, "ALONG_V", edges_set)
 
     return sorted(edges_set)
 
@@ -185,6 +200,64 @@ def make_oriented_box_corners(
     br = c + hu - hv
     bl = c - hu - hv
     return np.vstack([tl, tr, br, bl]).astype(np.float64)
+
+
+def _collect_row_metrics(
+    rows: np.ndarray,
+    u_coords: np.ndarray,
+    v_coords: np.ndarray,
+    du_target: float,
+) -> Tuple[List[np.ndarray], List[np.ndarray], Dict[int, Tuple[np.ndarray, np.ndarray]]]:
+    collinear_errs_m: List[np.ndarray] = []
+    du_steps_m: List[np.ndarray] = []
+    row_u_sorted: Dict[int, Tuple[np.ndarray, np.ndarray]] = {}
+
+    for r in np.unique(rows):
+        mask = rows == r
+        if int(mask.sum()) < 2:
+            continue
+        ru = u_coords[mask]
+        rv = v_coords[mask]
+        collinear_errs_m.append(rv - float(np.mean(rv)))
+
+        order = np.argsort(ru)
+        ru_s = ru[order]
+        rv_s = rv[order]
+        row_u_sorted[int(r)] = (ru_s, rv_s)
+
+        diffs_u = np.diff(ru_s)
+        # Chỉ tính bước lưới giữa 2 tấm pin liền kề trong cùng một khung giàn (loại trừ khe cột trụ thép > 14 cm)
+        adj_mask = (diffs_u >= 0.65 * du_target) & (diffs_u <= (du_target + 0.14))
+        if np.any(adj_mask):
+            du_steps_m.append(diffs_u[adj_mask])
+
+    return collinear_errs_m, du_steps_m, row_u_sorted
+
+
+def _collect_inter_row_dv_steps(
+    row_u_sorted: Dict[int, Tuple[np.ndarray, np.ndarray]],
+    du_target: float,
+    dv_target: float,
+) -> List[float]:
+    dv_steps_m: List[float] = []
+    sorted_row_keys = sorted(row_u_sorted.keys())
+    for r_a, r_b in zip(sorted_row_keys[:-1], sorted_row_keys[1:]):
+        if (r_b - r_a) != 1:
+            continue
+        ua, va = row_u_sorted[r_a]
+        ub, vb = row_u_sorted[r_b]
+        if len(ua) == 0 or len(ub) == 0:
+            continue
+        idx_b = np.clip(np.searchsorted(ub, ua), 0, len(ub) - 1)
+        idx_prev = np.maximum(idx_b - 1, 0)
+        choose_prev = np.abs(ub[idx_prev] - ua) < np.abs(ub[idx_b] - ua)
+        best_idx = np.where(choose_prev, idx_prev, idx_b)
+        same_col = np.abs(ub[best_idx] - ua) <= 0.35 * du_target
+        if np.any(same_col):
+            dv_vals = np.abs(vb[best_idx[same_col]] - va[same_col])
+            valid_dv = dv_vals[(dv_vals >= 0.55 * dv_target) & (dv_vals <= 1.45 * dv_target)]
+            dv_steps_m.extend(valid_dv.tolist())
+    return dv_steps_m
 
 
 def compute_grid_quality_metrics(
@@ -222,50 +295,8 @@ def compute_grid_quality_metrics(
     u_coords = rel @ u
     v_coords = rel @ v
 
-    collinear_errs_m: List[np.ndarray] = []
-    du_steps_m: List[np.ndarray] = []
-    row_u_sorted: Dict[int, Tuple[np.ndarray, np.ndarray]] = {}
-
-    for r in np.unique(rows):
-        mask = rows == r
-        if int(mask.sum()) < 2:
-            continue
-        ru = u_coords[mask]
-        rv = v_coords[mask]
-        collinear_errs_m.append(rv - float(np.mean(rv)))
-
-        order = np.argsort(ru)
-        ru_s = ru[order]
-        rv_s = rv[order]
-        row_u_sorted[int(r)] = (ru_s, rv_s)
-
-        diffs_u = np.diff(ru_s)
-        # Chỉ tính bước lưới giữa 2 tấm pin liền kề trong cùng một khung giàn (loại trừ khe cột trụ thép > 14 cm)
-        adj_mask = (diffs_u >= 0.65 * du_target) & (diffs_u <= (du_target + 0.14))
-        if np.any(adj_mask):
-            du_steps_m.append(diffs_u[adj_mask])
-
-    # Khoảng cách liên hàng giữa các tấm cùng cột trên 2 hàng kế tiếp
-    dv_steps_m: List[float] = []
-    sorted_row_keys = sorted(row_u_sorted.keys())
-    for r_a, r_b in zip(sorted_row_keys[:-1], sorted_row_keys[1:]):
-        if (r_b - r_a) != 1:
-            continue
-        ua, va = row_u_sorted[r_a]
-        ub, vb = row_u_sorted[r_b]
-        if len(ua) == 0 or len(ub) == 0:
-            continue
-        idx_b = np.searchsorted(ub, ua)
-        idx_b = np.clip(idx_b, 0, len(ub) - 1)
-        # Kiểm tra cả idx_b và idx_b - 1 để lấy cột gần nhất theo trục u
-        idx_prev = np.maximum(idx_b - 1, 0)
-        choose_prev = np.abs(ub[idx_prev] - ua) < np.abs(ub[idx_b] - ua)
-        best_idx = np.where(choose_prev, idx_prev, idx_b)
-        same_col = np.abs(ub[best_idx] - ua) <= 0.35 * du_target
-        if np.any(same_col):
-            dv_vals = np.abs(vb[best_idx[same_col]] - va[same_col])
-            valid_dv = dv_vals[(dv_vals >= 0.55 * dv_target) & (dv_vals <= 1.45 * dv_target)]
-            dv_steps_m.extend(valid_dv.tolist())
+    collinear_errs_m, du_steps_m, row_u_sorted = _collect_row_metrics(rows, u_coords, v_coords, du_target)
+    dv_steps_m = _collect_inter_row_dv_steps(row_u_sorted, du_target, dv_target)
 
     col_rms_cm = (
         float(np.sqrt(np.mean(np.concatenate(collinear_errs_m) ** 2)) * 100.0)
@@ -293,6 +324,100 @@ def compute_grid_quality_metrics(
         "pitch_v_rms_cm": round(dv_rms_cm, 4),
         "pitch_v_std_cm": round(dv_std_cm, 4),
     }
+
+
+def _regularize_single_row_u(r_us: np.ndarray, du: float) -> np.ndarray:
+    reg_u = np.empty_like(r_us, dtype=np.float64)
+    breaks = [0]
+    for j in range(len(r_us) - 1):
+        if (r_us[j + 1] - r_us[j]) > (du + 0.14):
+            breaks.append(j + 1)
+    breaks.append(len(r_us))
+    for b0, b1 in zip(breaks[:-1], breaks[1:]):
+        seg = r_us[b0:b1]
+        k_local = np.arange(len(seg), dtype=np.float64)
+        du_seg = float(np.median(np.diff(seg))) if len(seg) >= 3 else float(du)
+        u0_seg = float(np.median(seg - k_local * du_seg))
+        reg_u[b0:b1] = u0_seg + k_local * du_seg
+    return reg_u
+
+
+def _regularize_row_u_anchors(lattice: StringLattice) -> Dict[int, np.ndarray]:
+    if not lattice.row_u_anchors:
+        return {}
+    row_regularized_us: Dict[int, np.ndarray] = {}
+    for rk, (r_us, _rp, _rm, _rv) in lattice.row_u_anchors.items():
+        if len(r_us) == 0:
+            continue
+        row_regularized_us[int(rk)] = _regularize_single_row_u(r_us, lattice.du)
+    return row_regularized_us
+
+
+def _match_row_u_anchor(
+    lattice: StringLattice,
+    r_id: int,
+    u_obs: float,
+    row_regularized_us: Dict[int, np.ndarray],
+) -> Optional[Tuple[float, int, str, Optional[int], bool, Tuple[int, int]]]:
+    if not (lattice.row_u_anchors and r_id in lattice.row_u_anchors):
+        return None
+    r_us, r_pins, r_mids, r_mvts = lattice.row_u_anchors[r_id]
+    if len(r_us) == 0:
+        return None
+
+    reg_us = row_regularized_us[r_id]
+    pos = int(np.searchsorted(r_us, u_obs))
+    cand_positions = [p for p in (pos - 1, pos) if 0 <= p < len(r_us)]
+    best_p = min(cand_positions, key=lambda p, _r_us=r_us, _u_obs=u_obs: abs(float(_r_us[p]) - _u_obs))
+    if abs(float(r_us[best_p]) - u_obs) <= 0.49 * lattice.du:
+        return (
+            float(reg_us[best_p]),
+            int(r_pins[best_p]),
+            str(r_mids[best_p]),
+            int(r_mvts[best_p]),
+            True,
+            (r_id, 1_000_000 + best_p),
+        )
+
+    step_k = int(round((u_obs - float(reg_us[best_p])) / lattice.du))
+    u_ideal = float(reg_us[best_p]) + step_k * lattice.du
+    p_idx = max(1, int(r_pins[best_p]) + step_k)
+    u_slot = int(round((u_ideal - lattice.u0_anchor) / max(lattice.du, 1e-6)))
+    return u_ideal, p_idx, "", None, False, (r_id, 2_000_000 + u_slot)
+
+
+def _resolve_lattice_node(
+    lattice: StringLattice,
+    r_id: int,
+    u_obs: float,
+    row_regularized_us: Dict[int, np.ndarray],
+    new_seq_offset: int,
+) -> Tuple[float, int, str, Optional[int], bool, Tuple[int, int], int]:
+    matched = _match_row_u_anchor(lattice, r_id, u_obs, row_regularized_us)
+    if matched is not None:
+        u_ideal, p_idx, mod_id, mvt_id, is_known, node_key = matched
+    else:
+        c_slot = int(round((u_obs - lattice.u0_anchor) / lattice.du))
+        u_ideal = lattice.u0_anchor + c_slot * lattice.du
+        p_idx = max(1, int(lattice.pin0_anchor + c_slot))
+        mod_id = ""
+        mvt_id = None
+        is_known = False
+        node_key = (r_id, c_slot)
+
+    if not is_known:
+        has_row_anchor = bool(lattice.row_u_anchors and r_id in lattice.row_u_anchors)
+        known = None if has_row_anchor else lattice.existing_nodes.get((r_id, p_idx))
+        if known is not None:
+            mod_id, mvt_id = known[0], known[1]
+            is_known = True
+        else:
+            new_seq_offset += 1
+            seq_num = (lattice.max_seq_num + new_seq_offset) if lattice.max_seq_num > 0 else p_idx
+            mod_id = f"{lattice.plant_code.lower()}_{lattice.block_code}_{lattice.string_code}_{seq_num:05d}"
+            mvt_id = None
+
+    return u_ideal, p_idx, mod_id, mvt_id, is_known, node_key, new_seq_offset
 
 
 def snap_cluster_detections_to_lattice(
@@ -360,89 +485,28 @@ def snap_cluster_detections_to_lattice(
     assigned_rows = row_keys[nearest_r_pos]
 
     # Tách từng hàng thành các khung bàn con liên tục (Sub-Frame Phase Locking) tại các khe cột trụ / giãn nở nhiệt (> du + 0.14m)
-    # để vừa khử sạch nhiễu vẽ tay trong từng khung bàn, vừa bám khít bước lắp đặt thực tế trên cả pin đứng (1.04m) và pin ngang (TN19 1.904m)!
-    row_regularized_us: Dict[int, np.ndarray] = {}
-    if lattice.row_u_anchors:
-        for rk, (r_us, _rp, _rm, _rv) in lattice.row_u_anchors.items():
-            if len(r_us) == 0:
-                continue
-            reg_u = np.empty_like(r_us, dtype=np.float64)
-            breaks = [0]
-            for j in range(len(r_us) - 1):
-                if (r_us[j + 1] - r_us[j]) > (lattice.du + 0.14):
-                    breaks.append(j + 1)
-            breaks.append(len(r_us))
-            for b0, b1 in zip(breaks[:-1], breaks[1:]):
-                seg = r_us[b0:b1]
-                k_local = np.arange(len(seg), dtype=np.float64)
-                du_seg = float(np.median(np.diff(seg))) if len(seg) >= 3 else float(lattice.du)
-                u0_seg = float(np.median(seg - k_local * du_seg))
-                reg_u[b0:b1] = u0_seg + k_local * du_seg
-            row_regularized_us[int(rk)] = reg_u
+    row_regularized_us = _regularize_row_u_anchors(lattice)
 
     # Khử va chạm nếu 2 hộp nhiễu rơi vào cùng một nút lưới vật lý (row_id, node_key)
     best_per_node: Dict[Tuple[int, int], Tuple[float, SnappedModule]] = {}
     snapped_pts_all = np.zeros_like(ms_pts)
     new_seq_offset = 0
+    max_res_m = 0.65 * max(lattice.du, lattice.dv)
 
     for local_i in range(m):
         r_id = int(assigned_rows[local_i])
         u_obs = float(u_vals[local_i])
         v_ideal = lattice.row_v_offsets[r_id]
 
-        is_known = False
-        mod_id = ""
-        mvt_id: Optional[int] = None
-        c_slot = int(round((u_obs - lattice.u0_anchor) / lattice.du))
-        u_ideal = lattice.u0_anchor + c_slot * lattice.du
-        p_idx = max(1, int(lattice.pin0_anchor + c_slot))
-        node_key = (r_id, c_slot)
-
-        # Khớp trực tiếp với nút khung con đã chuẩn hóa pha trong hàng r_id
-        if lattice.row_u_anchors and r_id in lattice.row_u_anchors:
-            r_us, r_pins, r_mids, r_mvts = lattice.row_u_anchors[r_id]
-            reg_us = row_regularized_us[r_id]
-            if len(r_us) > 0:
-                pos = int(np.searchsorted(r_us, u_obs))
-                cand_positions = [p for p in (pos - 1, pos) if 0 <= p < len(r_us)]
-                best_p = min(cand_positions, key=lambda p: abs(float(r_us[p]) - u_obs))
-                if abs(float(r_us[best_p]) - u_obs) <= 0.49 * lattice.du:
-                    u_ideal = float(reg_us[best_p])
-                    p_idx = int(r_pins[best_p])
-                    mod_id = str(r_mids[best_p])
-                    mvt_id = int(r_mvts[best_p])
-                    is_known = True
-                    node_key = (r_id, 1_000_000 + best_p)
-                else:
-                    step_k = int(round((u_obs - float(reg_us[best_p])) / lattice.du))
-                    u_ideal = float(reg_us[best_p]) + step_k * lattice.du
-                    p_idx = max(1, int(r_pins[best_p]) + step_k)
-                    u_slot = int(round((u_ideal - lattice.u0_anchor) / max(lattice.du, 1e-6)))
-                    node_key = (r_id, 2_000_000 + u_slot)
-
-        if not is_known:
-            known = (
-                None
-                if (lattice.row_u_anchors and r_id in lattice.row_u_anchors)
-                else lattice.existing_nodes.get((r_id, p_idx))
-            )
-            if known is not None:
-                mod_id, mvt_id = known[0], known[1]
-                is_known = True
-            else:
-                new_seq_offset += 1
-                seq_num = (lattice.max_seq_num + new_seq_offset) if lattice.max_seq_num > 0 else p_idx
-                mod_id = f"{lattice.plant_code.lower()}_{lattice.block_code}_{lattice.string_code}_{seq_num:05d}"
-                mvt_id = None
+        u_ideal, p_idx, mod_id, mvt_id, is_known, node_key, new_seq_offset = _resolve_lattice_node(
+            lattice, r_id, u_obs, row_regularized_us, new_seq_offset
+        )
 
         snap_xy = lattice.origin_utm + u_ideal * lattice.axis_u + v_ideal * lattice.axis_v
         snapped_pts_all[local_i] = snap_xy
 
-        if float(nearest_v_err[local_i]) > v_tol:
-            continue
-
         res_m = float(np.linalg.norm(ms_pts[local_i] - snap_xy))
-        if res_m > 0.65 * max(lattice.du, lattice.dv):
+        if float(nearest_v_err[local_i]) > v_tol or res_m > max_res_m:
             continue
 
         corners = make_oriented_box_corners(

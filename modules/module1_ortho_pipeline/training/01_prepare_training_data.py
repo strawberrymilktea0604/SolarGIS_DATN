@@ -18,6 +18,7 @@ FULL_DIR = Path("data/artifacts/dataset_ai1_full")
 SUBSET_DIR = Path("data/artifacts/dataset_ai1_subset30")
 SUBSET_ZIP = Path("data/artifacts/dataset_ai1_subset30_v3.zip")
 FULL_ZIP = Path("data/artifacts/dataset_ai1_full_v3.zip")
+JPG_GLOB = "*.jpg"
 
 
 def read_obb_and_meta(
@@ -293,21 +294,14 @@ def write_yaml(dst_root: Path, filename: str, val_name: str = "val"):
     (dst_root / filename).write_text(txt, encoding="utf-8")
 
 
-def main():
-    rng = random.Random(SEED)
-    np_rng = np.random.default_rng(SEED)
-
-    for d in [FULL_DIR, SUBSET_DIR]:
-        if d.exists():
-            shutil.rmtree(d)
-        d.mkdir(parents=True, exist_ok=True)
-
-    # 1. Xây dựng dataset_ai1_full (gốc + 50% SeamlineShift/ElasticTransform cho train + val_distorted + meta/)
+def _build_full_dataset(
+    train_imgs: list[Path],
+    val_imgs: list[Path],
+    test_imgs: list[Path],
+    rng: random.Random,
+    np_rng: np.random.Generator,
+) -> None:
     print("=== [1/3] Tạo dataset_ai1_full V3 (+ Augmentation SeamlineShift & ElasticTransform + meta/) ===")
-    train_imgs = sorted((SRC_ROOT / "images" / "train").glob("*.jpg"))
-    val_imgs = sorted((SRC_ROOT / "images" / "val").glob("*.jpg"))
-    test_imgs = sorted((SRC_ROOT / "images" / "test").glob("*.jpg"))
-
     for p in tqdm(train_imgs, desc="Full train (gốc)"):
         copy_pair(p, FULL_DIR, "train")
     for p in tqdm(val_imgs, desc="Full val (gốc)"):
@@ -326,30 +320,55 @@ def main():
     write_yaml(FULL_DIR, "dataset_full.yaml", val_name="val")
     write_yaml(FULL_DIR, "dataset_full_distorted_eval.yaml", val_name="val_distorted")
 
+
+def _build_subset30_split(
+    split: str,
+    img_list: list[Path],
+    rng: random.Random,
+    np_rng: np.random.Generator,
+) -> None:
+    by_plant = defaultdict(list)
+    for p in img_list:
+        plant_key = p.stem.split("_")[0]  # tn19, tndl, tt12, bim2
+        by_plant[plant_key].append(p)
+
+    chosen = []
+    for _, plist in sorted(by_plant.items()):
+        k = max(1, int(round(len(plist) * SUBSET_RATIO)))
+        chosen.extend(rng.sample(plist, min(k, len(plist))))
+
+    for p in tqdm(chosen, desc=f"Subset30 {split}"):
+        copy_pair(p, SUBSET_DIR, split, also_hbb=True)
+
+    if split == "train":
+        pos_sub = [p for p in chosen if not p.stem.endswith("_neg")]
+        aug_sub = rng.sample(pos_sub, int(round(len(pos_sub) * AUG_RATIO_TRAIN)))
+        for p in tqdm(aug_sub, desc="Subset30 train (+Seamline)"):
+            save_augmented_pair(p, SUBSET_DIR, "train", "seamaug", rng, np_rng, also_hbb=True)
+    elif split == "val":
+        for p in tqdm(chosen, desc="Subset30 val_distorted"):
+            save_augmented_pair(p, SUBSET_DIR, "val_distorted", "dist", rng, np_rng, also_hbb=True)
+
+
+def main():
+    rng = random.Random(SEED)
+    np_rng = np.random.default_rng(SEED)
+
+    for d in [FULL_DIR, SUBSET_DIR]:
+        if d.exists():
+            shutil.rmtree(d)
+        d.mkdir(parents=True, exist_ok=True)
+
+    # 1. Xây dựng dataset_ai1_full (gốc + 50% SeamlineShift/ElasticTransform cho train + val_distorted + meta/)
+    train_imgs = sorted((SRC_ROOT / "images" / "train").glob(JPG_GLOB))
+    val_imgs = sorted((SRC_ROOT / "images" / "val").glob(JPG_GLOB))
+    test_imgs = sorted((SRC_ROOT / "images" / "test").glob(JPG_GLOB))
+    _build_full_dataset(train_imgs, val_imgs, test_imgs, rng, np_rng)
+
     # 2. Tạo Stratified Subset 30% (seed=42) phân tầng theo 4 nhà máy + tạo sẵn nhãn HBB + meta/
     print("\n=== [2/3] Tạo Stratified Subset 30% V3 (seed=42) kèm nhãn OBB, HBB & meta/ ===")
     for split, img_list in [("train", train_imgs), ("val", val_imgs), ("test", test_imgs)]:
-        by_plant = defaultdict(list)
-        for p in img_list:
-            plant_key = p.stem.split("_")[0]  # tn19, tndl, tt12, bim2
-            by_plant[plant_key].append(p)
-
-        chosen = []
-        for plant_key, plist in sorted(by_plant.items()):
-            k = max(1, int(round(len(plist) * SUBSET_RATIO)))
-            chosen.extend(rng.sample(plist, min(k, len(plist))))
-
-        for p in tqdm(chosen, desc=f"Subset30 {split}"):
-            copy_pair(p, SUBSET_DIR, split, also_hbb=True)
-
-        if split == "train":
-            pos_sub = [p for p in chosen if not p.stem.endswith("_neg")]
-            aug_sub = rng.sample(pos_sub, int(round(len(pos_sub) * AUG_RATIO_TRAIN)))
-            for p in tqdm(aug_sub, desc="Subset30 train (+Seamline)"):
-                save_augmented_pair(p, SUBSET_DIR, "train", "seamaug", rng, np_rng, also_hbb=True)
-        elif split == "val":
-            for p in tqdm(chosen, desc="Subset30 val_distorted"):
-                save_augmented_pair(p, SUBSET_DIR, "val_distorted", "dist", rng, np_rng, also_hbb=True)
+        _build_subset30_split(split, img_list, rng, np_rng)
 
     write_yaml(SUBSET_DIR, "subset30_obb.yaml", val_name="val")
     write_yaml(SUBSET_DIR, "subset30_obb_distorted.yaml", val_name="val_distorted")
@@ -360,12 +379,12 @@ def main():
     zip_folder(FULL_DIR, FULL_ZIP)
 
     print("\n=== TỔNG KẾT DATASET V3 ===")
-    print(f"Full Train     : {len(list((FULL_DIR / 'images/train').glob('*.jpg')))} ảnh (gốc + Seamline/Elastic)")
+    print(f"Full Train     : {len(list((FULL_DIR / 'images/train').glob(JPG_GLOB)))} ảnh (gốc + Seamline/Elastic)")
     print(f"Full Val/Dist  : {len(val_imgs)} ảnh val + {len(val_imgs)} ảnh val_distorted")
     print(f"Full Test      : {len(test_imgs)} ảnh test")
-    print(f"Subset30 Train : {len(list((SUBSET_DIR / 'images/train').glob('*.jpg')))} ảnh")
-    print(f"Subset30 Val   : {len(list((SUBSET_DIR / 'images/val').glob('*.jpg')))} ảnh")
-    print(f"Subset30 Test  : {len(list((SUBSET_DIR / 'images/test').glob('*.jpg')))} ảnh")
+    print(f"Subset30 Train : {len(list((SUBSET_DIR / 'images/train').glob(JPG_GLOB)))} ảnh")
+    print(f"Subset30 Val   : {len(list((SUBSET_DIR / 'images/val').glob(JPG_GLOB)))} ảnh")
+    print(f"Subset30 Test  : {len(list((SUBSET_DIR / 'images/test').glob(JPG_GLOB)))} ảnh")
 
 
 if __name__ == "__main__":

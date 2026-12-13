@@ -19,6 +19,7 @@ WEIGHTS_BEST = Path("data/artifacts/ai1_ortho_obb_best.pt")
 REPORT_DIR = Path("docs/report/module-1/task2_1_ai1_ortho_obb")
 FIG_DIR = REPORT_DIR / "figures"
 MET_DIR = REPORT_DIR / "metrics"
+LEGEND_LOWER_RIGHT = "lower right"
 
 
 def plot_subset30_summary(df: pd.DataFrame, out_path: Path) -> None:
@@ -42,7 +43,7 @@ def plot_subset30_summary(df: pd.DataFrame, out_path: Path) -> None:
 
     # Subplot 1: Accuracy & Seamline Recall
     w = 0.25
-    b_map = ax1.bar(x - w, df["val_map50_pct"], w, label="Val mAP@50 (%)", color="#2563eb")
+    ax1.bar(x - w, df["val_map50_pct"], w, label="Val mAP@50 (%)", color="#2563eb")
     b_seam = ax1.bar(
         x,
         df["val_recall_distorted_seamline_pct"],
@@ -50,7 +51,7 @@ def plot_subset30_summary(df: pd.DataFrame, out_path: Path) -> None:
         label="Recall méo thật Val (meta=1)",
         color="#dc2626",
     )
-    b_dist = ax1.bar(
+    ax1.bar(
         x + w,
         df["val_distorted_sim_skew_iou50_recall_pct"],
         w,
@@ -63,7 +64,7 @@ def plot_subset30_summary(df: pd.DataFrame, out_path: Path) -> None:
     ax1.set_ylim(0, 115)
     ax1.set_title("Độ chính xác toàn cục & Kháng méo đường ghép", fontsize=10.5, fontweight="bold", pad=10)
     ax1.grid(axis="y", linestyle="--", alpha=0.35)
-    ax1.legend(loc="lower right", fontsize=8)
+    ax1.legend(loc=LEGEND_LOWER_RIGHT, fontsize=8)
     for rect in b_seam:
         v = rect.get_height()
         ax1.text(
@@ -108,7 +109,7 @@ def plot_subset30_summary(df: pd.DataFrame, out_path: Path) -> None:
     # Subplot 3: Hardware cost (Peak Train VRAM & GFLOPs@1024)
     w3 = 0.34
     ax3_r = ax3.twinx()
-    b_vram = ax3.bar(x - w3 / 2, df["peak_train_vram_gb"], w3, label="Peak Train VRAM (GB)", color="#7c3aed")
+    ax3.bar(x - w3 / 2, df["peak_train_vram_gb"], w3, label="Peak Train VRAM (GB)", color="#7c3aed")
     b_flops = ax3_r.bar(x + w3 / 2, df["gflops_1024"], w3, label="GFLOPs@1024", color="#ea580c")
     ax3.set_xticks(x)
     ax3.set_xticklabels(labels, fontsize=8.2, fontweight="bold")
@@ -179,7 +180,7 @@ def plot_full_comparison_summary(df: pd.DataFrame, out_path: Path) -> None:
     ax1.set_ylim(0, 115)
     ax1.set_title("Độ chính xác Test độc lập & Kháng biến dạng", fontsize=10.5, fontweight="bold", pad=10)
     ax1.grid(axis="y", linestyle="--", alpha=0.35)
-    ax1.legend(loc="lower right", fontsize=8)
+    ax1.legend(loc=LEGEND_LOWER_RIGHT, fontsize=8)
     for bars, col in [(b1, "#1e40af"), (b2, "#991b1b"), (b3, "#166534")]:
         for rect in bars:
             v = rect.get_height()
@@ -210,7 +211,7 @@ def plot_full_comparison_summary(df: pd.DataFrame, out_path: Path) -> None:
     ax2.set_ylim(0, float((pre + inf + post).max()) * 1.34)
     ax2.set_title("Tốc độ suy luận chuẩn trên NVIDIA L4", fontsize=10.5, fontweight="bold", pad=10)
     ax2.grid(axis="y", linestyle="--", alpha=0.35)
-    ax2.legend(loc="lower right", fontsize=8)
+    ax2.legend(loc=LEGEND_LOWER_RIGHT, fontsize=8)
     for i in range(len(df)):
         top_y = float(pre[i] + inf[i] + post[i])
         ax2.text(
@@ -269,19 +270,7 @@ def plot_full_comparison_summary(df: pd.DataFrame, out_path: Path) -> None:
     plt.close(fig)
 
 
-def main() -> None:
-    FIG_DIR.mkdir(parents=True, exist_ok=True)
-    MET_DIR.mkdir(parents=True, exist_ok=True)
-
-    sub_csv_src = SUBSET_DIR / "benchmark_ai1_subset30_v3.csv"
-    cmp_csv_src = FULL_DIR / "compare_v8_vs_v11_v3.csv"
-    best_run_dir = FULL_DIR / "yolo11s_obb_full"
-
-    assert sub_csv_src.exists(), f"Thiếu {sub_csv_src}"
-    assert cmp_csv_src.exists(), f"Thiếu {cmp_csv_src}"
-    assert best_run_dir.exists(), f"Thiếu {best_run_dir}"
-
-    # 1. Sao chép các tệp CSV & JSON sang metrics/
+def _copy_training_artifacts(sub_csv_src: Path, cmp_csv_src: Path, best_run_dir: Path) -> None:
     shutil.copy2(sub_csv_src, MET_DIR / "benchmark_ai1_subset30_v3.csv")
     shutil.copy2(cmp_csv_src, MET_DIR / "compare_v8_vs_v11_v3.csv")
     if (best_run_dir / "results.csv").exists():
@@ -289,10 +278,6 @@ def main() -> None:
     if (best_run_dir / "eval_test_result.json").exists():
         shutil.copy2(best_run_dir / "eval_test_result.json", MET_DIR / "yolo11s_obb_full_eval_test.json")
 
-    df_sub = pd.read_csv(sub_csv_src)
-    df_cmp = pd.read_csv(cmp_csv_src)
-
-    # 2. Sao chép các biểu đồ huấn luyện chuẩn của YOLO11s-OBB (Full V3) & kiểm chứng RT-DETR
     for fig_name in ["results.png", "BoxPR_curve.png", "confusion_matrix.png"]:
         src_fig = best_run_dir / fig_name
         assert src_fig.exists(), f"Thiếu biểu đồ {src_fig}"
@@ -306,26 +291,95 @@ def main() -> None:
     if qual_sub_fig.exists():
         shutil.copy2(qual_sub_fig, FIG_DIR / "qualitative_seamline_subset30_tt12.png")
 
-    # Vẽ lại sạch tiêu đề bị chồng chữ của ảnh định tính test tt12_r5667_c20792
-    qual_test_src = FULL_DIR / "qualitative_test_seamline_tt12_r5667_c20792.png"
-    if qual_test_src.exists():
-        im = Image.open(qual_test_src)
-        w_im, h_im = im.size
-        # Cắt bỏ dải tiêu đề trên cùng bị đè chữ (top ~42px) và gắn tiêu đề chuẩn 2 dòng thoáng
-        cropped = im.crop((0, int(h_im * 0.048), w_im, h_im))
-        fig_q, ax_q = plt.subplots(figsize=(15, 5.6), dpi=160)
-        ax_q.imshow(cropped)
-        ax_q.axis("off")
-        ax_q.set_title(
-            "Đối chứng định tính trên tập Test độc lập (tt12_r5667_c20792.jpg — Vàng: GT méo thật meta=1 | Xanh lá: Dự đoán OBB)\n"
-            "[Trái] YOLOv8s-OBB Full V3 (84/108 = 77.8%)   |   [Giữa] YOLO11s-OBB No-SeamAug (72/108 = 66.7%)   |   [Phải] YOLO11s-OBB Full V3 (80/108 = 74.1%)",
-            fontsize=10.2,
-            fontweight="bold",
-            pad=8,
+
+def _render_qualitative_test_fig(qual_test_src: Path, out_path: Path) -> None:
+    if not qual_test_src.exists():
+        return
+    im = Image.open(qual_test_src)
+    w_im, h_im = im.size
+    # Cắt bỏ dải tiêu đề trên cùng bị đè chữ (top ~42px) và gắn tiêu đề chuẩn 2 dòng thoáng
+    cropped = im.crop((0, int(h_im * 0.048), w_im, h_im))
+    fig_q, ax_q = plt.subplots(figsize=(15, 5.6), dpi=160)
+    ax_q.imshow(cropped)
+    ax_q.axis("off")
+    ax_q.set_title(
+        "Đối chứng định tính trên tập Test độc lập (tt12_r5667_c20792.jpg — Vàng: GT méo thật meta=1 | Xanh lá: Dự đoán OBB)\n"
+        "[Trái] YOLOv8s-OBB Full V3 (84/108 = 77.8%)   |   [Giữa] YOLO11s-OBB No-SeamAug (72/108 = 66.7%)   |   [Phải] YOLO11s-OBB Full V3 (80/108 = 74.1%)",
+        fontsize=10.2,
+        fontweight="bold",
+        pad=8,
+    )
+    plt.tight_layout()
+    fig_q.savefig(out_path)
+    plt.close(fig_q)
+
+
+def _build_subset_markdown_lines(df_sub: pd.DataFrame) -> list[str]:
+    sub_lines = [
+        "| Mô hình khảo sát | Họ kiến trúc | Khởi tạo & `Epochs/Batch` | `Params` / `GFLOPs` | `VRAM Train` | `Infer` / `E2E` (`b=1`) | `Val P` / `R` (%) | `Val mAP@50` / `50-95` | `Recall` méo thật (`Val` / `Test`) | `Recall val_distorted` (Seamline) | `Max Pred` | `Train` |",
+        "| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
+    ]
+    for _, r in df_sub.iterrows():
+        is_best = r["model_key"] == "yolo11s_obb_pretrained"
+        m_name = f"**{r['model_name']}**" if is_best else r["model_name"]
+        p_str = f"{r['val_precision_pct']:.2f}%" if r["val_precision_pct"] > 0 else "N/A*"
+        map95_str = f"{r['val_map50_95_pct']:.2f}%" if r["val_map50_95_pct"] > 0 else "N/A*"
+        seam_val = f"**`{r['val_recall_distorted_seamline_pct']:.2f}%`**" if is_best else f"`{r['val_recall_distorted_seamline_pct']:.2f}%`"
+        sub_lines.append(
+            f"| {m_name} | {r['architecture_family']} | `{r['epochs_batch']}` | `{r['params_M']:.2f}M` / `{r['gflops_1024']:.2f}G` "
+            f"| `{r['peak_train_vram_gb']:.2f} GB` | `{r['inference_ms_b1']:.2f}` / `{r['e2e_ms_b1']:.2f} ms` "
+            f"| `{p_str}` / `{r['val_recall_pct']:.2f}%` | **`{r['val_map50_pct']:.2f}%`** / `{map95_str}` "
+            f"| {seam_val} / `{r['test_recall_distorted_seamline_pct']:.2f}%` | `{r['val_distorted_sim_seamline_recall_pct']:.2f}%` "
+            f"| `{int(r['max_pred_per_img_val'])}` | `{r['train_time_min']:.1f}p` |"
         )
-        plt.tight_layout()
-        fig_q.savefig(FIG_DIR / "qualitative_test_seamline_tt12.png")
-        plt.close(fig_q)
+    return sub_lines
+
+
+def _build_compare_markdown_lines(df_cmp: pd.DataFrame) -> list[str]:
+    cmp_lines = [
+        "| Cấu hình thực nghiệm | Tập `train` (`1024x1024`) | `Epochs / Batch` | `Params` / `GFLOPs` | `Infer` / `E2E` (`b=1`) | `FPS` | `Test P` / `R` (%) | `Test mAP@50` / `50-95` | `Recall` thường (`Skew-IoU`) | `Recall` méo thật (`meta/test`) | `Recall val_distorted` (`Skew` / `Seamline`) | `Train` |",
+        "| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
+    ]
+    for _, r in df_cmp.iterrows():
+        is_best = r["exp_key"] == "yolo11s_obb_full"
+        cfg_name = f"**{r['model_config']}**" if is_best else r["model_config"]
+        seam_str = (
+            f"**`{r['test_recall_distorted_seamline_pct']:.2f}%`** (`{int(r['test_distorted_seamline_matched'])}/{int(r['test_distorted_seamline_total'])}`)"
+            if is_best
+            else f"`{r['test_recall_distorted_seamline_pct']:.2f}%` (`{int(r['test_distorted_seamline_matched'])}/{int(r['test_distorted_seamline_total'])}`)"
+        )
+        cmp_lines.append(
+            f"| {cfg_name} | {r['dataset_variant']} | `{r['epochs_batch']}` | `{r['params_M']:.2f}M` / `{r['gflops_1024']:.2f}G` "
+            f"| `{r['inference_ms_b1']:.2f}` / `{r['e2e_ms_b1']:.2f} ms` | `{r['fps_e2e_b1']:.1f}` "
+            f"| `{r['test_precision_pct']:.2f}%` / `{r['test_recall_pct']:.2f}%` | **`{r['test_map50_pct']:.2f}%`** / `{r['test_map50_95_pct']:.2f}%` "
+            f"| `{r['test_recall_normal_skew_pct']:.2f}%` | {seam_str} "
+            f"| `{r['val_distorted_skew_iou50_recall_pct']:.2f}%` / `{r['val_distorted_seamline_recall_pct']:.2f}%` | `{r['train_time_min']:.1f}p` |"
+        )
+    return cmp_lines
+
+
+def main() -> None:
+    FIG_DIR.mkdir(parents=True, exist_ok=True)
+    MET_DIR.mkdir(parents=True, exist_ok=True)
+
+    sub_csv_src = SUBSET_DIR / "benchmark_ai1_subset30_v3.csv"
+    cmp_csv_src = FULL_DIR / "compare_v8_vs_v11_v3.csv"
+    best_run_dir = FULL_DIR / "yolo11s_obb_full"
+
+    assert sub_csv_src.exists(), f"Thiếu {sub_csv_src}"
+    assert cmp_csv_src.exists(), f"Thiếu {cmp_csv_src}"
+    assert best_run_dir.exists(), f"Thiếu {best_run_dir}"
+
+    # 1-2. Sao chép CSV, JSON và các biểu đồ huấn luyện
+    _copy_training_artifacts(sub_csv_src, cmp_csv_src, best_run_dir)
+    df_sub = pd.read_csv(sub_csv_src)
+    df_cmp = pd.read_csv(cmp_csv_src)
+
+    # Vẽ lại sạch tiêu đề bị chồng chữ của ảnh định tính test tt12_r5667_c20792
+    _render_qualitative_test_fig(
+        FULL_DIR / "qualitative_test_seamline_tt12_r5667_c20792.png",
+        FIG_DIR / "qualitative_test_seamline_tt12.png",
+    )
 
     # 3. Xuất 2 biểu đồ đối sánh tổng hợp sắc nét từ CSV
     plot_subset30_summary(df_sub, FIG_DIR / "benchmark_ai1_subset30_v3_summary.png")
@@ -384,43 +438,8 @@ def main() -> None:
     )
 
     # 5. Dựng bảng Markdown cho README.md
-    sub_lines = [
-        "| Mô hình khảo sát | Họ kiến trúc | Khởi tạo & `Epochs/Batch` | `Params` / `GFLOPs` | `VRAM Train` | `Infer` / `E2E` (`b=1`) | `Val P` / `R` (%) | `Val mAP@50` / `50-95` | `Recall` méo thật (`Val` / `Test`) | `Recall val_distorted` (Seamline) | `Max Pred` | `Train` |",
-        "| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
-    ]
-    for _, r in df_sub.iterrows():
-        is_best = r["model_key"] == "yolo11s_obb_pretrained"
-        m_name = f"**{r['model_name']}**" if is_best else r["model_name"]
-        p_str = f"{r['val_precision_pct']:.2f}%" if r["val_precision_pct"] > 0 else "N/A*"
-        map95_str = f"{r['val_map50_95_pct']:.2f}%" if r["val_map50_95_pct"] > 0 else "N/A*"
-        seam_val = f"**`{r['val_recall_distorted_seamline_pct']:.2f}%`**" if is_best else f"`{r['val_recall_distorted_seamline_pct']:.2f}%`"
-        sub_lines.append(
-            f"| {m_name} | {r['architecture_family']} | `{r['epochs_batch']}` | `{r['params_M']:.2f}M` / `{r['gflops_1024']:.2f}G` "
-            f"| `{r['peak_train_vram_gb']:.2f} GB` | `{r['inference_ms_b1']:.2f}` / `{r['e2e_ms_b1']:.2f} ms` "
-            f"| `{p_str}` / `{r['val_recall_pct']:.2f}%` | **`{r['val_map50_pct']:.2f}%`** / `{map95_str}` "
-            f"| {seam_val} / `{r['test_recall_distorted_seamline_pct']:.2f}%` | `{r['val_distorted_sim_seamline_recall_pct']:.2f}%` "
-            f"| `{int(r['max_pred_per_img_val'])}` | `{r['train_time_min']:.1f}p` |"
-        )
-
-    cmp_lines = [
-        "| Cấu hình thực nghiệm | Tập `train` (`1024x1024`) | `Epochs / Batch` | `Params` / `GFLOPs` | `Infer` / `E2E` (`b=1`) | `FPS` | `Test P` / `R` (%) | `Test mAP@50` / `50-95` | `Recall` thường (`Skew-IoU`) | `Recall` méo thật (`meta/test`) | `Recall val_distorted` (`Skew` / `Seamline`) | `Train` |",
-        "| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
-    ]
-    for _, r in df_cmp.iterrows():
-        is_best = r["exp_key"] == "yolo11s_obb_full"
-        cfg_name = f"**{r['model_config']}**" if is_best else r["model_config"]
-        seam_str = (
-            f"**`{r['test_recall_distorted_seamline_pct']:.2f}%`** (`{int(r['test_distorted_seamline_matched'])}/{int(r['test_distorted_seamline_total'])}`)"
-            if is_best
-            else f"`{r['test_recall_distorted_seamline_pct']:.2f}%` (`{int(r['test_distorted_seamline_matched'])}/{int(r['test_distorted_seamline_total'])}`)"
-        )
-        cmp_lines.append(
-            f"| {cfg_name} | {r['dataset_variant']} | `{r['epochs_batch']}` | `{r['params_M']:.2f}M` / `{r['gflops_1024']:.2f}G` "
-            f"| `{r['inference_ms_b1']:.2f}` / `{r['e2e_ms_b1']:.2f} ms` | `{r['fps_e2e_b1']:.1f}` "
-            f"| `{r['test_precision_pct']:.2f}%` / `{r['test_recall_pct']:.2f}%` | **`{r['test_map50_pct']:.2f}%`** / `{r['test_map50_95_pct']:.2f}%` "
-            f"| `{r['test_recall_normal_skew_pct']:.2f}%` | {seam_str} "
-            f"| `{r['val_distorted_skew_iou50_recall_pct']:.2f}%` / `{r['val_distorted_seamline_recall_pct']:.2f}%` | `{r['train_time_min']:.1f}p` |"
-        )
+    sub_lines = _build_subset_markdown_lines(df_sub)
+    cmp_lines = _build_compare_markdown_lines(df_cmp)
 
     fence = "`" * 3
     readme = f"""# Đầu việc 2.1 (Module 1 — TV1): Khảo sát 4 Họ Kiến trúc & Huấn luyện Mô hình AI 1 (`YOLO11s-OBB` V3) trên Bản đồ Ortho `1024x1024`

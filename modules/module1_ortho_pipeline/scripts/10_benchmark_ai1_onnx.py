@@ -36,7 +36,10 @@ DEFAULT_DATASET_DIR = Path("data/artifacts/dataset_ai1_full")
 DEFAULT_OUT_DIR = Path("docs/report/module-1/task5_1_onnx_pipeline/metrics")
 
 
-class _PROCESS_MEMORY_COUNTERS(ctypes.Structure):
+ALLOWED_SPLITS = ("train", "val", "valid", "test")
+
+
+class _ProcessMemoryCounters(ctypes.Structure):
     _fields_ = [
         ("cb", ctypes.c_ulong),
         ("PageFaultCount", ctypes.c_ulong),
@@ -54,8 +57,8 @@ class _PROCESS_MEMORY_COUNTERS(ctypes.Structure):
 def get_peak_ram_mb() -> float:
     """Đo Peak Working Set RAM (MB) của tiến trình hiện tại trên Windows (không cần psutil)."""
     if os.name == "nt":
-        counters = _PROCESS_MEMORY_COUNTERS()
-        counters.cb = ctypes.sizeof(_PROCESS_MEMORY_COUNTERS)
+        counters = _ProcessMemoryCounters()
+        counters.cb = ctypes.sizeof(_ProcessMemoryCounters)
         k32 = ctypes.windll.kernel32
         k32.GetCurrentProcess.restype = wintypes.HANDLE
         k32.K32GetProcessMemoryInfo.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD]
@@ -126,6 +129,114 @@ def build_local_dataset_yaml(dataset_dir: Path, tmp_dir: Path) -> Path:
     return yaml_path
 
 
+def _register_torch_dll_dir() -> None:
+    import torch
+
+    torch_lib = Path(torch.__file__).parent / "lib"
+    if not torch_lib.exists():
+        return
+    lib_str = str(torch_lib)
+    if lib_str not in os.environ.get("PATH", "").split(os.pathsep):
+        os.environ["PATH"] = lib_str + os.pathsep + os.environ.get("PATH", "")
+    if hasattr(os, "add_dll_directory"):
+        os.add_dll_directory(lib_str)
+
+
+def _benchmark_pytorch_speed(
+    weights_path: Path,
+    device: str,
+    images: List[np.ndarray],
+    warmup: int,
+    pid: int,
+    vram_baseline_mb: float,
+) -> tuple[List[float], List[str], float, float]:
+    import torch
+    from ultralytics import YOLO
+
+    model = YOLO(str(weights_path), task="obb")
+    pt_dev = "cpu" if device == "cpu" else "0"
+    use_cuda = pt_dev != "cpu" and torch.cuda.is_available()
+    if use_cuda:
+        torch.cuda.reset_peak_memory_stats()
+
+    latencies_ms: List[float] = []
+    for i, im in enumerate(images):
+        if use_cuda:
+            torch.cuda.synchronize()
+        t0 = time.perf_counter()
+        model.predict(im, imgsz=1024, conf=0.35, max_det=600, device=pt_dev, verbose=False)
+        if use_cuda:
+            torch.cuda.synchronize()
+        dt = (time.perf_counter() - t0) * 1000.0
+        if i >= warmup:
+            latencies_ms.append(dt)
+
+    vram_mb = get_process_gpu_vram_mb(pid, vram_baseline_mb) if pt_dev != "cpu" else 0.0
+    torch_peak_mb = round(torch.cuda.max_memory_allocated() / (1024 * 1024), 2) if use_cuda else 0.0
+    del model
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+    return latencies_ms, [f"PyTorch-{pt_dev}"], vram_mb, torch_peak_mb
+
+
+def _benchmark_onnx_speed(
+    weights_path: Path,
+    device: str,
+    images: List[np.ndarray],
+    warmup: int,
+    pid: int,
+    vram_baseline_mb: float,
+) -> tuple[List[float], List[str], float, float]:
+    from modules.module1_ortho_pipeline.inference.onnx_obb_infer import OnnxObbDetector
+
+    det = OnnxObbDetector(weights_path, device=device, imgsz=1024, conf_thres=0.35, iou_thres=0.45, max_det=600)
+    providers_used = det.active_providers
+
+    latencies_ms: List[float] = []
+    for i, im in enumerate(images):
+        t0 = time.perf_counter()
+        det.predict(im)
+        dt = (time.perf_counter() - t0) * 1000.0
+        if i >= warmup:
+            latencies_ms.append(dt)
+
+    vram_mb = get_process_gpu_vram_mb(pid, vram_baseline_mb) if device != "cpu" else 0.0
+    del det
+    return latencies_ms, providers_used, vram_mb, 0.0
+
+
+def _evaluate_map_ultralytics(
+    weights_path: Path,
+    device: str,
+    dataset_dir: Path,
+    split: str,
+) -> tuple[float, float, float, float]:
+    from ultralytics import YOLO
+
+    with tempfile.TemporaryDirectory() as tmp:
+        yaml_p = build_local_dataset_yaml(dataset_dir, Path(tmp))
+        eval_model = YOLO(str(weights_path), task="obb")
+        eval_dev = "cpu" if device == "cpu" else "0"
+        metrics = eval_model.val(
+            data=str(yaml_p),
+            split=split,
+            imgsz=1024,
+            batch=1,
+            rect=False,
+            max_det=600,
+            device=eval_dev,
+            workers=0,
+            plots=False,
+            verbose=False,
+        )
+        results_dict = getattr(metrics, "results_dict", {}) or {}
+        map50 = round(float(results_dict.get("metrics/mAP50(B)", 0.0)) * 100.0, 4)
+        map50_95 = round(float(results_dict.get("metrics/mAP50-95(B)", 0.0)) * 100.0, 4)
+        precision = round(float(results_dict.get("metrics/precision(B)", 0.0)) * 100.0, 4)
+        recall = round(float(results_dict.get("metrics/recall(B)", 0.0)) * 100.0, 4)
+        return map50, map50_95, precision, recall
+
+
 def run_single_benchmark(
     name: str,
     backend: str,
@@ -142,19 +253,10 @@ def run_single_benchmark(
 
     # Nếu dùng CUDA với ONNX, đăng ký torch/lib trước khi import onnxruntime
     if device != "cpu" or backend == "pt":
-        import torch
-
-        torch_lib = Path(torch.__file__).parent / "lib"
-        if torch_lib.exists():
-            lib_str = str(torch_lib)
-            if lib_str not in os.environ.get("PATH", "").split(os.pathsep):
-                os.environ["PATH"] = lib_str + os.pathsep + os.environ.get("PATH", "")
-            if hasattr(os, "add_dll_directory"):
-                os.add_dll_directory(lib_str)
+        _register_torch_dll_dir()
 
     img_files = collect_images(dataset_dir / "images" / split, limit=n_speed_imgs + warmup)
-    images = [cv2.imread(str(p)) for p in img_files]
-    images = [im for im in images if im is not None]
+    images = [im for im in (cv2.imread(str(p)) for p in img_files) if im is not None]
     if len(images) <= warmup:
         raise RuntimeError(f"Không đủ ảnh để warmup={warmup} (chỉ có {len(images)} ảnh).")
 
@@ -163,94 +265,25 @@ def run_single_benchmark(
     vram_baseline_mb = get_gpu_used_mb() if device != "cpu" else 0.0
 
     # 1. Đo tốc độ suy luận (ms/ảnh & FPS)
-    latencies_ms: List[float] = []
-    providers_used: List[str] = []
-
     if backend == "pt":
-        import torch
-        from ultralytics import YOLO
-
-        model = YOLO(str(weights_path), task="obb")
-        pt_dev = "cpu" if device == "cpu" else "0"
-        if pt_dev != "cpu" and torch.cuda.is_available():
-            torch.cuda.reset_peak_memory_stats()
-
-        for i, im in enumerate(images):
-            if pt_dev != "cpu" and torch.cuda.is_available():
-                torch.cuda.synchronize()
-            t0 = time.perf_counter()
-            model.predict(im, imgsz=1024, conf=0.35, max_det=600, device=pt_dev, verbose=False)
-            if pt_dev != "cpu" and torch.cuda.is_available():
-                torch.cuda.synchronize()
-            dt = (time.perf_counter() - t0) * 1000.0
-            if i >= warmup:
-                latencies_ms.append(dt)
-
-        vram_mb = get_process_gpu_vram_mb(pid, vram_baseline_mb) if pt_dev != "cpu" else 0.0
-        if pt_dev != "cpu" and torch.cuda.is_available():
-            torch_peak_mb = round(torch.cuda.max_memory_allocated() / (1024 * 1024), 2)
-        else:
-            torch_peak_mb = 0.0
-        providers_used = [f"PyTorch-{pt_dev}"]
+        latencies_ms, providers_used, vram_mb, torch_peak_mb = _benchmark_pytorch_speed(
+            weights_path, device, images, warmup, pid, vram_baseline_mb
+        )
     else:
-        from modules.module1_ortho_pipeline.inference.onnx_obb_infer import OnnxObbDetector
-
-        det = OnnxObbDetector(weights_path, device=device, imgsz=1024, conf_thres=0.35, iou_thres=0.45, max_det=600)
-        providers_used = det.active_providers
-
-        for i, im in enumerate(images):
-            t0 = time.perf_counter()
-            det.predict(im)
-            dt = (time.perf_counter() - t0) * 1000.0
-            if i >= warmup:
-                latencies_ms.append(dt)
-
-        vram_mb = get_process_gpu_vram_mb(pid, vram_baseline_mb) if device != "cpu" else 0.0
-        torch_peak_mb = 0.0
+        latencies_ms, providers_used, vram_mb, torch_peak_mb = _benchmark_onnx_speed(
+            weights_path, device, images, warmup, pid, vram_baseline_mb
+        )
 
     mean_ms = float(np.mean(latencies_ms))
     p95_ms = float(np.percentile(latencies_ms, 95))
     fps = 1000.0 / mean_ms if mean_ms > 0 else 0.0
     peak_ram_mb = get_peak_ram_mb()
-
-    # Giải phóng model/session inference trước khi chạy val() để không đội RAM/VRAM đo được
-    if backend == "pt":
-        del model
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
-    else:
-        del det
     gc.collect()
 
     # 2. Đo mAP@50 & mAP@50:95 trên toàn bộ tập split bằng Ultralytics Val (công bằng rect=False, max_det=600)
-    map50 = None
-    map50_95 = None
-    precision = None
-    recall = None
+    map50 = map50_95 = precision = recall = None
     if eval_map:
-        from ultralytics import YOLO
-
-        with tempfile.TemporaryDirectory() as tmp:
-            yaml_p = build_local_dataset_yaml(dataset_dir, Path(tmp))
-            eval_model = YOLO(str(weights_path), task="obb")
-            eval_dev = "cpu" if device == "cpu" else "0"
-            metrics = eval_model.val(
-                data=str(yaml_p),
-                split=split,
-                imgsz=1024,
-                batch=1,
-                rect=False,
-                max_det=600,
-                device=eval_dev,
-                workers=0,
-                plots=False,
-                verbose=False,
-            )
-            results_dict = getattr(metrics, "results_dict", {}) or {}
-            map50 = round(float(results_dict.get("metrics/mAP50(B)", 0.0)) * 100.0, 4)
-            map50_95 = round(float(results_dict.get("metrics/mAP50-95(B)", 0.0)) * 100.0, 4)
-            precision = round(float(results_dict.get("metrics/precision(B)", 0.0)) * 100.0, 4)
-            recall = round(float(results_dict.get("metrics/recall(B)", 0.0)) * 100.0, 4)
+        map50, map50_95, precision, recall = _evaluate_map_ultralytics(weights_path, device, dataset_dir, split)
 
     return {
         "config": name,
@@ -273,6 +306,70 @@ def run_single_benchmark(
         "map50_pct": map50,
         "map50_95_pct": map50_95,
     }
+
+
+def _validate_benchmark_args(args: argparse.Namespace) -> tuple[Path, str, int, int]:
+    if args.split not in ALLOWED_SPLITS:
+        raise ValueError(f"split không hợp lệ: {args.split}. Chỉ chấp nhận {ALLOWED_SPLITS}.")
+    safe_split = next(s for s in ALLOWED_SPLITS if s == args.split)
+
+    safe_n_speed = int(args.n_speed_imgs)
+    safe_warmup = int(args.warmup)
+    if safe_n_speed <= 0 or safe_warmup < 0:
+        raise ValueError(f"n_speed_imgs ({safe_n_speed}) phải > 0 và warmup ({safe_warmup}) phải >= 0.")
+
+    base_dir = Path.cwd().resolve()
+    safe_dataset_dir = (
+        (base_dir / args.dataset_dir).resolve()
+        if not args.dataset_dir.is_absolute()
+        else args.dataset_dir.resolve()
+    )
+    if not safe_dataset_dir.is_relative_to(base_dir) or not safe_dataset_dir.is_dir():
+        raise ValueError(f"dataset_dir không hợp lệ hoặc nằm ngoài thư mục làm việc: {args.dataset_dir}")
+
+    return safe_dataset_dir, safe_split, safe_n_speed, safe_warmup
+
+
+def _run_worker_subprocess(
+    cfg: Dict[str, Any],
+    safe_dataset_dir: Path,
+    safe_split: str,
+    safe_n_speed: int,
+    safe_warmup: int,
+    skip_map: bool,
+) -> Dict[str, Any]:
+    cmd = [
+        sys.executable,
+        str(Path(__file__).resolve()),
+        "--dataset-dir", str(safe_dataset_dir),
+        "--split", safe_split,
+        "--n-speed-imgs", str(safe_n_speed),
+        "--warmup", str(safe_warmup),
+        "--worker-json", json.dumps(cfg),
+    ]
+    if skip_map:
+        cmd.append("--skip-map")
+
+    proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if proc.returncode != 0:
+        print(f"  [ERR] returncode={proc.returncode}")
+        print(proc.stdout)
+        print(proc.stderr)
+        return {"config": cfg["name"], "status": f"FAILED({proc.returncode})"}
+
+    result_line = next((l for l in proc.stdout.splitlines() if l.startswith("__BENCH_RESULT__")), None)
+    if not result_line:
+        print(proc.stdout)
+        return {"config": cfg["name"], "status": "NO_OUTPUT"}
+
+    row = json.loads(result_line.replace("__BENCH_RESULT__", "", 1))
+    print(
+        f"  -> {row.get('status')} | {row.get('size_mb')} MB | "
+        f"{row.get('mean_latency_ms')} ms/img ({row.get('fps')} FPS) | "
+        f"RAM={row.get('peak_ram_mb')} MB | VRAM={row.get('gpu_vram_mb')} MB | "
+        f"mAP@50={row.get('map50_pct')}%"
+    )
+    return row
 
 
 def main() -> None:
@@ -316,42 +413,13 @@ def main() -> None:
             {"name": "ONNX CPU INT8 (QDQ)", "backend": "onnx", "weights": "data/artifacts/weights/module1/ai1_ortho_obb_int8.onnx", "device": "cpu"}
         )
 
+    safe_dataset_dir, safe_split, safe_n_speed, safe_warmup = _validate_benchmark_args(args)
+
     rows: List[Dict[str, Any]] = []
     for idx, cfg in enumerate(configs, start=1):
         print(f"\n[{idx}/{len(configs)}] Đang benchmark: {cfg['name']} ...")
-        cmd = [
-            sys.executable,
-            str(Path(__file__).resolve()),
-            "--dataset-dir", str(args.dataset_dir),
-            "--split", args.split,
-            "--n-speed-imgs", str(args.n_speed_imgs),
-            "--warmup", str(args.warmup),
-            "--worker-json", json.dumps(cfg),
-        ]
-        if args.skip_map:
-            cmd.append("--skip-map")
-
-        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
-        if proc.returncode != 0:
-            print(f"  [ERR] returncode={proc.returncode}")
-            print(proc.stdout)
-            print(proc.stderr)
-            rows.append({"config": cfg["name"], "status": f"FAILED({proc.returncode})"})
-            continue
-
-        result_line = next((l for l in proc.stdout.splitlines() if l.startswith("__BENCH_RESULT__")), None)
-        if not result_line:
-            print(proc.stdout)
-            rows.append({"config": cfg["name"], "status": "NO_OUTPUT"})
-            continue
-
-        row = json.loads(result_line.replace("__BENCH_RESULT__", "", 1))
-        rows.append(row)
-        print(
-            f"  -> {row.get('status')} | {row.get('size_mb')} MB | "
-            f"{row.get('mean_latency_ms')} ms/img ({row.get('fps')} FPS) | "
-            f"RAM={row.get('peak_ram_mb')} MB | VRAM={row.get('gpu_vram_mb')} MB | "
-            f"mAP@50={row.get('map50_pct')}%"
+        rows.append(
+            _run_worker_subprocess(cfg, safe_dataset_dir, safe_split, safe_n_speed, safe_warmup, args.skip_map)
         )
 
     # Tính ΔmAP@50 so với baseline PyTorch GPU FP32

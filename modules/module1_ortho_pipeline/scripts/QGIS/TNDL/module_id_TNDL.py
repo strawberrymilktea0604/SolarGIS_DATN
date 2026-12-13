@@ -3,16 +3,85 @@ from qgis.PyQt.QtCore import QVariant, QCoreApplication
 import re
 import time
 
+def _get_block_number(b_name):
+    nums = re.findall(r'\d+', b_name)
+    return int(nums[0]) if nums else 0
+
+
+def _group_features_by_block(v_layer, features, idx_layer):
+    blocks = {}
+    for feat in features:
+        b_name = str(feat['layer']).strip()
+        lower_name = b_name.lower()
+        if not b_name or lower_name == "null" or "duong" in lower_name or "block" not in lower_name:
+            b_name = "Block1"
+            v_layer.changeAttributeValue(feat.id(), idx_layer, b_name)
+        blocks.setdefault(b_name.lower(), []).append(feat)
+    return blocks
+
+
+def _find_best_row(rows, feat_y, row_threshold):
+    best_row = None
+    min_y_diff = float('inf')
+    for row in rows:
+        last_feat_y = row[-1].geometry().centroid().asPoint().y()
+        y_diff = abs(feat_y - last_feat_y)
+        if y_diff < row_threshold and y_diff < min_y_diff:
+            best_row = row
+            min_y_diff = y_diff
+    return best_row
+
+
+def _build_sweep_line_rows(feats):
+    sample_bbox = feats[0].geometry().boundingBox()
+    row_threshold = sample_bbox.height() * 0.8  # Dung sai bám sát hàng ngang chống dốc
+
+    # 1. Sắp xếp toàn bộ từ Tây sang Đông (X tăng dần)
+    feats.sort(key=lambda f: f.geometry().centroid().asPoint().x())
+
+    # 2. Sweep-line: Quét và nối các tấm pin thành từng hàng vật lý
+    rows = []
+    for feat in feats:
+        feat_y = feat.geometry().centroid().asPoint().y()
+        best_row = _find_best_row(rows, feat_y, row_threshold)
+        if best_row is not None:
+            best_row.append(feat)
+        else:
+            rows.append([feat])
+
+    # 3. Sắp xếp các hàng từ Bắc xuống Nam (Y trung bình giảm dần)
+    rows.sort(
+        key=lambda row: sum(f.geometry().centroid().asPoint().y() for f in row) / len(row),
+        reverse=True,
+    )
+    return rows
+
+
+def _assign_block_ids(rows, b_prefix, idx_str, idx_mod, global_pv_counter, attribute_changes):
+    # 4. Gán ID theo đúng quy tắc 2 hàng = 1 String
+    for i, row in enumerate(rows):
+        string_num = (i // 2) + 1
+        string_val = f"string{string_num}"
+        for feat in row:
+            mod_id = f"{b_prefix}_{string_val}_{global_pv_counter:05d}"
+            attribute_changes[feat.id()] = {
+                idx_str: string_val,
+                idx_mod: mod_id,
+            }
+            global_pv_counter += 1
+    return global_pv_counter
+
+
 def assign_module_id_sweep_line(vector_layer_name="modules"):
     project = QgsProject.instance()
     v_layer = project.mapLayersByName(vector_layer_name)
-    
+
     if not v_layer:
         print(f"Lỗi: Không tìm thấy lớp {vector_layer_name}")
         return
-        
+
     v_layer = v_layer[0]
-    
+
     v_layer.startEditing()
     fields = v_layer.fields()
     if fields.indexOf('String_ID') == -1:
@@ -20,100 +89,39 @@ def assign_module_id_sweep_line(vector_layer_name="modules"):
     if fields.indexOf('module_id') == -1:
         v_layer.addAttribute(QgsField('module_id', QVariant.String, len=30))
     v_layer.updateFields()
-    
+
     idx_layer = v_layer.fields().indexOf('layer')
     idx_str = v_layer.fields().indexOf('String_ID')
     idx_mod = v_layer.fields().indexOf('module_id')
-    
+
     features = list(v_layer.getFeatures())
-    blocks = {}
-    
+
     print("Đang dọn dẹp dữ liệu và xử lý Block...")
-    for feat in features:
-        b_name = str(feat['layer']).strip()
-        if not b_name or b_name.lower() == "null" or "duong" in b_name.lower() or "block" not in b_name.lower():
-            b_name = "Block1" 
-            v_layer.changeAttributeValue(feat.id(), idx_layer, b_name)
-        b_name_lower = b_name.lower()
-        blocks.setdefault(b_name_lower, []).append(feat)
-        
-    def get_block_number(b_name):
-        nums = re.findall(r'\d+', b_name)
-        return int(nums[0]) if nums else 0
-    
-    sorted_block_names = sorted(blocks.keys(), key=get_block_number)
-    
+    blocks = _group_features_by_block(v_layer, features, idx_layer)
+    sorted_block_names = sorted(blocks.keys(), key=_get_block_number)
+
     print("Đang áp dụng thuật toán 'Sweep-line' chống nghiêng bản đồ...")
-    
+
     global_pv_counter = 1
     attribute_changes = {}
     start_time = time.time()
-    
+
     for block_name in sorted_block_names:
-        block_num = get_block_number(block_name)
-        if block_num == 0:
-            block_num = 1
-            
+        block_num = _get_block_number(block_name) or 1
         b_prefix = f"block{block_num}"
-        feats = blocks[block_name]
-        
-        sample_bbox = feats[0].geometry().boundingBox()
-        panel_height = sample_bbox.height()
-        row_threshold = panel_height * 0.8 # Dung sai bám sát hàng ngang chống dốc
-        
-        # 1. Sắp xếp toàn bộ từ Tây sang Đông (X tăng dần)
-        feats.sort(key=lambda f: f.geometry().centroid().asPoint().x())
-        
-        # 2. Sweep-line: Quét và nối các tấm pin thành từng hàng vật lý
-        rows = []
-        for feat in feats:
-            feat_y = feat.geometry().centroid().asPoint().y()
-            
-            best_row = None
-            min_y_diff = float('inf')
-            
-            for row in rows:
-                last_feat_y = row[-1].geometry().centroid().asPoint().y()
-                y_diff = abs(feat_y - last_feat_y)
-                
-                # Tìm hàng có Y gần nhất với tấm pin hiện tại
-                if y_diff < row_threshold and y_diff < min_y_diff:
-                    best_row = row
-                    min_y_diff = y_diff
-                    
-            if best_row is not None:
-                best_row.append(feat)
-            else:
-                rows.append([feat])
-                
-        # 3. Sắp xếp các hàng từ Bắc xuống Nam (Y trung bình giảm dần)
-        def get_avg_y(row):
-            return sum(f.geometry().centroid().asPoint().y() for f in row) / len(row)
-            
-        rows.sort(key=get_avg_y, reverse=True)
-        
-        # 4. Gán ID theo đúng quy tắc 2 hàng = 1 String
-        for i, row in enumerate(rows):
-            string_num = (i // 2) + 1
-            string_val = f"string{string_num}"
-            
-            for feat in row:
-                mod_id = f"{b_prefix}_{string_val}_{global_pv_counter:05d}"
-                attribute_changes[feat.id()] = {
-                    idx_str: string_val,
-                    idx_mod: mod_id
-                }
-                global_pv_counter += 1
-                
+        rows = _build_sweep_line_rows(blocks[block_name])
+        global_pv_counter = _assign_block_ids(
+            rows, b_prefix, idx_str, idx_mod, global_pv_counter, attribute_changes
+        )
         QCoreApplication.processEvents()
 
     print("Đang lưu ID...")
     for fid, attrs in attribute_changes.items():
         v_layer.changeAttributeValues(fid, attrs)
-        
+
     v_layer.commitChanges()
     end_time = time.time()
-    
+
     total_panels = global_pv_counter - 1
     print(f"\n✅ HOÀN THÀNH TRONG {round(end_time - start_time, 2)} GIÂY!")
     print(f"✅ Đã định danh chính xác {total_panels} tấm pin, khắc phục triệt để lỗi nghiêng.")

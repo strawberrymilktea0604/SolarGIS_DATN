@@ -71,6 +71,7 @@ from spatial_grid_index import ModuleCandidate, SpatialGridIndex
 
 from modules.module2_uav_thermal_ai.mapping.dual_sensor_align import (
     DualSensorAligner,
+    FaultAlignmentOptions,
     compute_skew_iou,
     extract_pair_intershutter_displacement_m,
     imread_unicode,
@@ -108,10 +109,13 @@ from modules.module2_uav_thermal_ai.preprocessing.iec_62446_3_classifier import 
     FAULT_CLASS_ID_TO_NAME,
 )
 from modules.module2_uav_thermal_ai.worker.redis_consumer import (
+    RealAIPipelineConfig,
     RealAIStripPipeline,
     extract_fault_temperatures_from_map,
     render_dynamic_ironbow_from_celsius,
 )
+
+ONNX_SUFFIX = ".onnx"
 
 RAW_BASE = REPO_ROOT / "data" / "raw" / "Dataset gốc"
 GPKG_DIR = REPO_ROOT / "data" / "gpkg"
@@ -165,6 +169,56 @@ def resolve_paired_thermal_path(rgb_path: Path, camera_model: str = "DJI_ZH20T")
     return None
 
 
+def _extract_single_thermal_detection(
+    fr: StripFrameInput,
+    tp: Path,
+    ai2b_model: YOLO,
+    dirp_decoder: DJIDirpDecoder,
+    conf: float,
+) -> Dict[str, Any]:
+    img_t = imread_unicode(tp)
+    res = ai2b_model.predict(source=[img_t], imgsz=640, conf=conf, verbose=False)[0]
+    if res.obb is not None and len(res.obb) > 0:
+        boxes = res.obb.xyxyxyxy.detach().cpu().numpy().astype(np.float64)
+        clss = [int(c) for c in res.obb.cls.detach().cpu().numpy().tolist()]
+        confs = [float(c) for c in res.obb.conf.detach().cpu().numpy().tolist()]
+    else:
+        boxes = np.empty((0, 4, 2), dtype=np.float64)
+        clss, confs = [], []
+
+    try:
+        d_along, _ = extract_pair_intershutter_displacement_m(Path(fr.rgb_path), tp)
+    except Exception:
+        d_along = 0.0
+
+    temps: List[Dict[str, float]] = []
+    if len(boxes) > 0:
+        try:
+            t_map, _ = dirp_decoder.measure_celsius(
+                str(tp),
+                env=ThermalEnvParams(recorded_agl_m=fr.recorded_agl_m, emissivity=0.85),
+                allow_physics_fallback=True,
+            )
+        except Exception:
+            t_map = None
+        for b in boxes:
+            t_max, t_med, dt = extract_fault_temperatures_from_map(
+                temp_map_c=t_map,
+                fault_corners_thermal_px=b,
+                all_fault_boxes_thermal_px=boxes,
+            )
+            temps.append({"temp_max_c": t_max, "temp_median_ref_c": t_med, "temp_delta_measured_c": dt})
+
+    return {
+        "thermal_path": str(tp),
+        "d_along_m": round(float(d_along), 4),
+        "fault_boxes_px": boxes.tolist(),
+        "fault_classes": clss,
+        "fault_confs": confs,
+        "temperatures": temps,
+    }
+
+
 def load_or_extract_thermal_detections(
     cache_key: str,
     frames: Sequence[StripFrameInput],
@@ -183,61 +237,59 @@ def load_or_extract_thermal_detections(
         return json.loads(cache_file.read_text(encoding="utf-8"))
 
     out: Dict[str, Dict[str, Any]] = {}
-    t_paths: List[Tuple[StripFrameInput, Path]] = []
     for fr in frames:
         if not fr.rgb_path:
             continue
         tp = resolve_paired_thermal_path(Path(fr.rgb_path), camera_model=camera_model)
         if tp is not None and tp.exists():
-            t_paths.append((fr, tp))
-
-    for fr, tp in t_paths:
-        img_t = imread_unicode(tp)
-        res = ai2b_model.predict(source=[img_t], imgsz=640, conf=conf, verbose=False)[0]
-        if res.obb is not None and len(res.obb) > 0:
-            boxes = res.obb.xyxyxyxy.detach().cpu().numpy().astype(np.float64)
-            clss = [int(c) for c in res.obb.cls.detach().cpu().numpy().tolist()]
-            confs = [float(c) for c in res.obb.conf.detach().cpu().numpy().tolist()]
-        else:
-            boxes = np.empty((0, 4, 2), dtype=np.float64)
-            clss, confs = [], []
-
-        d_along = 0.0
-        try:
-            d_along, _ = extract_pair_intershutter_displacement_m(Path(fr.rgb_path), tp)
-        except Exception:
-            d_along = 0.0
-
-        temps: List[Dict[str, float]] = []
-        if len(boxes) > 0:
-            t_map: Optional[np.ndarray] = None
-            try:
-                t_map, _ = dirp_decoder.measure_celsius(
-                    str(tp),
-                    env=ThermalEnvParams(recorded_agl_m=fr.recorded_agl_m, emissivity=0.85),
-                    allow_physics_fallback=True,
-                )
-            except Exception:
-                t_map = None
-            for b in boxes:
-                t_max, t_med, dt = extract_fault_temperatures_from_map(
-                    temp_map_c=t_map,
-                    fault_corners_thermal_px=b,
-                    all_fault_boxes_thermal_px=boxes,
-                )
-                temps.append({"temp_max_c": t_max, "temp_median_ref_c": t_med, "temp_delta_measured_c": dt})
-
-        out[fr.image_pair_id] = {
-            "thermal_path": str(tp),
-            "d_along_m": round(float(d_along), 4),
-            "fault_boxes_px": boxes.tolist(),
-            "fault_classes": clss,
-            "fault_confs": confs,
-            "temperatures": temps,
-        }
+            out[fr.image_pair_id] = _extract_single_thermal_detection(fr, tp, ai2b_model, dirp_decoder, conf)
 
     cache_file.write_text(json.dumps(out, indent=2, ensure_ascii=False), encoding="utf-8")
     return out
+
+
+def _load_reusable_obbs_cache(scenario_id: str) -> Dict[str, Dict[str, Any]]:
+    reuse_by_fname: Dict[str, Dict[str, Any]] = {}
+    for old_cache in [
+        ARTIFACT_DIR / f"stride1_{scenario_id}.json",
+        REPO_ROOT / "data" / "artifacts" / "task4_2_strip_homography" / f"cache_{scenario_id}.json",
+    ]:
+        if not old_cache.exists():
+            continue
+        old_data = json.loads(old_cache.read_text(encoding="utf-8"))
+        for fr in old_data.get("frames", []):
+            fn = fr.get("filename") or Path(fr.get("rgb_path", "")).name
+            if fn:
+                reuse_by_fname[fn] = fr
+    return reuse_by_fname
+
+
+def _infer_or_reuse_frame_obbs(
+    meta: Dict[str, Any],
+    reuse_by_fname: Dict[str, Dict[str, Any]],
+    ai2a_model: YOLO,
+    ai2a_conf: float,
+) -> Tuple[int, int, np.ndarray, np.ndarray, bool]:
+    fn = meta["filename"]
+    if fn in reuse_by_fname:
+        cached = reuse_by_fname[fn]
+        return (
+            int(cached["rgb_size"][0]),
+            int(cached["rgb_size"][1]),
+            np.asarray(cached["panel_obbs_px"], dtype=np.float64),
+            np.asarray(cached["panel_confs"], dtype=np.float64),
+            True,
+        )
+    img = imread_unicode(Path(meta["rgb_path"]))
+    h, w = img.shape[:2]
+    res = ai2a_model.predict(source=[img], imgsz=1024, conf=ai2a_conf, verbose=False)[0]
+    if res.obb is not None and len(res.obb) > 0:
+        obbs = res.obb.xyxyxyxy.detach().cpu().numpy().astype(np.float64)
+        confs = res.obb.conf.detach().cpu().numpy().astype(np.float64)
+    else:
+        obbs = np.empty((0, 4, 2), dtype=np.float64)
+        confs = np.empty((0,), dtype=np.float64)
+    return w, h, obbs, confs, False
 
 
 def load_or_extract_stride1_strip(
@@ -255,43 +307,29 @@ def load_or_extract_stride1_strip(
     cache_file = ARTIFACT_DIR / f"stride1_full_{scenario['scenario_id']}.json"
     if cache_file.exists():
         payload = json.loads(cache_file.read_text(encoding="utf-8"))
-        frames: List[StripFrameInput] = []
-        for idx, item in enumerate(payload["frames"], start=1):
-            frames.append(
-                StripFrameInput(
-                    image_pair_id=item["image_pair_id"],
-                    strip_sequence_idx=idx,
-                    rgb_size=tuple(item["rgb_size"]),
-                    gps_x_utm=float(item["gps_x_utm"]),
-                    gps_y_utm=float(item["gps_y_utm"]),
-                    recorded_agl_m=float(item["recorded_agl_m"]),
-                    gimbal_yaw=float(item["gimbal_yaw"]),
-                    gimbal_pitch=float(item["gimbal_pitch"]),
-                    gimbal_roll=float(item["gimbal_roll"]),
-                    lrf_target_distance_m=item["lrf_target_distance_m"],
-                    rtk_fix_flag=int(item["rtk_fix_flag"]),
-                    dewarp_applied_in_camera=bool(item["dewarp_applied_in_camera"]),
-                    panel_obbs_px=np.asarray(item["panel_obbs_px"], dtype=np.float64),
-                    panel_confs=np.asarray(item["panel_confs"], dtype=np.float64),
-                    camera_model=scenario["camera_model"],
-                    rgb_path=item["rgb_path"],
-                )
+        return [
+            StripFrameInput(
+                image_pair_id=item["image_pair_id"],
+                strip_sequence_idx=idx,
+                rgb_size=tuple(item["rgb_size"]),
+                gps_x_utm=float(item["gps_x_utm"]),
+                gps_y_utm=float(item["gps_y_utm"]),
+                recorded_agl_m=float(item["recorded_agl_m"]),
+                gimbal_yaw=float(item["gimbal_yaw"]),
+                gimbal_pitch=float(item["gimbal_pitch"]),
+                gimbal_roll=float(item["gimbal_roll"]),
+                lrf_target_distance_m=item["lrf_target_distance_m"],
+                rtk_fix_flag=int(item["rtk_fix_flag"]),
+                dewarp_applied_in_camera=bool(item["dewarp_applied_in_camera"]),
+                panel_obbs_px=np.asarray(item["panel_obbs_px"], dtype=np.float64),
+                panel_confs=np.asarray(item["panel_confs"], dtype=np.float64),
+                camera_model=scenario["camera_model"],
+                rgb_path=item["rgb_path"],
             )
-        return frames
+            for idx, item in enumerate(payload["frames"], start=1)
+        ]
 
-    # Tận dụng cache cũ (nếu có từ các bước trước theo filename) để không chạy AI 2A lặp lại
-    reuse_by_fname: Dict[str, Dict[str, Any]] = {}
-    for old_cache in [
-        ARTIFACT_DIR / f"stride1_{scenario['scenario_id']}.json",
-        REPO_ROOT / "data" / "artifacts" / "task4_2_strip_homography" / f"cache_{scenario['scenario_id']}.json",
-    ]:
-        if old_cache.exists():
-            old_data = json.loads(old_cache.read_text(encoding="utf-8"))
-            for fr in old_data.get("frames", []):
-                fn = fr.get("filename") or Path(fr.get("rgb_path", "")).name
-                if fn:
-                    reuse_by_fname[fn] = fr
-
+    reuse_by_fname = _load_reusable_obbs_cache(scenario["scenario_id"])
     pdata = grid_index._get_plant(scenario["plant_code"])
     all_pts = np.array([c.centroid_utm for c in pdata.candidates], dtype=np.float64)
     bounds = (float(all_pts[:, 0].min()), float(all_pts[:, 1].min()), float(all_pts[:, 0].max()), float(all_pts[:, 1].max()))
@@ -310,34 +348,21 @@ def load_or_extract_stride1_strip(
     n_reused = 0
     print(f"[INFO] Trích xuất AI 2A cho dải FULL stride=1 ({scenario['scenario_id']}, {len(raw_items)} ảnh)...")
     for idx, meta in enumerate(raw_items, start=1):
-        fn = meta["filename"]
-        if fn in reuse_by_fname:
-            cached = reuse_by_fname[fn]
-            w, h = int(cached["rgb_size"][0]), int(cached["rgb_size"][1])
-            obbs = np.asarray(cached["panel_obbs_px"], dtype=np.float64)
-            confs = np.asarray(cached["panel_confs"], dtype=np.float64)
-            n_reused += 1
-        else:
-            img = imread_unicode(Path(meta["rgb_path"]))
-            h, w = img.shape[:2]
-            res = ai2a_model.predict(source=[img], imgsz=1024, conf=float(scenario["ai2a_conf"]), verbose=False)[0]
-            if res.obb is not None and len(res.obb) > 0:
-                obbs = res.obb.xyxyxyxy.detach().cpu().numpy().astype(np.float64)
-                confs = res.obb.conf.detach().cpu().numpy().astype(np.float64)
-            else:
-                obbs = np.empty((0, 4, 2), dtype=np.float64)
-                confs = np.empty((0,), dtype=np.float64)
-
-        pair_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"stride1full:{scenario['scenario_id']}:{fn}"))
-        rec = {
-            "image_pair_id": pair_id,
-            "strip_sequence_idx": idx,
-            "rgb_size": [w, h],
-            **meta,
-            "panel_obbs_px": obbs.tolist(),
-            "panel_confs": confs.tolist(),
-        }
-        serialized.append(rec)
+        w, h, obbs, confs, was_reused = _infer_or_reuse_frame_obbs(
+            meta, reuse_by_fname, ai2a_model, float(scenario["ai2a_conf"])
+        )
+        n_reused += int(was_reused)
+        pair_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"stride1full:{scenario['scenario_id']}:{meta['filename']}"))
+        serialized.append(
+            {
+                "image_pair_id": pair_id,
+                "strip_sequence_idx": idx,
+                "rgb_size": [w, h],
+                **meta,
+                "panel_obbs_px": obbs.tolist(),
+                "panel_confs": confs.tolist(),
+            }
+        )
         frames_out.append(
             StripFrameInput(
                 image_pair_id=pair_id,
@@ -362,6 +387,42 @@ def load_or_extract_stride1_strip(
     print(f"       (Đã tái sử dụng {n_reused}/{len(raw_items)} khung từ cache cục bộ)")
     cache_file.write_text(json.dumps({"scenario_id": scenario["scenario_id"], "frames": serialized}, ensure_ascii=False), encoding="utf-8")
     return frames_out
+
+
+def _project_aligned_faults_to_utm(
+    aligned: Sequence[Any],
+    fr_proj: Any,
+    h_t2r: np.ndarray,
+    temps: Sequence[Dict[str, float]],
+) -> Tuple[List[ProjectedDetectionUTM], List[Tuple[Any, np.ndarray, Dict[str, float]]]]:
+    dets: List[ProjectedDetectionUTM] = []
+    aux: List[Tuple[Any, np.ndarray, Dict[str, float]]] = []
+    default_temp = {"temp_max_c": 55.0, "temp_median_ref_c": 42.0, "temp_delta_measured_c": 13.0}
+    for idx_f, af in enumerate(aligned):
+        t_corners = np.asarray(af.thermal_corners_px, dtype=np.float64)
+        if (
+            af.is_matched
+            and af.matched_rgb_panel_idx is not None
+            and af.matched_rgb_panel_idx < len(fr_proj.refined_panel_corners_utm)
+        ):
+            utm_corners = np.asarray(fr_proj.refined_panel_corners_utm[af.matched_rgb_panel_idx], dtype=np.float64)
+            utm_center = tuple(float(v) for v in fr_proj.refined_panel_centers_utm[af.matched_rgb_panel_idx])
+        else:
+            utm_corners = project_thermal_fault_to_utm(t_corners, h_t2r, fr_proj.homography_px_to_utm)
+            utm_center = (float(utm_corners[:, 0].mean()), float(utm_corners[:, 1].mean()))
+
+        dets.append(
+            ProjectedDetectionUTM(
+                det_idx=af.fault_index,
+                corners_utm=utm_corners,
+                centroid_utm=utm_center,
+                confidence=af.fault_confidence,
+                fault_class=af.fault_class_name,
+                dist_to_image_center_px=af.dist_to_image_center_px,
+            )
+        )
+        aux.append((af, utm_corners, temps[idx_f] if idx_f < len(temps) else default_temp))
+    return dets, aux
 
 
 def run_strip_thermal_multiview_evaluation(
@@ -398,7 +459,6 @@ def run_strip_thermal_multiview_evaluation(
     camp_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"camp:{scenario_id}"))
     raw_obs: List[RawFaultObservation] = []
     greedy_dup_faults = 0
-    greedy_matched_raw = 0
 
     for fr_in in frames:
         t_info = therm_cache.get(fr_in.image_pair_id)
@@ -406,51 +466,24 @@ def run_strip_thermal_multiview_evaluation(
             continue
         fr_proj = frame_res_map[fr_in.image_pair_id]
         f_boxes = np.asarray(t_info["fault_boxes_px"], dtype=np.float64)
-        f_clss = t_info["fault_classes"]
-        f_confs = t_info["fault_confs"]
-        temps = t_info["temperatures"]
         d_along = float(t_info["d_along_m"])
 
         aligned = aligner.align_faults_to_rgb_panels(
             thermal_fault_boxes_px=f_boxes,
-            thermal_fault_classes=f_clss,
-            thermal_fault_confs=f_confs,
+            thermal_fault_classes=t_info["fault_classes"],
+            thermal_fault_confs=t_info["fault_confs"],
             rgb_panel_boxes_px=fr_in.panel_obbs_px,
             rgb_panel_confs=fr_in.panel_confs.tolist() if fr_in.panel_confs is not None else None,
             recorded_agl_m=fr_in.recorded_agl_m,
             d_along_m=d_along,
-            rgb_size=fr_in.rgb_size,
-            dewarp_applied_in_camera=fr_in.dewarp_applied_in_camera,
-            dewarp_params=fr_in.dewarp_params,
+            options=FaultAlignmentOptions(
+                rgb_size=fr_in.rgb_size,
+                dewarp_applied_in_camera=fr_in.dewarp_applied_in_camera,
+                dewarp_params=fr_in.dewarp_params,
+            ),
         )
-        _, H_t2r, _ = aligner.get_homography(recorded_agl_m=fr_in.recorded_agl_m, d_along_m=d_along)
-
-        dets: List[ProjectedDetectionUTM] = []
-        aux: List[Tuple[Any, np.ndarray, Dict[str, float]]] = []
-        for idx_f, af in enumerate(aligned):
-            t_corners = np.asarray(af.thermal_corners_px, dtype=np.float64)
-            if (
-                af.is_matched
-                and af.matched_rgb_panel_idx is not None
-                and af.matched_rgb_panel_idx < len(fr_proj.refined_panel_corners_utm)
-            ):
-                utm_corners = np.asarray(fr_proj.refined_panel_corners_utm[af.matched_rgb_panel_idx], dtype=np.float64)
-                utm_center = tuple(float(v) for v in fr_proj.refined_panel_centers_utm[af.matched_rgb_panel_idx])
-            else:
-                utm_corners = project_thermal_fault_to_utm(t_corners, H_t2r, fr_proj.homography_px_to_utm)
-                utm_center = (float(utm_corners[:, 0].mean()), float(utm_corners[:, 1].mean()))
-
-            dets.append(
-                ProjectedDetectionUTM(
-                    det_idx=af.fault_index,
-                    corners_utm=utm_corners,
-                    centroid_utm=utm_center,
-                    confidence=af.fault_confidence,
-                    fault_class=af.fault_class_name,
-                    dist_to_image_center_px=af.dist_to_image_center_px,
-                )
-            )
-            aux.append((af, utm_corners, temps[idx_f] if idx_f < len(temps) else {"temp_max_c": 55.0, "temp_median_ref_c": 42.0, "temp_delta_measured_c": 13.0}))
+        _, h_t2r, _ = aligner.get_homography(recorded_agl_m=fr_in.recorded_agl_m, d_along_m=d_along)
+        dets, aux = _project_aligned_faults_to_utm(aligned, fr_proj, h_t2r, t_info["temperatures"])
 
         h_sum = matcher.match_frame(
             plant_code=plant_code,
@@ -462,7 +495,6 @@ def run_strip_thermal_multiview_evaluation(
         )
         g_sum = greedy.match_frame(plant_code=plant_code, detections=dets)
         g_mids = [m.module_id for m in g_sum.matches if m.module_id is not None]
-        greedy_matched_raw += len(g_mids)
         greedy_dup_faults += len(g_mids) - len(set(g_mids))
 
         for (af, utm_corners, t_rec), hm in zip(aux, h_sum.matches):
@@ -667,6 +699,77 @@ def _build_ortho_struct_feature(bgr: np.ndarray) -> np.ndarray:
     return 0.5 * gray_n + 0.5 * mag_n
 
 
+def _stitch_pmtiles_canvas(
+    pm: _SimplePMTilesV3,
+    z: int,
+    xt: int,
+    yt: int,
+    radius_tiles: int,
+) -> Optional[np.ndarray]:
+    side = (2 * radius_tiles + 1) * 256
+    canvas = np.zeros((side, side, 3), dtype=np.uint8)
+    hits = 0
+    for ix, x in enumerate(range(xt - radius_tiles, xt + radius_tiles + 1)):
+        for iy, y in enumerate(range(yt - radius_tiles, yt + radius_tiles + 1)):
+            raw_tile = pm.get_tile(z, x, y)
+            if not raw_tile:
+                continue
+            im = cv2.imdecode(np.frombuffer(raw_tile, np.uint8), cv2.IMREAD_COLOR)
+            if im is not None:
+                canvas[iy * 256 : (iy + 1) * 256, ix * 256 : (ix + 1) * 256] = im
+                hits += 1
+    return canvas if hits >= 9 else None
+
+
+def _match_uav_ncc_and_ecc(
+    f_uav: np.ndarray,
+    f_can: np.ndarray,
+    uav_mask: np.ndarray,
+    crop_box: Tuple[int, int, int, int],
+    max_shift_m: float,
+    mpp_utm: float,
+    min_cc: float,
+    min_peak_margin: float,
+) -> Optional[Tuple[np.ndarray, float]]:
+    tx1, ty1, tx2, ty2 = crop_box
+    side = f_can.shape[0]
+    tmpl = f_uav[ty1:ty2, tx1:tx2]
+    max_shift_px = int(math.ceil(max_shift_m / mpp_utm))
+    rx1, ry1 = max(0, tx1 - max_shift_px), max(0, ty1 - max_shift_px)
+    rx2, ry2 = min(side, tx2 + max_shift_px), min(side, ty2 + max_shift_px)
+    roi = f_can[ry1:ry2, rx1:rx2]
+    if roi.shape[0] <= tmpl.shape[0] or roi.shape[1] <= tmpl.shape[1]:
+        return None
+
+    res_map = cv2.matchTemplate(roi, tmpl, cv2.TM_CCOEFF_NORMED)
+    _, max_val, _, max_loc = cv2.minMaxLoc(res_map)
+    if float(max_val) < min_cc:
+        return None
+
+    r_excl = max(6, int(round(0.65 / max(mpp_utm, 1e-4))))
+    res_sup = res_map.copy()
+    px_m, py_m = int(max_loc[0]), int(max_loc[1])
+    res_sup[
+        max(0, py_m - r_excl) : min(res_sup.shape[0], py_m + r_excl + 1),
+        max(0, px_m - r_excl) : min(res_sup.shape[1], px_m + r_excl + 1),
+    ] = -1.0
+    second_peak = float(res_sup.max()) if res_sup.size > 0 else -1.0
+    if (float(max_val) - second_peak) < min_peak_margin:
+        return None
+
+    dx0 = float((rx1 + max_loc[0]) - tx1)
+    dy0 = float((ry1 + max_loc[1]) - ty1)
+    warp_mat = np.array([[1.0, 0.0, dx0], [0.0, 1.0, dy0]], dtype=np.float32)
+    try:
+        crit = (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 60, 1e-4)
+        cc_ecc, warp_mat = cv2.findTransformECC(
+            f_uav, f_can, warp_mat, cv2.MOTION_AFFINE, crit, inputMask=uav_mask, gaussFiltSize=3
+        )
+    except cv2.error:
+        cc_ecc = float(max_val)
+    return (warp_mat, float(cc_ecc)) if float(cc_ecc) >= 0.18 else None
+
+
 def _register_uav_frame_to_pmtiles_ortho(
     pm: _SimplePMTilesV3,
     fr_in: StripFrameInput,
@@ -690,22 +793,12 @@ def _register_uav_frame_to_pmtiles_ortho(
     lon, lat = _T_UTM_TO_WGS84.transform(fr_in.gps_x_utm, fr_in.gps_y_utm)
     n_tiles = 1 << z
     xt = int((lon + 180.0) / 360.0 * n_tiles)
-    lat_r = math.radians(lat)
-    yt = int((1.0 - math.asinh(math.tan(lat_r)) / math.pi) / 2.0 * n_tiles)
+    yt = int((1.0 - math.asinh(math.tan(math.radians(lat))) / math.pi) / 2.0 * n_tiles)
 
-    side = (2 * radius_tiles + 1) * 256
-    canvas = np.zeros((side, side, 3), dtype=np.uint8)
-    hits = 0
-    for ix, x in enumerate(range(xt - radius_tiles, xt + radius_tiles + 1)):
-        for iy, y in enumerate(range(yt - radius_tiles, yt + radius_tiles + 1)):
-            raw_tile = pm.get_tile(z, x, y)
-            if raw_tile:
-                im = cv2.imdecode(np.frombuffer(raw_tile, np.uint8), cv2.IMREAD_COLOR)
-                if im is not None:
-                    canvas[iy * 256 : (iy + 1) * 256, ix * 256 : (ix + 1) * 256] = im
-                    hits += 1
-    if hits < 9:
+    canvas = _stitch_pmtiles_canvas(pm, z, xt, yt, radius_tiles)
+    if canvas is None:
         return None
+    side = canvas.shape[0]
 
     origin_m = 20037508.342789244
     tile_span_m = 2.0 * origin_m / n_tiles
@@ -717,14 +810,13 @@ def _register_uav_frame_to_pmtiles_ortho(
         [_T_3857_TO_UTM49N.transform(x0_3857 + px * mpp_3857, y0_3857 - py * mpp_3857) for px, py in pts_px],
         dtype=np.float64,
     )
-    H_patch_to_utm, _ = cv2.findHomography(pts_px, pts_utm)
-    H_utm_to_patch, _ = cv2.findHomography(pts_utm, pts_px)
-    if H_patch_to_utm is None or H_utm_to_patch is None:
+    h_patch_to_utm, _ = cv2.findHomography(pts_px, pts_utm)
+    h_utm_to_patch, _ = cv2.findHomography(pts_utm, pts_px)
+    if h_patch_to_utm is None or h_utm_to_patch is None:
         return None
     mpp_utm = float(np.linalg.norm(pts_utm[1] - pts_utm[0]) / side)
 
-    # Khởi tạo thuần túy từ EXIF gốc (0% phụ thuộc strip_homography.py)
-    H_exif_px_to_utm = build_pinhole_prior_px_to_utm(
+    h_exif_px_to_utm = build_pinhole_prior_px_to_utm(
         rgb_size=fr_in.rgb_size,
         gps_x_utm=fr_in.gps_x_utm,
         gps_y_utm=fr_in.gps_y_utm,
@@ -733,84 +825,273 @@ def _register_uav_frame_to_pmtiles_ortho(
         camera_model=fr_in.camera_model,
         dewarp_params=fr_in.dewarp_params,
     )
-    H_exif_uav_to_patch = H_utm_to_patch @ H_exif_px_to_utm
-    if abs(H_exif_uav_to_patch[2, 2]) < 1e-12:
+    h_exif_uav_to_patch = h_utm_to_patch @ h_exif_px_to_utm
+    if abs(h_exif_uav_to_patch[2, 2]) < 1e-12:
         return None
-    H_exif_uav_to_patch /= H_exif_uav_to_patch[2, 2]
+    h_exif_uav_to_patch /= h_exif_uav_to_patch[2, 2]
 
     uav_img = imread_unicode(Path(fr_in.rgb_path))
     if uav_img is None or uav_img.size == 0:
         return None
 
-    uav_warped = cv2.warpPerspective(uav_img, H_exif_uav_to_patch, (side, side), flags=cv2.INTER_AREA)
+    uav_warped = cv2.warpPerspective(uav_img, h_exif_uav_to_patch, (side, side), flags=cv2.INTER_AREA)
     uav_mask = cv2.warpPerspective(
-        np.full(uav_img.shape[:2], 255, dtype=np.uint8), H_exif_uav_to_patch, (side, side), flags=cv2.INTER_NEAREST
+        np.full(uav_img.shape[:2], 255, dtype=np.uint8), h_exif_uav_to_patch, (side, side), flags=cv2.INTER_NEAREST
     )
     uav_mask = cv2.erode(uav_mask, np.ones((9, 9), np.uint8))
 
-    ys, xs = np.where(uav_mask > 0)
+    ys, xs = np.nonzero(uav_mask > 0)
     if len(xs) < 1000:
         return None
-    x1, x2 = int(xs.min()), int(xs.max())
-    y1, y2 = int(ys.min()), int(ys.max())
-    pad_x = max(10, int(0.08 * (x2 - x1)))
-    pad_y = max(10, int(0.08 * (y2 - y1)))
-    tx1, tx2 = x1 + pad_x, x2 - pad_x
-    ty1, ty2 = y1 + pad_y, y2 - pad_y
+    x1, x2, y1, y2 = int(xs.min()), int(xs.max()), int(ys.min()), int(ys.max())
+    pad_x, pad_y = max(10, int(0.08 * (x2 - x1))), max(10, int(0.08 * (y2 - y1)))
+    tx1, tx2, ty1, ty2 = x1 + pad_x, x2 - pad_x, y1 + pad_y, y2 - pad_y
     if tx2 - tx1 < 60 or ty2 - ty1 < 60:
         return None
 
-    f_uav = _build_ortho_struct_feature(uav_warped)
-    f_can = _build_ortho_struct_feature(canvas)
-
-    tmpl = f_uav[ty1:ty2, tx1:tx2]
-    max_shift_px = int(math.ceil(max_shift_m / mpp_utm))
-    rx1 = max(0, tx1 - max_shift_px)
-    ry1 = max(0, ty1 - max_shift_px)
-    rx2 = min(side, tx2 + max_shift_px)
-    ry2 = min(side, ty2 + max_shift_px)
-    roi = f_can[ry1:ry2, rx1:rx2]
-    if roi.shape[0] <= tmpl.shape[0] or roi.shape[1] <= tmpl.shape[1]:
+    matched = _match_uav_ncc_and_ecc(
+        _build_ortho_struct_feature(uav_warped),
+        _build_ortho_struct_feature(canvas),
+        uav_mask,
+        (tx1, ty1, tx2, ty2),
+        max_shift_m,
+        mpp_utm,
+        min_cc,
+        min_peak_margin,
+    )
+    if matched is None:
         return None
+    warp_mat, cc_ecc = matched
 
-    res_map = cv2.matchTemplate(roi, tmpl, cv2.TM_CCOEFF_NORMED)
-    _, max_val, _, max_loc = cv2.minMaxLoc(res_map)
-    if float(max_val) < min_cc:
+    h_delta = np.vstack([warp_mat.astype(np.float64), [0.0, 0.0, 1.0]])
+    h_uav_to_patch = h_delta @ h_exif_uav_to_patch
+    h_uav_to_utm = h_patch_to_utm @ h_uav_to_patch
+    if abs(h_uav_to_utm[2, 2]) < 1e-12:
         return None
-    # Chống trượt chu kỳ (periodic aliasing) của chính phép đối sánh nền bằng ngưỡng biên đỉnh đơn trị:
-    # Chỉ chấp nhận khung có mốc thị giác đặc trưng (đường nội bộ, góc block, khoảng hở) có đỉnh NCC vượt đỉnh phụ >= min_peak_margin
-    r_excl = max(6, int(round(0.65 / max(mpp_utm, 1e-4))))
-    res_sup = res_map.copy()
-    px_m, py_m = int(max_loc[0]), int(max_loc[1])
-    res_sup[
-        max(0, py_m - r_excl) : min(res_sup.shape[0], py_m + r_excl + 1),
-        max(0, px_m - r_excl) : min(res_sup.shape[1], px_m + r_excl + 1),
-    ] = -1.0
-    second_peak = float(res_sup.max()) if res_sup.size > 0 else -1.0
-    if (float(max_val) - second_peak) < min_peak_margin:
-        return None
-    dx0 = float((rx1 + max_loc[0]) - tx1)
-    dy0 = float((ry1 + max_loc[1]) - ty1)
+    h_uav_to_utm /= h_uav_to_utm[2, 2]
+    return h_uav_to_utm, cc_ecc
 
-    warp_mat = np.array([[1.0, 0.0, dx0], [0.0, 1.0, dy0]], dtype=np.float32)
-    try:
-        crit = (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 60, 1e-4)
-        cc_ecc, warp_mat = cv2.findTransformECC(
-            f_uav, f_can, warp_mat, cv2.MOTION_AFFINE, crit, inputMask=uav_mask, gaussFiltSize=3
+
+def _match_panel_to_ortho_gt(
+    obb_px: np.ndarray,
+    h_ortho_gt: np.ndarray,
+    grid_index: SpatialGridIndex,
+    pcode: str,
+    used_mids_sc: set[str],
+) -> Optional[Tuple[Any, float]]:
+    hom = np.hstack([obb_px, np.ones((4, 1))]) @ h_ortho_gt.T
+    ortho_corners = hom[:, :2] / hom[:, 2:3]
+    ortho_ctr = ortho_corners.mean(axis=0)
+    cands_gt = grid_index.get_candidates_in_radius(pcode, float(ortho_ctr[0]), float(ortho_ctr[1]), radius_m=0.80)
+    if not cands_gt:
+        return None
+    gt_cand = max(
+        cands_gt,
+        key=lambda c, oc=ortho_corners, octr=ortho_ctr: (
+            compute_skew_iou(oc, c.corners_utm),
+            -math.hypot(octr[0] - c.centroid_utm[0], octr[1] - c.centroid_utm[1]),
+        ),
+    )
+    ortho_iou = compute_skew_iou(ortho_corners, gt_cand.corners_utm)
+    if ortho_iou < 0.60 or gt_cand.module_id in used_mids_sc:
+        return None
+    return gt_cand, ortho_iou
+
+
+def _collect_golden_samples_for_frame(
+    fr_in: StripFrameInput,
+    fr_res: Any,
+    dets: List[ProjectedDetectionUTM],
+    pm: _SimplePMTilesV3,
+    grid_index: SpatialGridIndex,
+    sc_id: str,
+    pcode: str,
+    quota: int,
+    base_sample_id: int,
+    collected_for_sc: List[Dict[str, Any]],
+    used_mids_sc: set[str],
+) -> None:
+    reg = _register_uav_frame_to_pmtiles_ortho(
+        pm, fr_in, z=21, radius_tiles=2, max_shift_m=8.5, min_cc=0.22, min_peak_margin=0.045
+    )
+    if reg is None:
+        return
+    h_ortho_gt, cc_ecc = reg
+    n_p = len(fr_res.refined_panel_centers_utm)
+    w_img, h_img = float(fr_in.rgb_size[0]), float(fr_in.rgb_size[1])
+    clean_mask = fr_res.clean_panel_mask
+    per_frame_cap = max(4, math.ceil(quota / 2))
+    picked_this_frame = 0
+
+    for i in range(n_p):
+        if len(collected_for_sc) >= quota or picked_this_frame >= per_frame_cap:
+            break
+        if (clean_mask is not None and i < len(clean_mask) and not bool(clean_mask[i])) or i >= len(fr_in.panel_obbs_px):
+            continue
+        obb_px = np.asarray(fr_in.panel_obbs_px[i], dtype=np.float64)
+        pc_px = obb_px.mean(axis=0)
+        if not (0.16 * w_img <= pc_px[0] <= 0.84 * w_img and 0.16 * h_img <= pc_px[1] <= 0.84 * h_img):
+            continue
+        matched = _match_panel_to_ortho_gt(obb_px, h_ortho_gt, grid_index, pcode, used_mids_sc)
+        if matched is None:
+            continue
+        gt_cand, ortho_iou = matched
+        used_mids_sc.add(gt_cand.module_id)
+        picked_this_frame += 1
+        collected_for_sc.append(
+            {
+                "sample_id": base_sample_id + len(collected_for_sc) + 1,
+                "scenario_id": sc_id,
+                "plant_code": pcode,
+                "image_pair_id": fr_in.image_pair_id,
+                "is_anchor_frame": bool(fr_res.is_boundary_anchor),
+                "aisle_intrusion_rate": float(fr_res.aisle_intrusion_rate),
+                "frame_qc_pending": bool(fr_res.qc_flag_pending),
+                "gt_module_id": gt_cand.module_id,
+                "gt_source": f"UAV_ORTHO_PMTILES_ECC(cc={cc_ecc:.2f},iou={ortho_iou:.2f})",
+                "det_idx_in_frame": i,
+                "frame_dets": dets,
+                "gt_centroid_utm": gt_cand.centroid_utm,
+                "gt_corners_utm": gt_cand.corners_utm,
+            }
         )
-    except cv2.error:
-        cc_ecc = float(max_val)
 
-    if float(cc_ecc) < 0.18:
-        return None
 
-    H_delta = np.vstack([warp_mat.astype(np.float64), [0.0, 0.0, 1.0]])
-    H_uav_to_patch = H_delta @ H_exif_uav_to_patch
-    H_uav_to_utm = H_patch_to_utm @ H_uav_to_patch
-    if abs(H_uav_to_utm[2, 2]) < 1e-12:
-        return None
-    H_uav_to_utm /= H_uav_to_utm[2, 2]
-    return H_uav_to_utm, float(cc_ecc)
+def _evaluate_greedy_on_golden(
+    golden_samples: Sequence[Dict[str, Any]],
+    grid_index: SpatialGridIndex,
+    global_greedy_dups: int,
+    global_greedy_total: int,
+) -> Dict[str, Any]:
+    g_correct = 0
+    g_aliased = 0
+    g_unmatched = 0
+    for s in golden_samples:
+        g_sum = GreedyNearestMatcher(grid_index, allow_duplicate_assignment=True).match_frame(s["plant_code"], s["frame_dets"])
+        gm = g_sum.matches[s["det_idx_in_frame"]]
+        if not gm.is_matched:
+            g_unmatched += 1
+        elif gm.module_id == s["gt_module_id"]:
+            g_correct += 1
+        else:
+            g_aliased += 1
+
+    n_gold = len(golden_samples)
+    return {
+        "method": "Greedy_Nearest_Neighbor",
+        "n_golden": n_gold,
+        "margin_threshold": 0.0,
+        "overall_top1_acc_pct": round(100.0 * g_correct / max(n_gold, 1), 2),
+        "auto_verified_count": n_gold - g_unmatched,
+        "auto_verified_top1_acc_pct": round(100.0 * g_correct / max(n_gold - g_unmatched, 1), 2),
+        "pending_qc_count": g_unmatched,
+        "pending_qc_rate_pct": round(100.0 * g_unmatched / max(n_gold, 1), 2),
+        "aliasing_rate_pct": round(100.0 * g_aliased / max(n_gold, 1), 2),
+        "global_duplicate_conflict_rate_pct": round(100.0 * global_greedy_dups / max(global_greedy_total, 1), 3),
+    }
+
+
+def _evaluate_hungarian_margin_on_golden(
+    golden_samples: Sequence[Dict[str, Any]],
+    grid_index: SpatialGridIndex,
+    m_thr: float,
+    global_hung_dups: int,
+    global_hung_total: int,
+) -> Dict[str, Any]:
+    matcher = DualThresholdHungarianMatcher(grid_index=grid_index, min_margin=m_thr)
+    tot_correct = 0
+    auto_cnt = 0
+    auto_correct = 0
+    pending_cnt = 0
+    pending_caught_errors = 0
+    aliased_auto = 0
+    aliased_all = 0
+
+    for s in golden_samples:
+        h_sum = matcher.match_frame(
+            s["plant_code"],
+            s["frame_dets"],
+            frame_aisle_intrusion_rate=s["aisle_intrusion_rate"],
+            frame_qc_flag_pending=s["frame_qc_pending"],
+        )
+        hm = h_sum.matches[s["det_idx_in_frame"]]
+        is_right = bool(hm.is_matched and hm.module_id == s["gt_module_id"])
+        if is_right:
+            tot_correct += 1
+        elif hm.is_matched:
+            aliased_all += 1
+
+        if hm.qc_status == "AUTO_VERIFIED":
+            auto_cnt += 1
+            if is_right:
+                auto_correct += 1
+            else:
+                aliased_auto += 1
+        else:
+            pending_cnt += 1
+            if not is_right:
+                pending_caught_errors += 1
+
+    n_gold = len(golden_samples)
+    return {
+        "method": f"Pruned_Hungarian_margin_{m_thr:.2f}",
+        "n_golden": n_gold,
+        "margin_threshold": m_thr,
+        "overall_top1_acc_pct": round(100.0 * tot_correct / max(n_gold, 1), 2),
+        "auto_verified_count": auto_cnt,
+        "auto_verified_top1_acc_pct": round(100.0 * auto_correct / max(auto_cnt, 1), 2),
+        "pending_qc_count": pending_cnt,
+        "pending_qc_rate_pct": round(100.0 * pending_cnt / max(n_gold, 1), 2),
+        "aliasing_rate_pct": round(100.0 * aliased_auto / max(auto_cnt, 1), 2),
+        "global_duplicate_conflict_rate_pct": round(100.0 * global_hung_dups / max(global_hung_total, 1), 3),
+        "aliasing_rate_auto_pct": round(100.0 * aliased_auto / max(auto_cnt, 1), 2),
+        "aliasing_rate_all_pct": round(100.0 * aliased_all / max(n_gold, 1), 2),
+        "errors_caught_by_qc": pending_caught_errors,
+    }
+
+
+def _audit_scenario_duplicates_and_golden(
+    sc_id: str,
+    pcode: str,
+    quota: int,
+    frames: Sequence[StripFrameInput],
+    strip_proj: Any,
+    pm: Optional[_SimplePMTilesV3],
+    grid_index: SpatialGridIndex,
+    base_sample_id: int,
+) -> Tuple[List[Dict[str, Any]], int, int, int, int]:
+    collected: List[Dict[str, Any]] = []
+    used_mids: set[str] = set()
+    g_tot = g_dup = h_tot = h_dup = 0
+
+    for fr_in, fr_res in zip(frames, strip_proj.frames):
+        n_p = len(fr_res.refined_panel_centers_utm)
+        if n_p == 0:
+            continue
+        dets = [
+            ProjectedDetectionUTM(
+                det_idx=i,
+                corners_utm=fr_res.refined_panel_corners_utm[i],
+                centroid_utm=tuple(float(v) for v in fr_res.refined_panel_centers_utm[i]),
+            )
+            for i in range(n_p)
+        ]
+        g_res = GreedyNearestMatcher(grid_index, allow_duplicate_assignment=True).match_frame(pcode, dets)
+        h_res = DualThresholdHungarianMatcher(grid_index).match_frame(
+            pcode, dets, frame_aisle_intrusion_rate=fr_res.aisle_intrusion_rate, frame_qc_flag_pending=fr_res.qc_flag_pending
+        )
+        g_mids = [m.module_id for m in g_res.matches if m.module_id is not None]
+        h_mids = [m.module_id for m in h_res.matches if m.module_id is not None]
+        g_tot += len(g_mids)
+        g_dup += len(g_mids) - len(set(g_mids))
+        h_tot += len(h_mids)
+        h_dup += len(h_mids) - len(set(h_mids))
+
+        if len(collected) < quota and pm is not None:
+            _collect_golden_samples_for_frame(
+                fr_in, fr_res, dets, pm, grid_index, sc_id, pcode, quota, base_sample_id, collected, used_mids
+            )
+    return collected, g_tot, g_dup, h_tot, h_dup
 
 
 def run_golden_audit_and_margin_ablation(
@@ -837,11 +1118,7 @@ def run_golden_audit_and_margin_ablation(
         ("BIM2_30M", "BIM2", 10),
     ]
 
-    global_greedy_total = 0
-    global_greedy_dups = 0
-    global_hung_total = 0
-    global_hung_dups = 0
-
+    global_greedy_total = global_greedy_dups = global_hung_total = global_hung_dups = 0
     pm_cache: Dict[str, _SimplePMTilesV3] = {}
     try:
         for sc_id, pcode, quota in plant_quotas:
@@ -852,198 +1129,24 @@ def run_golden_audit_and_margin_ablation(
                 pm_path = REPO_ROOT / "data" / "artifacts" / _PMTILES_BY_PLANT[pcode]
                 if pm_path.exists():
                     pm_cache[pcode] = _SimplePMTilesV3(pm_path)
-            pm = pm_cache.get(pcode)
-
-            collected_for_sc: List[Dict[str, Any]] = []
-            used_mids_sc: set[str] = set()
-
-            for fr_in, fr_res in zip(frames, strip_proj.frames):
-                n_p = len(fr_res.refined_panel_centers_utm)
-                if n_p == 0:
-                    continue
-
-                dets = [
-                    ProjectedDetectionUTM(
-                        det_idx=i,
-                        corners_utm=fr_res.refined_panel_corners_utm[i],
-                        centroid_utm=tuple(float(v) for v in fr_res.refined_panel_centers_utm[i]),
-                    )
-                    for i in range(n_p)
-                ]
-
-                # Đo xung đột gán trùng trên toàn bộ 4 nhà máy: Greedy vs Hungarian
-                g_res = GreedyNearestMatcher(grid_index, allow_duplicate_assignment=True).match_frame(pcode, dets)
-                h_res = DualThresholdHungarianMatcher(grid_index).match_frame(
-                    pcode, dets, frame_aisle_intrusion_rate=fr_res.aisle_intrusion_rate, frame_qc_flag_pending=fr_res.qc_flag_pending
-                )
-                g_mids = [m.module_id for m in g_res.matches if m.module_id is not None]
-                h_mids = [m.module_id for m in h_res.matches if m.module_id is not None]
-                global_greedy_total += len(g_mids)
-                global_greedy_dups += len(g_mids) - len(set(g_mids))
-                global_hung_total += len(h_mids)
-                global_hung_dups += len(h_mids) - len(set(h_mids))
-
-                if len(collected_for_sc) >= quota or pm is None:
-                    continue
-
-                # Đăng ký độc lập UAV _W.JPG <-> Orthomosaic (.pmtiles z=21) bằng EXIF Pre-Warp + NCC đơn trị + ECC
-                reg = _register_uav_frame_to_pmtiles_ortho(
-                    pm, fr_in, z=21, radius_tiles=2, max_shift_m=8.5, min_cc=0.22, min_peak_margin=0.045
-                )
-                if reg is None:
-                    continue
-                H_ortho_gt, cc_ecc = reg
-
-                w_img, h_img = float(fr_in.rgb_size[0]), float(fr_in.rgb_size[1])
-                clean_mask = fr_res.clean_panel_mask
-                per_frame_cap = max(4, math.ceil(quota / 2))
-                picked_this_frame = 0
-
-                for i in range(n_p):
-                    if len(collected_for_sc) >= quota or picked_this_frame >= per_frame_cap:
-                        break
-                    if clean_mask is not None and i < len(clean_mask) and not bool(clean_mask[i]):
-                        continue
-                    if i >= len(fr_in.panel_obbs_px):
-                        continue
-                    obb_px = np.asarray(fr_in.panel_obbs_px[i], dtype=np.float64)
-                    pc_px = obb_px.mean(axis=0)
-                    if not (0.16 * w_img <= pc_px[0] <= 0.84 * w_img and 0.16 * h_img <= pc_px[1] <= 0.84 * h_img):
-                        continue
-
-                    # Chiếu 4 đỉnh OBB trực tiếp qua H_ortho_gt (ĐỘC LẬP 100% với strip_homography!)
-                    hom = np.hstack([obb_px, np.ones((4, 1))]) @ H_ortho_gt.T
-                    ortho_corners = hom[:, :2] / hom[:, 2:3]
-                    ortho_ctr = ortho_corners.mean(axis=0)
-
-                    cands_gt = grid_index.get_candidates_in_radius(pcode, float(ortho_ctr[0]), float(ortho_ctr[1]), radius_m=0.80)
-                    if not cands_gt:
-                        continue
-                    gt_cand = max(
-                        cands_gt,
-                        key=lambda c: (
-                            compute_skew_iou(ortho_corners, c.corners_utm),
-                            -math.hypot(ortho_ctr[0] - c.centroid_utm[0], ortho_ctr[1] - c.centroid_utm[1]),
-                        ),
-                    )
-                    ortho_iou = compute_skew_iou(ortho_corners, gt_cand.corners_utm)
-                    if ortho_iou < 0.60:
-                        continue
-                    if gt_cand.module_id in used_mids_sc:
-                        continue
-                    used_mids_sc.add(gt_cand.module_id)
-                    picked_this_frame += 1
-
-                    collected_for_sc.append(
-                        {
-                            "sample_id": len(golden_samples) + len(collected_for_sc) + 1,
-                            "scenario_id": sc_id,
-                            "plant_code": pcode,
-                            "image_pair_id": fr_in.image_pair_id,
-                            "is_anchor_frame": bool(fr_res.is_boundary_anchor),
-                            "aisle_intrusion_rate": float(fr_res.aisle_intrusion_rate),
-                            "frame_qc_pending": bool(fr_res.qc_flag_pending),
-                            "gt_module_id": gt_cand.module_id,
-                            "gt_source": f"UAV_ORTHO_PMTILES_ECC(cc={cc_ecc:.2f},iou={ortho_iou:.2f})",
-                            "det_idx_in_frame": i,
-                            "frame_dets": dets,
-                            "gt_centroid_utm": gt_cand.centroid_utm,
-                            "gt_corners_utm": gt_cand.corners_utm,
-                        }
-                    )
-            golden_samples.extend(collected_for_sc)
+            collected, gt, gd, ht, hd = _audit_scenario_duplicates_and_golden(
+                sc_id, pcode, quota, frames, strip_proj, pm_cache.get(pcode), grid_index, len(golden_samples)
+            )
+            golden_samples.extend(collected)
+            global_greedy_total += gt
+            global_greedy_dups += gd
+            global_hung_total += ht
+            global_hung_dups += hd
     finally:
         for pm_obj in pm_cache.values():
             pm_obj.close()
 
-    # Chạy đối chứng Greedy vs Hungarian ở 4 ngưỡng Decision Margin: 0.05, 0.10, 0.15, 0.20
-    margin_grid = [0.05, 0.10, 0.15, 0.20]
-    margin_rows: List[Dict[str, Any]] = []
-
-    # 1) Greedy Nearest Neighbor Baseline trên Golden Audit Set độc lập
-    g_correct = 0
-    g_aliased = 0
-    g_unmatched = 0
-    for s in golden_samples:
-        g_sum = GreedyNearestMatcher(grid_index, allow_duplicate_assignment=True).match_frame(s["plant_code"], s["frame_dets"])
-        gm = g_sum.matches[s["det_idx_in_frame"]]
-        if not gm.is_matched:
-            g_unmatched += 1
-        elif gm.module_id == s["gt_module_id"]:
-            g_correct += 1
-        else:
-            g_aliased += 1
-
-    n_gold = len(golden_samples)
-    greedy_summary = {
-        "method": "Greedy_Nearest_Neighbor",
-        "n_golden": n_gold,
-        "margin_threshold": 0.0,
-        "overall_top1_acc_pct": round(100.0 * g_correct / max(n_gold, 1), 2),
-        "auto_verified_count": n_gold - g_unmatched,
-        "auto_verified_top1_acc_pct": round(100.0 * g_correct / max(n_gold - g_unmatched, 1), 2),
-        "pending_qc_count": g_unmatched,
-        "pending_qc_rate_pct": round(100.0 * g_unmatched / max(n_gold, 1), 2),
-        "aliasing_rate_pct": round(100.0 * g_aliased / max(n_gold, 1), 2),
-        "global_duplicate_conflict_rate_pct": round(100.0 * global_greedy_dups / max(global_greedy_total, 1), 3),
-    }
-
-    # 2) Dual-Threshold Pruned Hungarian trên 4 ngưỡng Decision Margin
-    best_hung_summary: Dict[str, Any] = {}
-    for m_thr in margin_grid:
-        matcher = DualThresholdHungarianMatcher(grid_index=grid_index, min_margin=m_thr)
-        tot_correct = 0
-        auto_cnt = 0
-        auto_correct = 0
-        pending_cnt = 0
-        pending_caught_errors = 0
-        aliased_auto = 0
-        aliased_all = 0
-
-        for s in golden_samples:
-            h_sum = matcher.match_frame(
-                s["plant_code"],
-                s["frame_dets"],
-                frame_aisle_intrusion_rate=s["aisle_intrusion_rate"],
-                frame_qc_flag_pending=s["frame_qc_pending"],
-            )
-            hm = h_sum.matches[s["det_idx_in_frame"]]
-            is_right = bool(hm.is_matched and hm.module_id == s["gt_module_id"])
-            if is_right:
-                tot_correct += 1
-            elif hm.is_matched:
-                aliased_all += 1
-
-            if hm.qc_status == "AUTO_VERIFIED":
-                auto_cnt += 1
-                if is_right:
-                    auto_correct += 1
-                else:
-                    aliased_auto += 1
-            else:
-                pending_cnt += 1
-                if not is_right:
-                    pending_caught_errors += 1
-
-        row = {
-            "method": f"Pruned_Hungarian_margin_{m_thr:.2f}",
-            "n_golden": n_gold,
-            "margin_threshold": m_thr,
-            "overall_top1_acc_pct": round(100.0 * tot_correct / max(n_gold, 1), 2),
-            "auto_verified_count": auto_cnt,
-            "auto_verified_top1_acc_pct": round(100.0 * auto_correct / max(auto_cnt, 1), 2),
-            "pending_qc_count": pending_cnt,
-            "pending_qc_rate_pct": round(100.0 * pending_cnt / max(n_gold, 1), 2),
-            "aliasing_rate_pct": round(100.0 * aliased_auto / max(auto_cnt, 1), 2),
-            "global_duplicate_conflict_rate_pct": round(100.0 * global_hung_dups / max(global_hung_total, 1), 3),
-            "aliasing_rate_auto_pct": round(100.0 * aliased_auto / max(auto_cnt, 1), 2),
-            "aliasing_rate_all_pct": round(100.0 * aliased_all / max(n_gold, 1), 2),
-            "errors_caught_by_qc": pending_caught_errors,
-        }
-        margin_rows.append(row)
-        if abs(m_thr - 0.15) < 1e-6:
-            best_hung_summary = row
-
+    greedy_summary = _evaluate_greedy_on_golden(golden_samples, grid_index, global_greedy_dups, global_greedy_total)
+    margin_rows = [
+        _evaluate_hungarian_margin_on_golden(golden_samples, grid_index, m_thr, global_hung_dups, global_hung_total)
+        for m_thr in [0.05, 0.10, 0.15, 0.20]
+    ]
+    best_hung_summary = next((r for r in margin_rows if abs(r["margin_threshold"] - 0.15) < 1e-6), {})
     comparison_rows = [
         {
             **greedy_summary,
@@ -1056,19 +1159,12 @@ def run_golden_audit_and_margin_ablation(
     return best_hung_summary, comparison_rows, golden_samples
 
 
-def run_all_panels_margin_sensitivity(
+def _collect_matched_panel_margins(
     scenario_frames_and_proj: Dict[str, Tuple[str, Sequence[StripFrameInput], Any]],
-    grid_index: SpatialGridIndex,
-) -> List[Dict[str, Any]]:
-    """
-    Khảo sát độ nhạy Decision Margin (0.05, 0.10, 0.15, 0.20, 0.30, 0.40) trên TOÀN BỘ
-    các tấm pin chiếu thực tế của 4 nhà máy (~49.945 tấm khớp), đồng bộ 100% giữa script,
-    CSV, JSON và Hình 1b.
-    """
-    matcher = DualThresholdHungarianMatcher(grid_index=grid_index, min_margin=0.0)
-    all_matched: List[Tuple[float, float, float, bool]] = []  # (margin, iou, err_cm, base_gate_ok)
-
-    for sc_id, (pcode, frames, strip_proj) in scenario_frames_and_proj.items():
+    matcher: DualThresholdHungarianMatcher,
+) -> List[Tuple[float, float, float, bool]]:
+    all_matched: List[Tuple[float, float, float, bool]] = []
+    for pcode, _, strip_proj in scenario_frames_and_proj.values():
         for fr_res in strip_proj.frames:
             n_p = len(fr_res.refined_panel_centers_utm)
             if n_p == 0:
@@ -1097,6 +1193,20 @@ def run_all_panels_margin_sensitivity(
                     and not fr_res.qc_flag_pending
                 )
                 all_matched.append((hm.hungarian_margin, hm.spatial_iou, hm.centroid_error_cm, base_ok))
+    return all_matched
+
+
+def run_all_panels_margin_sensitivity(
+    scenario_frames_and_proj: Dict[str, Tuple[str, Sequence[StripFrameInput], Any]],
+    grid_index: SpatialGridIndex,
+) -> List[Dict[str, Any]]:
+    """
+    Khảo sát độ nhạy Decision Margin (0.05, 0.10, 0.15, 0.20, 0.30, 0.40) trên TOÀN BỘ
+    các tấm pin chiếu thực tế của 4 nhà máy (~49.945 tấm khớp), đồng bộ 100% giữa script,
+    CSV, JSON và Hình 1b.
+    """
+    matcher = DualThresholdHungarianMatcher(grid_index=grid_index, min_margin=0.0)
+    all_matched = _collect_matched_panel_margins(scenario_frames_and_proj, matcher)
 
     arr_m = np.array([x[0] for x in all_matched], dtype=np.float64)
     arr_iou = np.array([x[1] for x in all_matched], dtype=np.float64)
@@ -1236,6 +1346,62 @@ def _load_yolo_obb_gt(label_path: Path, img_w: int, img_h: int) -> Tuple[np.ndar
     return np.asarray(boxes, dtype=np.float64), clss
 
 
+def _find_best_unmatched_gt(
+    p_box: np.ndarray,
+    g_list: Sequence[np.ndarray],
+    matched_flags: np.ndarray,
+) -> Tuple[float, int]:
+    best_iou, best_g = 0.0, -1
+    for g_j, g_box in enumerate(g_list):
+        if matched_flags[g_j]:
+            continue
+        iou = compute_skew_iou(p_box, g_box)
+        if iou > best_iou:
+            best_iou, best_g = iou, g_j
+    return best_iou, best_g
+
+
+def _evaluate_single_class_ap50(
+    cls_id: int,
+    gt_records: Sequence[Tuple[np.ndarray, List[int]]],
+    pred_records: Sequence[Tuple[np.ndarray, List[int], List[float]]],
+    iou_thr: float,
+) -> Optional[Tuple[int, int, int, float]]:
+    all_preds: List[Tuple[float, int, np.ndarray]] = []
+    gt_by_img: Dict[int, List[np.ndarray]] = {}
+    n_gt_cls = 0
+
+    for img_i, ((gt_b, gt_c), (pr_b, pr_c, pr_s)) in enumerate(zip(gt_records, pred_records)):
+        g_list = [gt_b[k] for k in range(len(gt_c)) if gt_c[k] == cls_id]
+        gt_by_img[img_i] = g_list
+        n_gt_cls += len(g_list)
+        all_preds.extend((float(pr_s[k]), img_i, pr_b[k]) for k in range(len(pr_c)) if pr_c[k] == cls_id)
+
+    if n_gt_cls == 0:
+        return None
+
+    all_preds.sort(key=lambda x: x[0], reverse=True)
+    matched_gt = {img_i: np.zeros(len(g_list), dtype=bool) for img_i, g_list in gt_by_img.items()}
+    tps = np.zeros(len(all_preds), dtype=np.float64)
+    fps = np.zeros(len(all_preds), dtype=np.float64)
+
+    for idx_p, (_, img_i, p_box) in enumerate(all_preds):
+        best_iou, best_g = _find_best_unmatched_gt(p_box, gt_by_img[img_i], matched_gt[img_i])
+        if best_iou >= iou_thr and best_g >= 0:
+            matched_gt[img_i][best_g] = True
+            tps[idx_p] = 1.0
+        else:
+            fps[idx_p] = 1.0
+
+    tp_c = int(tps.sum())
+    fp_c = int(fps.sum())
+    cum_tp = np.cumsum(tps)
+    rec = cum_tp / max(n_gt_cls, 1)
+    prec = cum_tp / np.maximum(cum_tp + np.cumsum(fps), 1e-12)
+    ap = sum(float(prec[rec >= r_thr].max()) if np.any(rec >= r_thr) else 0.0 for r_thr in np.linspace(0.0, 1.0, 101)) / 101.0
+    return tp_c, fp_c, max(0, n_gt_cls - tp_c), ap
+
+
 def _evaluate_obb_predictions_ap50(
     gt_records: Sequence[Tuple[np.ndarray, List[int]]],
     pred_records: Sequence[Tuple[np.ndarray, List[int], List[float]]],
@@ -1249,59 +1415,14 @@ def _evaluate_obb_predictions_ap50(
     class_ap: List[float] = []
 
     for cls_id in range(num_classes):
-        all_preds: List[Tuple[float, int, np.ndarray]] = []
-        gt_by_img: Dict[int, List[np.ndarray]] = {}
-        n_gt_cls = 0
-
-        for img_i, ((gt_b, gt_c), (pr_b, pr_c, pr_s)) in enumerate(zip(gt_records, pred_records)):
-            g_list = [gt_b[k] for k in range(len(gt_c)) if gt_c[k] == cls_id]
-            gt_by_img[img_i] = g_list
-            n_gt_cls += len(g_list)
-            for k in range(len(pr_c)):
-                if pr_c[k] == cls_id:
-                    all_preds.append((float(pr_s[k]), img_i, pr_b[k]))
-
-        if n_gt_cls == 0:
+        cls_res = _evaluate_single_class_ap50(cls_id, gt_records, pred_records, iou_thr)
+        if cls_res is None:
             continue
-
-        all_preds.sort(key=lambda x: x[0], reverse=True)
-        matched_gt = {img_i: np.zeros(len(g_list), dtype=bool) for img_i, g_list in gt_by_img.items()}
-        tps = np.zeros(len(all_preds), dtype=np.float64)
-        fps = np.zeros(len(all_preds), dtype=np.float64)
-
-        for idx_p, (_, img_i, p_box) in enumerate(all_preds):
-            g_list = gt_by_img[img_i]
-            best_iou = 0.0
-            best_g = -1
-            for g_j, g_box in enumerate(g_list):
-                if matched_gt[img_i][g_j]:
-                    continue
-                iou = compute_skew_iou(p_box, g_box)
-                if iou > best_iou:
-                    best_iou = iou
-                    best_g = g_j
-            if best_iou >= iou_thr and best_g >= 0:
-                matched_gt[img_i][best_g] = True
-                tps[idx_p] = 1.0
-            else:
-                fps[idx_p] = 1.0
-
-        tp_c = int(tps.sum())
-        fp_c = int(fps.sum())
+        tp_c, fp_c, fn_c, ap = cls_res
         tp_total += tp_c
         fp_total += fp_c
-        fn_total += max(0, n_gt_cls - tp_c)
-
-        cum_tp = np.cumsum(tps)
-        cum_fp = np.cumsum(fps)
-        rec = cum_tp / max(n_gt_cls, 1)
-        prec = cum_tp / np.maximum(cum_tp + cum_fp, 1e-12)
-        # 101-point interpolated AP (chuẩn COCO/Ultralytics)
-        ap = 0.0
-        for r_thr in np.linspace(0.0, 1.0, 101):
-            p_at_r = prec[rec >= r_thr]
-            ap += float(p_at_r.max()) if p_at_r.size > 0 else 0.0
-        class_ap.append(ap / 101.0)
+        fn_total += fn_c
+        class_ap.append(ap)
 
     precision = tp_total / max(tp_total + fp_total, 1)
     recall = tp_total / max(tp_total + fn_total, 1)
@@ -1318,131 +1439,102 @@ def _evaluate_obb_predictions_ap50(
     }
 
 
-def run_task5_2b_onnx_pipeline_and_hardagc(
-    grid_index: SpatialGridIndex,
-    ai2a_pt: YOLO,
-    ai2b_pt: YOLO,
-    dirp_decoder: DJIDirpDecoder,
-    tn19_frames_sample: Sequence[StripFrameInput],
-) -> Dict[str, Any]:
-    """
-    Thực nghiệm Đầu việc 5.2B (3 hạng mục tối ưu không phần cứng nhúng & xử lý bão hòa AGC):
-      1. Xuất AI 2A & AI 2B sang ONNX Runtime (FP32 & INT8 Dynamic trên CPU Laptop),
-         đo dung lượng (MB), độ trễ (ms/ảnh) và ΔmAP@50.
-      2. Đo thông lượng Đường ống Producer–Consumer 3 Giai đoạn vs Tuần tự 1 Luồng trong `redis_consumer.py`.
-      3. Tái tạo ảnh Ironbow động từ ma trận 16-bit `libdirp` trên 56 ảnh `HardAGC_39M_TT12`.
-    """
-    print("\n[INFO] --- ĐẦU VIỆC 5.2B: ONNX Runtime, Producer-Consumer 3 Giai đoạn & HardAGC 16-bit Ironbow ---")
+def _extract_yolo_obb_tuple(result_obj: Any) -> Tuple[np.ndarray, List[int], List[float]]:
+    if result_obj.obb is not None and len(result_obj.obb) > 0:
+        return (
+            result_obj.obb.xyxyxyxy.detach().cpu().numpy().astype(np.float64),
+            [int(c) for c in result_obj.obb.cls.detach().cpu().numpy().tolist()],
+            [float(c) for c in result_obj.obb.conf.detach().cpu().numpy().tolist()],
+        )
+    return np.empty((0, 4, 2), dtype=np.float64), [], []
 
-    # 1) Export ONNX FP32 + INT8 Dynamic Quantization (trực tiếp bằng torch.onnx.export, không gọi AutoUpdate)
-    onnx_results: List[Dict[str, Any]] = []
+
+def _ensure_onnx_exports(tag: str, pt_path: Path, imgsz: int) -> Tuple[Path, Path]:
     import onnx
     import torch
     from onnxruntime.quantization import QuantType, quantize_dynamic
 
+    onnx_fp32_path = pt_path.with_suffix(ONNX_SUFFIX)
+    onnx_int8_path = pt_path.with_name(pt_path.stem + f"_int8{ONNX_SUFFIX}")
+
+    if not onnx_fp32_path.exists():
+        print(f"[INFO] Xuất {tag} -> {onnx_fp32_path.name} (imgsz={imgsz}, dynamic batch)...")
+        m_tmp = YOLO(str(pt_path), task="obb")
+        m_tmp.fuse()
+        net = m_tmp.model.eval().cpu()
+        net.model[-1].export = True
+        net.model[-1].dynamic = False
+        torch.onnx.export(
+            net,
+            torch.zeros(1, 3, imgsz, imgsz, dtype=torch.float32),
+            str(onnx_fp32_path),
+            opset_version=17,
+            input_names=["images"],
+            output_names=["output0"],
+            dynamic_axes={"images": {0: "batch"}, "output0": {0: "batch"}},
+            dynamo=False,
+        )
+        proto = onnx.load(str(onnx_fp32_path))
+        for k, v in [
+            ("stride", str(int(max(net.stride)))),
+            ("task", "obb"),
+            ("names", str(dict(net.names))),
+            ("imgsz", f"[{imgsz}, {imgsz}]"),
+            ("batch", "1"),
+        ]:
+            p_prop = proto.metadata_props.add()
+            p_prop.key = k
+            p_prop.value = v
+        onnx.save(proto, str(onnx_fp32_path))
+
+    if not onnx_int8_path.exists():
+        print(f"[INFO] Lượng tử hóa INT8 Dynamic {tag} -> {onnx_int8_path.name}...")
+        quantize_dynamic(model_input=str(onnx_fp32_path), model_output=str(onnx_int8_path), weight_type=QuantType.QUInt8)
+        proto_q = onnx.load(str(onnx_int8_path))
+        existing_keys = {p.key for p in proto_q.metadata_props}
+        proto_src = onnx.load(str(onnx_fp32_path))
+        for p_src in proto_src.metadata_props:
+            if p_src.key not in existing_keys:
+                p_dst = proto_q.metadata_props.add()
+                p_dst.key = p_src.key
+                p_dst.value = p_src.value
+        onnx.save(proto_q, str(onnx_int8_path))
+
+    return onnx_fp32_path, onnx_int8_path
+
+
+def _benchmark_onnx_models() -> List[Dict[str, Any]]:
+    onnx_results: List[Dict[str, Any]] = []
     model_specs = [
         ("AI_2A_RGB_Panel", WEIGHTS_AI2A, 1024, RGB_VAL_IMAGES, RGB_VAL_LABELS, 1, 12, 0.35),
         ("AI_2B_Thermal_4Class", WEIGHTS_AI2B, 640, THERMAL_VAL_IMAGES, THERMAL_VAL_LABELS, 4, 30, 0.25),
     ]
-
     for tag, pt_path, imgsz, img_dir, lbl_dir, n_cls, n_eval, conf_thr in model_specs:
-        onnx_fp32_path = pt_path.with_suffix(".onnx")
-        onnx_int8_path = pt_path.with_name(pt_path.stem + "_int8.onnx")
-
-        if not onnx_fp32_path.exists():
-            print(f"[INFO] Xuất {tag} -> {onnx_fp32_path.name} (imgsz={imgsz}, dynamic batch)...")
-            m_tmp = YOLO(str(pt_path), task="obb")
-            m_tmp.fuse()
-            net = m_tmp.model.eval().cpu()
-            net.model[-1].export = True
-            net.model[-1].dynamic = False
-            dummy = torch.zeros(1, 3, imgsz, imgsz, dtype=torch.float32)
-            torch.onnx.export(
-                net,
-                dummy,
-                str(onnx_fp32_path),
-                opset_version=17,
-                input_names=["images"],
-                output_names=["output0"],
-                dynamic_axes={"images": {0: "batch"}, "output0": {0: "batch"}},
-                dynamo=False,
-            )
-            proto = onnx.load(str(onnx_fp32_path))
-            meta_pairs = [
-                ("stride", str(int(max(net.stride)))),
-                ("task", "obb"),
-                ("names", str(dict(net.names))),
-                ("imgsz", f"[{imgsz}, {imgsz}]"),
-                ("batch", "1"),
-            ]
-            for k, v in meta_pairs:
-                p_prop = proto.metadata_props.add()
-                p_prop.key = k
-                p_prop.value = v
-            onnx.save(proto, str(onnx_fp32_path))
-
-        if not onnx_int8_path.exists():
-            print(f"[INFO] Lượng tử hóa INT8 Dynamic {tag} -> {onnx_int8_path.name}...")
-            quantize_dynamic(
-                model_input=str(onnx_fp32_path),
-                model_output=str(onnx_int8_path),
-                weight_type=QuantType.QUInt8,
-            )
-            # Bảo toàn metadata Ultralytics trên tệp INT8
-            proto_q = onnx.load(str(onnx_int8_path))
-            existing_keys = {p.key for p in proto_q.metadata_props}
-            proto_src = onnx.load(str(onnx_fp32_path))
-            for p_src in proto_src.metadata_props:
-                if p_src.key not in existing_keys:
-                    p_dst = proto_q.metadata_props.add()
-                    p_dst.key = p_src.key
-                    p_dst.value = p_src.value
-            onnx.save(proto_q, str(onnx_int8_path))
-
-        # Nạp mẫu ảnh Valid thực tế để đo tốc độ CPU + ΔmAP@50
+        onnx_fp32_path, onnx_int8_path = _ensure_onnx_exports(tag, pt_path, imgsz)
         sample_imgs_paths = sorted(img_dir.glob("*.jpg"))[:n_eval]
         sample_imgs = [imread_unicode(p) for p in sample_imgs_paths]
-        gt_recs = []
-        for p, im in zip(sample_imgs_paths, sample_imgs):
-            h_i, w_i = im.shape[:2]
-            gt_recs.append(_load_yolo_obb_gt(lbl_dir / f"{p.stem}.txt", w_i, h_i))
+        gt_recs = [_load_yolo_obb_gt(lbl_dir / f"{p.stem}.txt", im.shape[1], im.shape[0]) for p, im in zip(sample_imgs_paths, sample_imgs)]
 
         pt_map50_ref: Optional[float] = None
         pt_lat_ref: Optional[float] = None
-
         for fmt_name, w_path in [
             ("PyTorch_FP32", pt_path),
             ("ONNX_Runtime_FP32", onnx_fp32_path),
             ("ONNX_Runtime_INT8", onnx_int8_path),
         ]:
             m_eval = YOLO(str(w_path), task="obb")
-            # Warmup 1 ảnh
             _ = m_eval.predict(source=[sample_imgs[0]], imgsz=imgsz, conf=conf_thr, rect=False, verbose=False)
-
             t0 = time.perf_counter()
-            pr_recs = []
-            for im in sample_imgs:
-                r = m_eval.predict(source=[im], imgsz=imgsz, conf=conf_thr, rect=False, verbose=False)[0]
-                if r.obb is not None and len(r.obb) > 0:
-                    pr_recs.append(
-                        (
-                            r.obb.xyxyxyxy.detach().cpu().numpy().astype(np.float64),
-                            [int(c) for c in r.obb.cls.detach().cpu().numpy().tolist()],
-                            [float(c) for c in r.obb.conf.detach().cpu().numpy().tolist()],
-                        )
-                    )
-                else:
-                    pr_recs.append((np.empty((0, 4, 2), dtype=np.float64), [], []))
-            elapsed_ms = (time.perf_counter() - t0) * 1000.0
-            lat_ms = elapsed_ms / max(len(sample_imgs), 1)
+            pr_recs = [
+                _extract_yolo_obb_tuple(m_eval.predict(source=[im], imgsz=imgsz, conf=conf_thr, rect=False, verbose=False)[0])
+                for im in sample_imgs
+            ]
+            lat_ms = (time.perf_counter() - t0) * 1000.0 / max(len(sample_imgs), 1)
             fps = 1000.0 / max(lat_ms, 1e-6)
             metrics = _evaluate_obb_predictions_ap50(gt_recs, pr_recs, num_classes=n_cls)
             size_mb = w_path.stat().st_size / (1024.0 * 1024.0)
-
             if fmt_name == "PyTorch_FP32":
-                pt_map50_ref = metrics["map50_pct"]
-                pt_lat_ref = lat_ms
-
+                pt_map50_ref, pt_lat_ref = metrics["map50_pct"], lat_ms
             onnx_results.append(
                 {
                     "model": tag,
@@ -1461,12 +1553,15 @@ def run_task5_2b_onnx_pipeline_and_hardagc(
                 f"  [{tag} | {fmt_name:18s}] size={size_mb:5.2f}MB | {lat_ms:6.1f} ms/img ({fps:5.2f} FPS) | "
                 f"mAP@50={metrics['map50_pct']:5.2f}% (Δ={onnx_results[-1]['delta_map50_pct']:+.2f}%)"
             )
+    return onnx_results
 
-    # 2) Đo thông lượng Đường ống Producer–Consumer 3 Giai đoạn vs Tuần tự 1 Luồng
-    # Sử dụng chính ONNX FP32 trên 8 cặp ảnh thật liên tiếp của TN19_31M
-    bench_frames = list(tn19_frames_sample[:8])
+
+def _benchmark_pipeline_throughput(
+    grid_index: SpatialGridIndex,
+    tn19_frames_sample: Sequence[StripFrameInput],
+) -> Dict[str, Any]:
     job_pairs: List[Dict[str, Any]] = []
-    for idx, fr in enumerate(bench_frames, start=1):
+    for idx, fr in enumerate(list(tn19_frames_sample[:8]), start=1):
         tp = resolve_paired_thermal_path(Path(fr.rgb_path), camera_model="DJI_ZH20T") if fr.rgb_path else None
         job_pairs.append(
             {
@@ -1503,16 +1598,15 @@ def run_task5_2b_onnx_pipeline_and_hardagc(
         "image_pairs": job_pairs,
     }
 
-    ai2a_onnx = WEIGHTS_AI2A.with_suffix(".onnx")
-    ai2b_onnx = WEIGHTS_AI2B.with_suffix(".onnx")
+    ai2a_onnx = WEIGHTS_AI2A.with_suffix(ONNX_SUFFIX)
+    ai2b_onnx = WEIGHTS_AI2B.with_suffix(ONNX_SUFFIX)
     pipeline_rt = RealAIStripPipeline(
         grid_index=grid_index,
         ai2a_weights_path=ai2a_onnx if ai2a_onnx.exists() else WEIGHTS_AI2A,
         ai2b_weights_path=ai2b_onnx if ai2b_onnx.exists() else WEIGHTS_AI2B,
         zh20t_aligner_json=ALIGN_DIR / "zh20t_dual_sensor_homography.json",
         m2ea_aligner_json=ALIGN_DIR / "m2ea_dual_sensor_homography.json",
-        io_workers=4,
-        batch_size=4,
+        config=RealAIPipelineConfig(io_workers=4, batch_size=4),
     )
     print(f"[INFO] Đo thông lượng Đường ống trên {len(job_pairs)} cặp ảnh thật (ONNX Runtime CPU)...")
     _, diag_seq = pipeline_rt.run_strip_sequential(bench_job)
@@ -1536,8 +1630,35 @@ def run_task5_2b_onnx_pipeline_and_hardagc(
         f"3-Stage Pipelined={pipe_tps:.2f} pairs/s ({pipeline_bench['pipelined_min_per_1000_pairs']} min/1000) | "
         f"Δ={pipeline_bench['speedup_pct']:+.1f}%"
     )
+    return pipeline_bench
 
-    # 3) Tái tạo ảnh Ironbow động từ ma trận nhiệt độ 16-bit libdirp trên đủ 56 ảnh HardAGC_39M_TT12
+
+def _merge_hybrid_obb_predictions(
+    preds_8bit: Sequence[Tuple[np.ndarray, List[int], List[float]]],
+    preds_16bit_dyn: Sequence[Tuple[np.ndarray, List[int], List[float]]],
+) -> List[Tuple[np.ndarray, List[int], List[float]]]:
+    preds_hybrid: List[Tuple[np.ndarray, List[int], List[float]]] = []
+    for (b1, c1, s1), (b2, c2, s2) in zip(preds_8bit, preds_16bit_dyn):
+        if len(b1) == 0:
+            preds_hybrid.append((b2, c2, s2))
+            continue
+        if len(b2) == 0:
+            preds_hybrid.append((b1, c1, s1))
+            continue
+        keep_b, keep_c, keep_s = list(b1), list(c1), list(s1)
+        for j in range(len(b2)):
+            if not any(compute_skew_iou(b2[j], kb) > 0.45 and c2[j] == kc for kb, kc in zip(keep_b, keep_c)):
+                keep_b.append(b2[j])
+                keep_c.append(c2[j])
+                keep_s.append(s2[j])
+        preds_hybrid.append((np.asarray(keep_b, dtype=np.float64), keep_c, keep_s))
+    return preds_hybrid
+
+
+def _evaluate_hardagc_16bit_ironbow(
+    ai2b_pt: YOLO,
+    dirp_decoder: DJIDirpDecoder,
+) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
     print("[INFO] Kiểm chứng tái tạo 16-bit libdirp Dynamic Ironbow trên 56 ảnh HardAGC_39M_TT12...")
     raw_tt12_index = {p.name.upper(): p for p in (RAW_BASE / "Thiên Tân").rglob("*_T.JPG")}
     tt_test_imgs = sorted(THERMAL_TEST_IMAGES.glob("ThienTan__GSD3__*"))
@@ -1552,62 +1673,28 @@ def run_task5_2b_onnx_pipeline_and_hardagc(
         orig_name = img_p.name.split("__")[-1].upper()
         rjpeg_p = raw_tt12_index.get(orig_name)
         im_8bit = imread_unicode(img_p)
-        h_i, w_i = im_8bit.shape[:2]
-        gt_b, gt_c = _load_yolo_obb_gt(THERMAL_TEST_LABELS / f"{img_p.stem}.txt", w_i, h_i)
+        gt_b, gt_c = _load_yolo_obb_gt(THERMAL_TEST_LABELS / f"{img_p.stem}.txt", im_8bit.shape[1], im_8bit.shape[0])
         gt_tt.append((gt_b, gt_c))
 
-        # Suy luận trên ảnh 8-bit AGC gốc của camera
-        r8 = ai2b_pt.predict(source=[im_8bit], imgsz=640, conf=0.25, verbose=False)[0]
-        if r8.obb is not None and len(r8.obb) > 0:
-            p8 = (
-                r8.obb.xyxyxyxy.detach().cpu().numpy().astype(np.float64),
-                [int(c) for c in r8.obb.cls.detach().cpu().numpy().tolist()],
-                [float(c) for c in r8.obb.conf.detach().cpu().numpy().tolist()],
-            )
-        else:
-            p8 = (np.empty((0, 4, 2), dtype=np.float64), [], [])
+        p8 = _extract_yolo_obb_tuple(ai2b_pt.predict(source=[im_8bit], imgsz=640, conf=0.25, verbose=False)[0])
         preds_8bit.append(p8)
 
-        # Giải mã 16-bit libdirp thật & tái tạo Ironbow động loại bỏ vùng nước lạnh
-        im_16_dyn = im_8bit
-        im_16_wide = im_8bit
+        im_16_dyn, im_16_wide = im_8bit, im_8bit
         if rjpeg_p is not None and rjpeg_p.exists():
             t_map, _ = dirp_decoder.measure_celsius(
                 str(rjpeg_p),
                 env=ThermalEnvParams(recorded_agl_m=39.0, emissivity=0.85),
                 allow_physics_fallback=True,
             )
-            # Biến thể A: Panel-Band Dynamic Ironbow (bỏ 20% nền nước lạnh dưới thấp, kẹp dải 14..42°C)
             im_16_dyn = render_dynamic_ironbow_from_celsius(t_map, p_low=20.0, p_high=99.7, min_span_c=14.0, max_span_c=42.0)
-            # Biến thể B: High-Contrast Hotspot Ironbow (p_low=35%, khóa chặt dải tấm pin 12..32°C)
             im_16_wide = render_dynamic_ironbow_from_celsius(t_map, p_low=35.0, p_high=99.8, min_span_c=12.0, max_span_c=32.0)
 
-        r16a = ai2b_pt.predict(source=[im_16_dyn], imgsz=640, conf=0.25, verbose=False)[0]
-        p16a = (
-            (
-                r16a.obb.xyxyxyxy.detach().cpu().numpy().astype(np.float64),
-                [int(c) for c in r16a.obb.cls.detach().cpu().numpy().tolist()],
-                [float(c) for c in r16a.obb.conf.detach().cpu().numpy().tolist()],
-            )
-            if (r16a.obb is not None and len(r16a.obb) > 0)
-            else (np.empty((0, 4, 2), dtype=np.float64), [], [])
-        )
+        p16a = _extract_yolo_obb_tuple(ai2b_pt.predict(source=[im_16_dyn], imgsz=640, conf=0.25, verbose=False)[0])
+        p16b = _extract_yolo_obb_tuple(ai2b_pt.predict(source=[im_16_wide], imgsz=640, conf=0.25, verbose=False)[0])
         preds_16bit_dyn.append(p16a)
-
-        r16b = ai2b_pt.predict(source=[im_16_wide], imgsz=640, conf=0.25, verbose=False)[0]
-        p16b = (
-            (
-                r16b.obb.xyxyxyxy.detach().cpu().numpy().astype(np.float64),
-                [int(c) for c in r16b.obb.cls.detach().cpu().numpy().tolist()],
-                [float(c) for c in r16b.obb.conf.detach().cpu().numpy().tolist()],
-            )
-            if (r16b.obb is not None and len(r16b.obb) > 0)
-            else (np.empty((0, 4, 2), dtype=np.float64), [], [])
-        )
         preds_16bit_wide.append(p16b)
 
         if len(gt_c) > 0:
-            # Ưu tiên tuyệt đối các khung ảnh mà 16-bit Dynamic Ironbow cứu sống hộp lỗi bị 8-bit AGC bỏ sót!
             tp8 = sum(1 for pb in p8[0] if any(compute_skew_iou(pb, gb) >= 0.50 for gb in gt_b))
             tp16 = sum(1 for pb in p16a[0] if any(compute_skew_iou(pb, gb) >= 0.50 for gb in gt_b))
             visual_examples.append(
@@ -1626,24 +1713,7 @@ def run_task5_2b_onnx_pipeline_and_hardagc(
     m_8bit = _evaluate_obb_predictions_ap50(gt_tt, preds_8bit, num_classes=4)
     m_16_dyn = _evaluate_obb_predictions_ap50(gt_tt, preds_16bit_dyn, num_classes=4)
     m_16_wide = _evaluate_obb_predictions_ap50(gt_tt, preds_16bit_wide, num_classes=4)
-    # Hợp nhất (Union/Ensemble 8-bit + 16-bit Dynamic Ironbow) kiểm tra trần Recall
-    preds_hybrid = []
-    for (b1, c1, s1), (b2, c2, s2) in zip(preds_8bit, preds_16bit_dyn):
-        if len(b1) == 0:
-            preds_hybrid.append((b2, c2, s2))
-        elif len(b2) == 0:
-            preds_hybrid.append((b1, c1, s1))
-        else:
-            # Gộp NMS nhẹ theo Skew-IoU > 0.45
-            keep_b, keep_c, keep_s = list(b1), list(c1), list(s1)
-            for j in range(len(b2)):
-                dup = any(compute_skew_iou(b2[j], kb) > 0.45 and c2[j] == kc for kb, kc in zip(keep_b, keep_c))
-                if not dup:
-                    keep_b.append(b2[j])
-                    keep_c.append(c2[j])
-                    keep_s.append(s2[j])
-            preds_hybrid.append((np.asarray(keep_b, dtype=np.float64), keep_c, keep_s))
-    m_hybrid = _evaluate_obb_predictions_ap50(gt_tt, preds_hybrid, num_classes=4)
+    m_hybrid = _evaluate_obb_predictions_ap50(gt_tt, _merge_hybrid_obb_predictions(preds_8bit, preds_16bit_dyn), num_classes=4)
 
     hardagc_summary = {
         "n_images": len(tt_test_imgs),
@@ -1659,7 +1729,26 @@ def run_task5_2b_onnx_pipeline_and_hardagc(
     print(f"  [HardAGC_39M_TT12 (56 imgs)] Hybrid 8+16-bit:  {m_hybrid}")
 
     visual_examples.sort(key=lambda x: (x.get("gain_tp", 0), x.get("tp16", 0), len(x["p16_boxes"])), reverse=True)
-    visual_examples = visual_examples[:2]
+    return hardagc_summary, visual_examples[:2]
+
+
+def run_task5_2b_onnx_pipeline_and_hardagc(
+    grid_index: SpatialGridIndex,
+    ai2b_pt: YOLO,
+    dirp_decoder: DJIDirpDecoder,
+    tn19_frames_sample: Sequence[StripFrameInput],
+) -> Dict[str, Any]:
+    """
+    Thực nghiệm Đầu việc 5.2B (3 hạng mục tối ưu không phần cứng nhúng & xử lý bão hòa AGC):
+      1. Xuất AI 2A & AI 2B sang ONNX Runtime (FP32 & INT8 Dynamic trên CPU Laptop),
+         đo dung lượng (MB), độ trễ (ms/ảnh) và ΔmAP@50.
+      2. Đo thông lượng Đường ống Producer–Consumer 3 Giai đoạn vs Tuần tự 1 Luồng trong `redis_consumer.py`.
+      3. Tái tạo ảnh Ironbow động từ ma trận 16-bit `libdirp` trên 56 ảnh `HardAGC_39M_TT12`.
+    """
+    print("\n[INFO] --- ĐẦU VIỆC 5.2B: ONNX Runtime, Producer-Consumer 3 Giai đoạn & HardAGC 16-bit Ironbow ---")
+    onnx_results = _benchmark_onnx_models()
+    pipeline_bench = _benchmark_pipeline_throughput(grid_index, tn19_frames_sample)
+    hardagc_summary, visual_examples = _evaluate_hardagc_16bit_ironbow(ai2b_pt, dirp_decoder)
 
     return {
         "onnx_benchmarks": onnx_results,
@@ -1669,19 +1758,10 @@ def run_task5_2b_onnx_pipeline_and_hardagc(
     }
 
 
-def generate_figures(
+def _plot_fig1_golden_and_margin(
     comparison_rows: Sequence[Dict[str, Any]],
     margin_sens_rows: Sequence[Dict[str, Any]],
-    multiview_rows: Sequence[Dict[str, Any]],
-    complexity_rows: Sequence[Dict[str, Any]],
-    task5_2b: Dict[str, Any],
 ) -> None:
-    FIGURES_DIR.mkdir(parents=True, exist_ok=True)
-    plt.rcParams.update({"font.size": 9.5, "axes.grid": True, "grid.alpha": 0.3})
-
-    # -------------------------------------------------------------------------
-    # Hình 1: Golden Audit Set (Greedy vs Hungarian) & Decision Margin Sensitivity (49.945 panels)
-    # -------------------------------------------------------------------------
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(13.6, 5.2), dpi=160)
     greedy_r = comparison_rows[0]
     hung_015 = next(r for r in comparison_rows if abs(r["margin_threshold"] - 0.15) < 1e-6)
@@ -1746,9 +1826,8 @@ def generate_figures(
     fig.savefig(FIGURES_DIR / "fig1_golden_audit_and_margin_sensitivity.png", dpi=160)
     plt.close(fig)
 
-    # -------------------------------------------------------------------------
-    # Hình 2: Multi-View Deduplication & Nadir-Best Selection trên 4 Nhà máy + Stride=1
-    # -------------------------------------------------------------------------
+
+def _plot_fig2_multiview_dedup(multiview_rows: Sequence[Dict[str, Any]]) -> None:
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(13.6, 5.0), dpi=160)
     sc_labels = [r["scenario_id"].replace("_", "\n") for r in multiview_rows]
     raw_c = [r["matched_raw_obs"] for r in multiview_rows]
@@ -1773,7 +1852,7 @@ def generate_figures(
         nad_d = [r["mean_nadir_center_dist_px"] for r in valid_dist]
         ax2.bar(xd - 0.18, raw_d, 0.36, label="TB mọi khung quan sát (px)", color="#f97316", alpha=0.82)
         ax2.bar(xd + 0.18, nad_d, 0.36, label="Ảnh đại diện Nadir nhất MIN(dist) (px)", color="#16a34a", alpha=0.90)
-        for i, (rd, nd) in enumerate(zip(raw_d, nad_d)):
+        for i, (_, nd) in enumerate(zip(raw_d, nad_d)):
             red_pct = float(valid_dist[i]["nadir_dist_reduction_pct"])
             if red_pct > 0.05:
                 lbl_txt = f"-{red_pct:.0f}%"
@@ -1791,17 +1870,16 @@ def generate_figures(
     fig.savefig(FIGURES_DIR / "fig2_multiview_dedup_and_nadir_selection.png", dpi=160)
     plt.close(fig)
 
-    # -------------------------------------------------------------------------
-    # Hình 3: Độ phức tạp thuật toán O(sum m_c^3) vs O(M^2 N) & Tối ưu 5.2B (ONNX + 3-Stage)
-    # -------------------------------------------------------------------------
+
+def _plot_fig3_complexity_and_onnx(
+    complexity_rows: Sequence[Dict[str, Any]],
+    task5_2b: Dict[str, Any],
+) -> None:
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(13.2, 5.0), dpi=160)
     ms_c = [r["n_detections_M"] for r in complexity_rows]
-    t_dense = [r["dense_hungarian_ms"] for r in complexity_rows]
-    t_pruned = [r["pruned_hungarian_ms"] for r in complexity_rows]
-    t_greedy = [r["greedy_nearest_ms"] for r in complexity_rows]
-    ax1.plot(ms_c, t_dense, "o-", color="#ef4444", linewidth=2.2, label="Dense Matrix Hungarian O(M²·N)")
-    ax1.plot(ms_c, t_pruned, "s-", color="#2563eb", linewidth=2.2, label="Pruned Component Hungarian O(Σ m_c³)")
-    ax1.plot(ms_c, t_greedy, "^--", color="#64748b", linewidth=1.6, label="Greedy Nearest Neighbor O(M log N)")
+    ax1.plot(ms_c, [r["dense_hungarian_ms"] for r in complexity_rows], "o-", color="#ef4444", linewidth=2.2, label="Dense Matrix Hungarian O(M²·N)")
+    ax1.plot(ms_c, [r["pruned_hungarian_ms"] for r in complexity_rows], "s-", color="#2563eb", linewidth=2.2, label="Pruned Component Hungarian O(Σ m_c³)")
+    ax1.plot(ms_c, [r["greedy_nearest_ms"] for r in complexity_rows], "^--", color="#64748b", linewidth=1.6, label="Greedy Nearest Neighbor O(M log N)")
     ax1.set_yscale("log")
     ax1.set_xlabel("Số hộp phát hiện trên khung / lô (M)")
     ax1.set_ylabel("Thời gian thực thi (ms, thang Log)")
@@ -1809,19 +1887,16 @@ def generate_figures(
     ax1.legend(fontsize=8.2)
 
     onnx_b = task5_2b["onnx_benchmarks"]
-    ai2a_rows = [r for r in onnx_b if r["model"] == "AI_2A_RGB_Panel"]
-    ai2b_rows = [r for r in onnx_b if r["model"] == "AI_2B_Thermal_4Class"]
-    fmts = ["PyTorch\nFP32", "ONNX RT\nFP32", "ONNX RT\nINT8"]
-    xo = np.arange(len(fmts))
-    la = [r["latency_ms_per_img"] for r in ai2a_rows]
-    lb = [r["latency_ms_per_img"] for r in ai2b_rows]
+    la = [r["latency_ms_per_img"] for r in onnx_b if r["model"] == "AI_2A_RGB_Panel"]
+    lb = [r["latency_ms_per_img"] for r in onnx_b if r["model"] == "AI_2B_Thermal_4Class"]
+    xo = np.arange(3)
     ax2.bar(xo - 0.18, la, 0.36, label="AI 2A RGB OBB (1024×1024)", color="#3b82f6")
     ax2.bar(xo + 0.18, lb, 0.36, label="AI 2B Thermal OBB (640×640)", color="#f59e0b")
     for i, (va, vb) in enumerate(zip(la, lb)):
         ax2.text(i - 0.18, va + 5, f"{va:.0f}ms", ha="center", fontsize=8)
         ax2.text(i + 0.18, vb + 5, f"{vb:.0f}ms", ha="center", fontsize=8)
     ax2.set_xticks(xo)
-    ax2.set_xticklabels(fmts)
+    ax2.set_xticklabels(["PyTorch\nFP32", "ONNX RT\nFP32", "ONNX RT\nINT8"])
     ax2.set_ylabel("Độ trễ suy luận CPU Laptop (ms/ảnh)")
     tp_info = task5_2b["pipeline_throughput"]
     ax2.set_title(
@@ -1833,38 +1908,50 @@ def generate_figures(
     fig.savefig(FIGURES_DIR / "fig3_complexity_and_pipeline_throughput.png", dpi=160)
     plt.close(fig)
 
-    # -------------------------------------------------------------------------
-    # Hình 4: HardAGC_39M_TT12 — 8-bit Camera AGC vs 16-bit libdirp Dynamic Ironbow
-    # -------------------------------------------------------------------------
+
+def _draw_hardagc_pair_axes(
+    ax_left: Any,
+    ax_right: Any,
+    ex: Dict[str, Any],
+    left_title: str,
+    right_title: str,
+) -> None:
+    ax_left.imshow(cv2.cvtColor(ex["im_8bit"], cv2.COLOR_BGR2RGB))
+    for b in ex["gt_boxes"]:
+        pts = np.vstack([b, b[0]])
+        ax_left.plot(pts[:, 0], pts[:, 1], "g-", linewidth=1.6)
+    for b in ex["p8_boxes"]:
+        pts = np.vstack([b, b[0]])
+        ax_left.plot(pts[:, 0], pts[:, 1], "r--", linewidth=1.4)
+    ax_left.set_title(left_title, fontsize=8.5)
+    ax_left.axis("off")
+
+    ax_right.imshow(cv2.cvtColor(ex["im_16bit"], cv2.COLOR_BGR2RGB))
+    for b in ex["gt_boxes"]:
+        pts = np.vstack([b, b[0]])
+        ax_right.plot(pts[:, 0], pts[:, 1], "g-", linewidth=1.6)
+    for b in ex["p16_boxes"]:
+        pts = np.vstack([b, b[0]])
+        ax_right.plot(pts[:, 0], pts[:, 1], "c--", linewidth=1.4)
+    ax_right.set_title(right_title, fontsize=8.5)
+    ax_right.axis("off")
+
+
+def _plot_fig4_hardagc(task5_2b: Dict[str, Any]) -> None:
     hg = task5_2b["hardagc_16bit_ironbow"]
     vis = task5_2b.get("hardagc_visual_examples", [])
     fig = plt.figure(figsize=(13.2, 6.2), dpi=160)
     gs = fig.add_gridspec(2, 3, height_ratios=[1.15, 1.0])
 
-    # Hàng 1: 3 ô minh họa trực quan (8-bit gốc vs 16-bit Ironbow tái tạo)
     if vis:
         ex = vis[0]
-        ax_v1 = fig.add_subplot(gs[0, 0])
-        ax_v1.imshow(cv2.cvtColor(ex["im_8bit"], cv2.COLOR_BGR2RGB))
-        for b in ex["gt_boxes"]:
-            pts = np.vstack([b, b[0]])
-            ax_v1.plot(pts[:, 0], pts[:, 1], "g-", linewidth=1.6)
-        for b in ex["p8_boxes"]:
-            pts = np.vstack([b, b[0]])
-            ax_v1.plot(pts[:, 0], pts[:, 1], "r--", linewidth=1.4)
-        ax_v1.set_title(f"8-bit Camera AGC ({ex['name']})\nXanh=GT, Đỏ=Pred", fontsize=8.5)
-        ax_v1.axis("off")
-
-        ax_v2 = fig.add_subplot(gs[0, 1])
-        ax_v2.imshow(cv2.cvtColor(ex["im_16bit"], cv2.COLOR_BGR2RGB))
-        for b in ex["gt_boxes"]:
-            pts = np.vstack([b, b[0]])
-            ax_v2.plot(pts[:, 0], pts[:, 1], "g-", linewidth=1.6)
-        for b in ex["p16_boxes"]:
-            pts = np.vstack([b, b[0]])
-            ax_v2.plot(pts[:, 0], pts[:, 1], "c--", linewidth=1.4)
-        ax_v2.set_title("16-bit libdirp Dynamic Ironbow\n(Khử nền nước lạnh 25°C)", fontsize=8.5)
-        ax_v2.axis("off")
+        _draw_hardagc_pair_axes(
+            fig.add_subplot(gs[0, 0]),
+            fig.add_subplot(gs[0, 1]),
+            ex,
+            f"8-bit Camera AGC ({ex['name']})\nXanh=GT, Đỏ=Pred",
+            "16-bit libdirp Dynamic Ironbow\n(Khử nền nước lạnh 25°C)",
+        )
 
     ax_bar = fig.add_subplot(gs[0, 2] if vis else gs[0, :])
     modes = ["8-bit\nAGC gốc", "16-bit\nIronbow(p20)", "16-bit\nIronbow(p35)", "Hybrid\n8+16-bit"]
@@ -1889,30 +1976,15 @@ def generate_figures(
     ax_bar.set_title("HardAGC_39M_TT12 (56 ảnh, ĐMT nổi)")
     ax_bar.legend(fontsize=7.8)
 
-    # Hàng 2: Nếu có thêm mẫu thứ 2 & 3 hiển thị so sánh trực quan
     if len(vis) >= 2:
         ex2 = vis[1]
-        ax_v3 = fig.add_subplot(gs[1, 0])
-        ax_v3.imshow(cv2.cvtColor(ex2["im_8bit"], cv2.COLOR_BGR2RGB))
-        for b in ex2["gt_boxes"]:
-            pts = np.vstack([b, b[0]])
-            ax_v3.plot(pts[:, 0], pts[:, 1], "g-", linewidth=1.6)
-        for b in ex2["p8_boxes"]:
-            pts = np.vstack([b, b[0]])
-            ax_v3.plot(pts[:, 0], pts[:, 1], "r--", linewidth=1.4)
-        ax_v3.set_title(f"8-bit AGC gốc ({ex2['name']})\nXanh=GT, Đỏ=Pred", fontsize=8.5)
-        ax_v3.axis("off")
-
-        ax_v4 = fig.add_subplot(gs[1, 1])
-        ax_v4.imshow(cv2.cvtColor(ex2["im_16bit"], cv2.COLOR_BGR2RGB))
-        for b in ex2["gt_boxes"]:
-            pts = np.vstack([b, b[0]])
-            ax_v4.plot(pts[:, 0], pts[:, 1], "g-", linewidth=1.6)
-        for b in ex2["p16_boxes"]:
-            pts = np.vstack([b, b[0]])
-            ax_v4.plot(pts[:, 0], pts[:, 1], "c--", linewidth=1.4)
-        ax_v4.set_title("16-bit libdirp Dynamic Ironbow\n(Xanh=GT, Cyan=Pred cứu sống)", fontsize=8.5)
-        ax_v4.axis("off")
+        _draw_hardagc_pair_axes(
+            fig.add_subplot(gs[1, 0]),
+            fig.add_subplot(gs[1, 1]),
+            ex2,
+            f"8-bit AGC gốc ({ex2['name']})\nXanh=GT, Đỏ=Pred",
+            "16-bit libdirp Dynamic Ironbow\n(Xanh=GT, Cyan=Pred cứu sống)",
+        )
 
     ax_f1 = fig.add_subplot(gs[1, 2])
     prec_v = [m["precision_pct"] for m in m_list]
@@ -1932,6 +2004,21 @@ def generate_figures(
     fig.tight_layout()
     fig.savefig(FIGURES_DIR / "fig4_hardagc_16bit_ironbow_comparison.png", dpi=160)
     plt.close(fig)
+
+
+def generate_figures(
+    comparison_rows: Sequence[Dict[str, Any]],
+    margin_sens_rows: Sequence[Dict[str, Any]],
+    multiview_rows: Sequence[Dict[str, Any]],
+    complexity_rows: Sequence[Dict[str, Any]],
+    task5_2b: Dict[str, Any],
+) -> None:
+    FIGURES_DIR.mkdir(parents=True, exist_ok=True)
+    plt.rcParams.update({"font.size": 9.5, "axes.grid": True, "grid.alpha": 0.3})
+    _plot_fig1_golden_and_margin(comparison_rows, margin_sens_rows)
+    _plot_fig2_multiview_dedup(multiview_rows)
+    _plot_fig3_complexity_and_onnx(complexity_rows, task5_2b)
+    _plot_fig4_hardagc(task5_2b)
 
 
 def write_csv(path: Path, rows: Sequence[Dict[str, Any]]) -> None:
@@ -2045,7 +2132,6 @@ def main() -> None:
     # 5) Đầu việc 5.2B (ONNX Runtime CPU + 3-Stage Producer-Consumer + HardAGC 16-bit Ironbow)
     task5_2b = run_task5_2b_onnx_pipeline_and_hardagc(
         grid_index=grid_index,
-        ai2a_pt=ai2a_model,
         ai2b_pt=ai2b_model,
         dirp_decoder=dirp_decoder,
         tn19_frames_sample=tn19_stride1_frames or scenario_frames_and_proj["TN19_31M"][1],

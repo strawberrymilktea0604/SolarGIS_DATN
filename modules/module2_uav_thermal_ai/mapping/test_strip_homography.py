@@ -312,7 +312,7 @@ def test_filter_clean_panel_obbs_and_negative_space_row_recovery() -> None:
     )
     _, diag, _, _, ref_c, _ = refine_frame_hartley_dlt_and_mass_spring(
         frame=frame,
-        A_init_px_to_utm=H_slipped,
+        a_init_px_to_utm=H_slipped,
         grid_index=grid_index,
         plant_code="TN19",
         flight_dir_utm=np.array([1.0, 0.0], dtype=np.float64),

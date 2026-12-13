@@ -160,8 +160,8 @@ def _assemble_mass_spring_system(
     cols = np.concatenate([diag_idx, v_arr, u_arr])
     vals = np.concatenate([diag, off_vals, off_vals])
 
-    A_csr = coo_matrix((vals, (rows, cols)), shape=(m, m), dtype=np.float64).tocsr()
-    return A_csr, bx, by, n_edges
+    a_csr = coo_matrix((vals, (rows, cols)), shape=(m, m), dtype=np.float64).tocsr()
+    return a_csr, bx, by, n_edges
 
 
 def solve_mass_spring_system(
@@ -204,7 +204,7 @@ def solve_mass_spring_system(
     local_pts = pts - origin_shift
 
     t_asm0 = time.perf_counter()
-    A_csr, bx, by, n_edges = _assemble_mass_spring_system(
+    a_csr, bx, by, n_edges = _assemble_mass_spring_system(
         pts=local_pts,
         neighbor_graph_edges=neighbor_graph_edges,
         du_target=du_target,
@@ -225,7 +225,7 @@ def solve_mass_spring_system(
             iterations_y=0,
             solve_time_ms=0.0,
             assembly_time_ms=asm_ms,
-            matrix_memory_bytes=int(A_csr.data.nbytes + A_csr.indices.nbytes + A_csr.indptr.nbytes),
+            matrix_memory_bytes=int(a_csr.data.nbytes + a_csr.indices.nbytes + a_csr.indptr.nbytes),
             residual_inf_norm=0.0,
         )
 
@@ -233,13 +233,13 @@ def solve_mass_spring_system(
     it_y = 0
     x0_ref = local_pts[:, 0]
     y0_ref = local_pts[:, 1]
-    rhs_dx = bx - (A_csr @ x0_ref)
-    rhs_dy = by - (A_csr @ y0_ref)
+    rhs_dx = bx - (a_csr @ x0_ref)
+    rhs_dy = by - (a_csr @ y0_ref)
 
     t_sol0 = time.perf_counter()
 
     if solver == "cg":
-        mem_bytes = int(A_csr.data.nbytes + A_csr.indices.nbytes + A_csr.indptr.nbytes)
+        mem_bytes = int(a_csr.data.nbytes + a_csr.indices.nbytes + a_csr.indptr.nbytes)
 
         def _cb_x(_xk):
             nonlocal it_x
@@ -250,19 +250,19 @@ def solve_mass_spring_system(
             it_y += 1
 
         try:
-            dx, _ = cg(A_csr, rhs_dx, rtol=rtol, atol=1e-12, maxiter=maxiter, callback=_cb_x)
-            dy, _ = cg(A_csr, rhs_dy, rtol=rtol, atol=1e-12, maxiter=maxiter, callback=_cb_y)
+            dx, _ = cg(a_csr, rhs_dx, rtol=rtol, atol=1e-12, maxiter=maxiter, callback=_cb_x)
+            dy, _ = cg(a_csr, rhs_dy, rtol=rtol, atol=1e-12, maxiter=maxiter, callback=_cb_y)
         except TypeError:
-            dx, _ = cg(A_csr, rhs_dx, tol=rtol, maxiter=maxiter, callback=_cb_x)
-            dy, _ = cg(A_csr, rhs_dy, tol=rtol, maxiter=maxiter, callback=_cb_y)
+            dx, _ = cg(a_csr, rhs_dx, tol=rtol, maxiter=maxiter, callback=_cb_x)
+            dy, _ = cg(a_csr, rhs_dy, tol=rtol, maxiter=maxiter, callback=_cb_y)
         rx = x0_ref + dx
         ry = y0_ref + dy
 
     elif solver == "lbfgs":
-        mem_bytes = int(A_csr.data.nbytes + A_csr.indices.nbytes + A_csr.indptr.nbytes)
+        mem_bytes = int(a_csr.data.nbytes + a_csr.indices.nbytes + a_csr.indptr.nbytes)
 
         def _obj_grad(d_vec: np.ndarray, r_vec: np.ndarray):
-            ad = A_csr @ d_vec
+            ad = a_csr @ d_vec
             grad = ad - r_vec
             val = 0.5 * float(np.dot(d_vec, ad)) - float(np.dot(r_vec, d_vec))
             return val, grad
@@ -289,10 +289,10 @@ def solve_mass_spring_system(
         it_y = int(res_y.nit)
 
     elif solver == "dense":
-        A_dense = A_csr.toarray()
-        mem_bytes = int(A_dense.nbytes)
+        a_dense = a_csr.toarray()
+        mem_bytes = int(a_dense.nbytes)
         rhs = np.column_stack([rhs_dx, rhs_dy])
-        sol = np.linalg.solve(A_dense, rhs)
+        sol = np.linalg.solve(a_dense, rhs)
         rx = x0_ref + sol[:, 0]
         ry = y0_ref + sol[:, 1]
         it_x = 1
@@ -301,8 +301,8 @@ def solve_mass_spring_system(
         raise ValueError(f"solver không hợp lệ: {solver}. Chỉ hỗ trợ 'cg', 'lbfgs', 'dense'.")
 
     sol_ms = (time.perf_counter() - t_sol0) * 1000.0
-    res_x_norm = float(np.max(np.abs((A_csr @ (rx - x0_ref)) - rhs_dx)))
-    res_y_norm = float(np.max(np.abs((A_csr @ (ry - y0_ref)) - rhs_dy)))
+    res_x_norm = float(np.max(np.abs((a_csr @ (rx - x0_ref)) - rhs_dx)))
+    res_y_norm = float(np.max(np.abs((a_csr @ (ry - y0_ref)) - rhs_dy)))
     res_inf = max(res_x_norm, res_y_norm)
     refined = np.column_stack([rx + origin_shift[0], ry + origin_shift[1]])
 

@@ -19,8 +19,10 @@ def test_tn19_candidates_and_landmarks():
     assert cands[0].corners_utm.shape == (4, 2)
     # Kiểm chứng thứ tự chuẩn [TL, TR, BR, BL] trên hệ trục Đông-Tây (u ≈ +X, v ≈ +Y)
     tl, tr, br, bl = cands[0].corners_utm
-    assert tl[1] > bl[1] and tr[1] > br[1], "TL/TR phải nằm phía trên BL/BR theo trục v"
-    assert tr[0] > tl[0] and br[0] > bl[0], "TR/BR phải nằm bên phải TL/BL theo trục u"
+    assert tl[1] > bl[1], "TL phải nằm phía trên BL theo trục v"
+    assert tr[1] > br[1], "TR phải nằm phía trên BR theo trục v"
+    assert tr[0] > tl[0], "TR phải nằm bên phải TL theo trục u"
+    assert br[0] > bl[0], "BR phải nằm bên phải BL theo trục u"
 
     lms = idx.get_block_string_boundary_landmarks("TN19", (265360.0, 1263600.0, 265900.0, 1263900.0))
     assert len(lms) > 0

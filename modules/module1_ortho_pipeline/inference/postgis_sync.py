@@ -128,19 +128,7 @@ def compute_locked_pca_axis(pts_row_pin: List[Tuple[float, float, int, int]]) ->
     return (round(ux, 6), round(uy, 6))
 
 
-def _read_gpkg_records(
-    gpkg_path: Path,
-    plant_code: str,
-) -> Tuple[Optional[str], List[Tuple[int, str, str, str, int, int, bool, float, float, str]]]:
-    code = plant_code.upper()
-    if code not in PLANT_META:
-        raise ValueError(f"plant_code không hợp lệ: {code}. Chỉ nhận TN19, BIM2, TNDL, TT12.")
-    if not gpkg_path.exists():
-        raise FileNotFoundError(f"Không tìm thấy tệp .gpkg: {gpkg_path}")
-
-    _, _, mvt_base = PLANT_META[code]
-    prefix = code.lower()
-
+def _fetch_gpkg_raw_rows(gpkg_path: Path) -> Tuple[Optional[str], List[Tuple[Any, ...]]]:
     con = sqlite3.connect(str(gpkg_path))
     try:
         cur = con.cursor()
@@ -153,42 +141,72 @@ def _read_gpkg_records(
             aoi_wkb_hex = None
 
         cols = [c[1] for c in cur.execute('PRAGMA table_info("modules")').fetchall()]
-        has_mvt = "mvt_id" in cols
-        has_rec = "is_distorted_recovered" in cols
+        rec_expr = "is_distorted_recovered" if "is_distorted_recovered" in cols else "0"
+        mvt_expr = "mvt_id" if "mvt_id" in cols else "NULL"
         sql = (
             f"SELECT fid, geom, ID_Pin, Row_ID, Tam_X, Tam_Y, layer, String_ID, module_id, "
-            f"{'is_distorted_recovered' if has_rec else '0'}, "
-            f"{'mvt_id' if has_mvt else 'NULL'} FROM modules"
+            f"{rec_expr}, {mvt_expr} FROM modules"
         )
         raw_rows = cur.execute(sql).fetchall()
     finally:
         con.close()
+    return aoi_wkb_hex, raw_rows
+
+
+def _parse_gpkg_row(
+    idx_pos: int,
+    row: Tuple[Any, ...],
+    prefix: str,
+    mvt_base: int,
+    seen_ids: set,
+) -> Optional[Tuple[Tuple[int, str, str, str, int, int, bool, str], Optional[Tuple[float, float, int, int]]]]:
+    fid, geom_blob, id_pin, row_id, tam_x, tam_y, layer_val, string_val, mod_id, is_rec, raw_mvt = row
+    wkb_hex = gpkg_blob_to_wkb_hex(geom_blob)
+    if not wkb_hex:
+        return None
+
+    b_code = normalize_block_code(str(layer_val or ""), str(mod_id or ""))
+    s_code = normalize_string_code(str(string_val or ""), str(mod_id or ""))
+    r_id = max(1, min(6, int(row_id) if row_id is not None else 1))
+    p_idx = max(1, int(id_pin) if id_pin is not None else int(fid))
+    mvt_val = int(raw_mvt) if raw_mvt is not None else (mvt_base + idx_pos)
+
+    mid = str(mod_id).strip() if mod_id else f"{prefix}_{b_code}_{s_code}_{p_idx:05d}"
+    if mid in seen_ids:
+        mid = f"{mid}_dup{fid}"
+    seen_ids.add(mid)
+
+    rec_bool = bool(int(is_rec) != 0) if is_rec is not None else False
+    pt_info = (float(tam_x), float(tam_y), r_id, p_idx) if (tam_x is not None and tam_y is not None) else None
+    return (mvt_val, mid, b_code, s_code, r_id, p_idx, rec_bool, wkb_hex), pt_info
+
+
+def _read_gpkg_records(
+    gpkg_path: Path,
+    plant_code: str,
+) -> Tuple[Optional[str], List[Tuple[int, str, str, str, int, int, bool, float, float, str]]]:
+    code = plant_code.upper()
+    if code not in PLANT_META:
+        raise ValueError(f"plant_code không hợp lệ: {code}. Chỉ nhận TN19, BIM2, TNDL, TT12.")
+    if not gpkg_path.exists():
+        raise FileNotFoundError(f"Không tìm thấy tệp .gpkg: {gpkg_path}")
+
+    _, _, mvt_base = PLANT_META[code]
+    prefix = code.lower()
+    aoi_wkb_hex, raw_rows = _fetch_gpkg_raw_rows(gpkg_path)
 
     string_pts: Dict[Tuple[str, str], List[Tuple[float, float, int, int]]] = {}
     parsed: List[Tuple[int, str, str, str, int, int, bool, str]] = []
-    seen_ids = set()
+    seen_ids: set = set()
 
     for idx_pos, row in enumerate(raw_rows):
-        fid, geom_blob, id_pin, row_id, tam_x, tam_y, layer_val, string_val, mod_id, is_rec, raw_mvt = row
-        wkb_hex = gpkg_blob_to_wkb_hex(geom_blob)
-        if not wkb_hex:
+        res = _parse_gpkg_row(idx_pos, row, prefix, mvt_base, seen_ids)
+        if res is None:
             continue
-
-        b_code = normalize_block_code(str(layer_val or ""), str(mod_id or ""))
-        s_code = normalize_string_code(str(string_val or ""), str(mod_id or ""))
-        r_id = max(1, min(6, int(row_id) if row_id is not None else 1))
-        p_idx = max(1, int(id_pin) if id_pin is not None else int(fid))
-        mvt_val = int(raw_mvt) if raw_mvt is not None else (mvt_base + idx_pos)
-
-        mid = str(mod_id).strip() if mod_id else f"{prefix}_{b_code}_{s_code}_{p_idx:05d}"
-        if mid in seen_ids:
-            mid = f"{mid}_dup{fid}"
-        seen_ids.add(mid)
-
-        rec_bool = bool(int(is_rec) != 0) if is_rec is not None else False
-        if tam_x is not None and tam_y is not None:
-            string_pts.setdefault((b_code, s_code), []).append((float(tam_x), float(tam_y), r_id, p_idx))
-        parsed.append((mvt_val, mid, b_code, s_code, r_id, p_idx, rec_bool, wkb_hex))
+        record, pt_info = res
+        if pt_info is not None:
+            string_pts.setdefault((record[2], record[3]), []).append(pt_info)
+        parsed.append(record)
 
     pca_map = {k: compute_locked_pca_axis(v) for k, v in string_pts.items()}
     copy_rows = [
@@ -204,6 +222,7 @@ def sync_gpkg_to_postgis(
     dsn: Optional[str] = None,
     replace_existing: bool = False,
     dry_run: bool = False,
+    connect_timeout: int = 3,
 ) -> PostgisSyncStats:
     """
     Nạp hoặc cập nhật tệp `.gpkg` vào PostGIS trong 1 transaction nguyên tử.
@@ -221,7 +240,7 @@ def sync_gpkg_to_postgis(
     recovered_in_gpkg = sum(1 for r in copy_rows if r[6])
     db_url = resolve_database_url(dsn)
 
-    with psycopg.connect(db_url) as conn:
+    with psycopg.connect(db_url, connect_timeout=connect_timeout) as conn:
         with conn.cursor() as cur:
             cur.execute(
                 """

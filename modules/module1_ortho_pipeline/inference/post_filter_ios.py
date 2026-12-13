@@ -18,6 +18,31 @@ IOU_THRES = 0.45
 IOS_THRES = 0.50
 
 
+def _suppress_overlapping(
+    idx: int,
+    g_i,
+    a_i: float,
+    polys: list,
+    areas: np.ndarray,
+    tree: STRtree,
+    suppressed: np.ndarray,
+) -> None:
+    for cand in tree.query(g_i):
+        j = int(cand)
+        if j == idx or suppressed[j]:
+            continue
+        inter = g_i.intersection(polys[j]).area
+        if inter <= 0.0:
+            continue
+        a_j = areas[j]
+        union = a_i + a_j - inter
+        iou = inter / union if union > 0.0 else 0.0
+        min_a = min(a_i, a_j)
+        ios = inter / min_a if min_a > 0.0 else 0.0
+        if iou >= IOU_THRES or ios >= IOS_THRES:
+            suppressed[j] = True
+
+
 def filter_ios_nms(gdf: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
     if gdf.empty:
         return gdf
@@ -41,21 +66,7 @@ def filter_ios_nms(gdf: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
         if suppressed[idx]:
             continue
         keep.append(int(idx))
-        g_i = polys[idx]
-        a_i = areas[idx]
-        for cand in tree.query(g_i):
-            j = int(cand)
-            if j == idx or suppressed[j]:
-                continue
-            inter = g_i.intersection(polys[j]).area
-            if inter <= 0.0:
-                continue
-            a_j = areas[j]
-            union = a_i + a_j - inter
-            iou = inter / union if union > 0.0 else 0.0
-            ios = inter / min(a_i, a_j) if min(a_i, a_j) > 0.0 else 0.0
-            if iou >= IOU_THRES or ios >= IOS_THRES:
-                suppressed[j] = True
+        _suppress_overlapping(int(idx), polys[idx], areas[idx], polys, areas, tree, suppressed)
 
     return gdf.iloc[keep].reset_index(drop=True)
 

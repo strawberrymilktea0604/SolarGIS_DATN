@@ -53,6 +53,7 @@ from spatial_grid_index import SpatialGridIndex
 
 from modules.module2_uav_thermal_ai.mapping.dual_sensor_align import (
     DualSensorAligner,
+    FaultAlignmentOptions,
     compute_dist_to_optical_center_px,
     extract_pair_intershutter_displacement_m,
     imread_unicode,
@@ -257,6 +258,21 @@ class _InferredPairPacket:
     infer_ms: float
 
 
+@dataclass
+class RealAIPipelineConfig:
+    """Cấu hình tùy chọn cho đường ống RealAIStripPipeline."""
+
+    io_workers: int = 4
+    batch_size: int = 4
+    ai2a_conf: float = 0.35
+    ai2b_conf: float = 0.35
+    ai2a_imgsz: int = 1024
+    ai2b_imgsz: int = 640
+    use_dynamic_ironbow_for_agc: bool = False
+    crop_output_dir: Optional[str | Path] = None
+    min_observations_for_auto_verify: int = 1
+
+
 class RealAIStripPipeline:
     """
     Đường ống xử lý dải bay thật (`WORKER_MODE=REAL_AI`) theo kiến trúc Producer–Consumer 3 Giai đoạn:
@@ -274,27 +290,20 @@ class RealAIStripPipeline:
         ai2b_weights_path: str | Path,
         zh20t_aligner_json: str | Path,
         m2ea_aligner_json: Optional[str | Path] = None,
-        io_workers: int = 4,
-        batch_size: int = 4,
-        ai2a_conf: float = 0.35,
-        ai2b_conf: float = 0.35,
-        ai2a_imgsz: int = 1024,
-        ai2b_imgsz: int = 640,
-        use_dynamic_ironbow_for_agc: bool = False,
-        crop_output_dir: Optional[str | Path] = None,
-        min_observations_for_auto_verify: int = 1,
+        config: Optional[RealAIPipelineConfig] = None,
     ) -> None:
         from ultralytics import YOLO
 
+        cfg = config or RealAIPipelineConfig()
         self.grid_index = grid_index
-        self.io_workers = int(max(1, io_workers))
-        self.batch_size = int(max(1, batch_size))
-        self.ai2a_conf = float(ai2a_conf)
-        self.ai2b_conf = float(ai2b_conf)
-        self.ai2a_imgsz = int(ai2a_imgsz)
-        self.ai2b_imgsz = int(ai2b_imgsz)
-        self.use_dynamic_ironbow_for_agc = bool(use_dynamic_ironbow_for_agc)
-        self.crop_output_dir = crop_output_dir
+        self.io_workers = int(max(1, cfg.io_workers))
+        self.batch_size = int(max(1, cfg.batch_size))
+        self.ai2a_conf = float(cfg.ai2a_conf)
+        self.ai2b_conf = float(cfg.ai2b_conf)
+        self.ai2a_imgsz = int(cfg.ai2a_imgsz)
+        self.ai2b_imgsz = int(cfg.ai2b_imgsz)
+        self.use_dynamic_ironbow_for_agc = bool(cfg.use_dynamic_ironbow_for_agc)
+        self.crop_output_dir = cfg.crop_output_dir
 
         self.ai2a_model = YOLO(str(ai2a_weights_path), task="obb")
         self.ai2b_model = YOLO(str(ai2b_weights_path), task="obb")
@@ -309,8 +318,41 @@ class RealAIStripPipeline:
         self.strip_projector = BidirectionalStripHomographyProjector(grid_index=self.grid_index)
         self.hungarian_matcher = DualThresholdHungarianMatcher(grid_index=self.grid_index)
         self.multiview_agg = MultiViewObservationAggregator(
-            min_observations_for_auto_verify=int(max(1, min_observations_for_auto_verify)),
+            min_observations_for_auto_verify=int(max(1, cfg.min_observations_for_auto_verify)),
         )
+
+    def _decode_thermal_temp_map(
+        self,
+        thermal_path: str,
+        pair: Dict[str, Any],
+        env_params: Dict[str, Any],
+    ) -> Optional[np.ndarray]:
+        t_env = ThermalEnvParams(
+            recorded_agl_m=float(pair.get("recorded_agl_m", 31.0)),
+            emissivity=float(env_params.get("emissivity", 0.85)),
+            relative_humidity_pct=float(env_params.get("relative_humidity_pct", 70.0)),
+            reflected_temp_c=float(env_params.get("reflected_temp_c", 5.0)),
+        )
+        try:
+            temp_map_c, _ = self.dirp_decoder.measure_celsius(
+                str(thermal_path),
+                env=t_env,
+                allow_physics_fallback=True,
+            )
+            return temp_map_c
+        except Exception as exc:
+            logger.warning("Không thể giải mã nhiệt độ R-JPEG %s: %s", thermal_path, exc)
+            return None
+
+    @staticmethod
+    def _extract_intershutter_displacement(rgb_path: Optional[str], thermal_path: Optional[str]) -> float:
+        if not (rgb_path and thermal_path and Path(rgb_path).exists() and Path(thermal_path).exists()):
+            return 0.0
+        try:
+            d_along_m, _ = extract_pair_intershutter_displacement_m(rgb_path, thermal_path)
+            return float(d_along_m)
+        except Exception:
+            return 0.0
 
     def _decode_one_pair(
         self,
@@ -321,37 +363,19 @@ class RealAIStripPipeline:
         rgb_path = pair.get("rgb_path")
         thermal_path = pair.get("thermal_path")
 
-        rgb_img = imread_unicode(rgb_path) if rgb_path and Path(rgb_path).exists() else None
+        has_rgb = bool(rgb_path and Path(rgb_path).exists())
+        has_thermal = bool(thermal_path and Path(thermal_path).exists())
+        rgb_img = imread_unicode(rgb_path) if has_rgb else None
         rgb_size = (int(rgb_img.shape[1]), int(rgb_img.shape[0])) if rgb_img is not None else (4056, 3040)
 
-        thermal_img = imread_unicode(thermal_path) if thermal_path and Path(thermal_path).exists() else None
+        thermal_img = imread_unicode(thermal_path) if has_thermal else None
         temp_map_c: Optional[np.ndarray] = None
-
-        if thermal_path and Path(thermal_path).exists():
-            t_env = ThermalEnvParams(
-                recorded_agl_m=float(pair.get("recorded_agl_m", 31.0)),
-                emissivity=float(env_params.get("emissivity", 0.85)),
-                relative_humidity_pct=float(env_params.get("relative_humidity_pct", 70.0)),
-                reflected_temp_c=float(env_params.get("reflected_temp_c", 5.0)),
-            )
-            try:
-                temp_map_c, _ = self.dirp_decoder.measure_celsius(
-                    str(thermal_path),
-                    env=t_env,
-                    allow_physics_fallback=True,
-                )
-            except Exception as exc:
-                logger.warning("Không thể giải mã nhiệt độ R-JPEG %s: %s", thermal_path, exc)
-
+        if has_thermal and thermal_path:
+            temp_map_c = self._decode_thermal_temp_map(thermal_path, pair, env_params)
             if self.use_dynamic_ironbow_for_agc and temp_map_c is not None:
                 thermal_img = render_dynamic_ironbow_from_celsius(temp_map_c)
 
-        d_along_m = 0.0
-        if rgb_path and thermal_path and Path(rgb_path).exists() and Path(thermal_path).exists():
-            try:
-                d_along_m, _ = extract_pair_intershutter_displacement_m(rgb_path, thermal_path)
-            except Exception:
-                d_along_m = 0.0
+        d_along_m = self._extract_intershutter_displacement(rgb_path, thermal_path)
 
         return _DecodedPairPacket(
             pair_meta=pair,
@@ -359,7 +383,7 @@ class RealAIStripPipeline:
             rgb_size=rgb_size,
             thermal_img=thermal_img,
             temp_map_c=temp_map_c,
-            d_along_m=float(d_along_m),
+            d_along_m=d_along_m,
             decode_ms=(time.perf_counter() - t0) * 1000.0,
         )
 
@@ -492,12 +516,14 @@ class RealAIStripPipeline:
                 rgb_panel_confs=pkt.panel_confs.tolist(),
                 recorded_agl_m=rec_agl,
                 d_along_m=pkt.d_along_m,
-                rgb_size=pkt.rgb_size,
-                dewarp_applied_in_camera=bool(m.get("dewarp_applied_in_camera", True)),
-                dewarp_params=m.get("dewarp_params"),
+                options=FaultAlignmentOptions(
+                    rgb_size=pkt.rgb_size,
+                    dewarp_applied_in_camera=bool(m.get("dewarp_applied_in_camera", True)),
+                    dewarp_params=m.get("dewarp_params"),
+                ),
             )
 
-            _, H_t2r, _ = aligner.get_homography(recorded_agl_m=rec_agl, d_along_m=pkt.d_along_m)
+            _, h_t2r, _ = aligner.get_homography(recorded_agl_m=rec_agl, d_along_m=pkt.d_along_m)
 
             # Xây dựng danh sách phát hiện lỗi đã chiếu sang UTM EPSG:32649 cho Hungarian Matching
             det_list: List[ProjectedDetectionUTM] = []
@@ -516,7 +542,7 @@ class RealAIStripPipeline:
                     utm_center = tuple(float(v) for v in fr.refined_panel_centers_utm[af.matched_rgb_panel_idx])
                     rgb_corners = np.asarray(af.matched_rgb_panel_corners_px, dtype=np.float64)
                 else:
-                    utm_corners = project_thermal_fault_to_utm(t_corners, H_t2r, fr.homography_px_to_utm)
+                    utm_corners = project_thermal_fault_to_utm(t_corners, h_t2r, fr.homography_px_to_utm)
                     utm_center = (float(utm_corners[:, 0].mean()), float(utm_corners[:, 1].mean()))
                     rgb_corners = np.asarray(af.projected_rgb_corners_px, dtype=np.float64)
 
@@ -595,6 +621,44 @@ class RealAIStripPipeline:
         }
         return agg_summary, diag
 
+    def _run_stage1_producer(
+        self,
+        pairs: List[Dict[str, Any]],
+        env_params: Dict[str, Any],
+        q_decoded: queue.Queue[Optional[_DecodedPairPacket]],
+        stage_errors: List[Exception],
+    ) -> None:
+        try:
+            with ThreadPoolExecutor(max_workers=self.io_workers) as pool:
+                futures = [pool.submit(self._decode_one_pair, p, env_params) for p in pairs]
+                for fut in futures:
+                    q_decoded.put(fut.result())
+        except Exception as exc:
+            stage_errors.append(exc)
+        finally:
+            q_decoded.put(None)
+
+    def _run_stage2_consumer(
+        self,
+        q_decoded: queue.Queue[Optional[_DecodedPairPacket]],
+        inferred_results: List[_InferredPairPacket],
+        stage_errors: List[Exception],
+    ) -> None:
+        try:
+            buf: List[_DecodedPairPacket] = []
+            while True:
+                item = q_decoded.get()
+                if item is None:
+                    if buf:
+                        inferred_results.extend(self._infer_batch(buf))
+                    break
+                buf.append(item)
+                if len(buf) >= self.batch_size:
+                    inferred_results.extend(self._infer_batch(buf))
+                    buf = []
+        except Exception as exc:
+            stage_errors.append(exc)
+
     def run_strip_pipelined(self, job: Dict[str, Any]) -> Tuple[MultiViewAggregationSummary, Dict[str, Any]]:
         """
         Thực thi Đường ống Producer–Consumer 3 Giai đoạn:
@@ -611,37 +675,20 @@ class RealAIStripPipeline:
 
         q_decoded: queue.Queue[Optional[_DecodedPairPacket]] = queue.Queue(maxsize=max(self.batch_size * 2, 8))
         inferred_results: List[_InferredPairPacket] = []
-        stage_errors: List[BaseException] = []
+        stage_errors: List[Exception] = []
 
-        def _stage1_producer() -> None:
-            try:
-                with ThreadPoolExecutor(max_workers=self.io_workers) as pool:
-                    futures = [pool.submit(self._decode_one_pair, p, env_params) for p in pairs]
-                    for fut in futures:
-                        q_decoded.put(fut.result())
-            except BaseException as exc:
-                stage_errors.append(exc)
-            finally:
-                q_decoded.put(None)
-
-        def _stage2_consumer() -> None:
-            try:
-                buf: List[_DecodedPairPacket] = []
-                while True:
-                    item = q_decoded.get()
-                    if item is None:
-                        if buf:
-                            inferred_results.extend(self._infer_batch(buf))
-                        break
-                    buf.append(item)
-                    if len(buf) >= self.batch_size:
-                        inferred_results.extend(self._infer_batch(buf))
-                        buf = []
-            except BaseException as exc:
-                stage_errors.append(exc)
-
-        t_prod = threading.Thread(target=_stage1_producer, name="stage1-io-dirp", daemon=True)
-        t_cons = threading.Thread(target=_stage2_consumer, name="stage2-batch-ai", daemon=True)
+        t_prod = threading.Thread(
+            target=self._run_stage1_producer,
+            args=(pairs, env_params, q_decoded, stage_errors),
+            name="stage1-io-dirp",
+            daemon=True,
+        )
+        t_cons = threading.Thread(
+            target=self._run_stage2_consumer,
+            args=(q_decoded, inferred_results, stage_errors),
+            name="stage2-batch-ai",
+            daemon=True,
+        )
         t_prod.start()
         t_cons.start()
         t_prod.join()
@@ -695,8 +742,22 @@ def _get_or_init_real_ai_pipeline() -> RealAIStripPipeline:
         ai2b_path = weights_dir / "ai2b_thermal_4class_yolo11s_obb_best.pt"
 
     align_dir = _REPO_ROOT / "data" / "artifacts" / "task3_2_dual_sensor_align"
-    zh20t_json = align_dir / "zh20t_dual_sensor_homography.json"
-    m2ea_json = align_dir / "m2ea_dual_sensor_homography.json"
+    align_fallback_dir = _REPO_ROOT / "docs" / "report" / "task3_2_dual_sensor_align" / "metrics"
+
+    def _resolve_align_json(env_var: str, filename: str) -> Path:
+        env_val = os.environ.get(env_var)
+        if env_val:
+            return Path(env_val)
+        primary = align_dir / filename
+        if primary.exists():
+            return primary
+        fallback = align_fallback_dir / filename
+        if fallback.exists():
+            return fallback
+        return primary
+
+    zh20t_json = _resolve_align_json("ZH20T_ALIGNER_JSON", "zh20t_dual_sensor_homography.json")
+    m2ea_json = _resolve_align_json("M2EA_ALIGNER_JSON", "m2ea_dual_sensor_homography.json")
     grid_source = os.environ.get("SPATIAL_GRID_SOURCE", str(_REPO_ROOT / "data" / "gpkg"))
 
     use_dyn_ironbow = os.environ.get("USE_DYNAMIC_IRONBOW_AGC", "0").lower() in ("1", "true", "yes")
@@ -706,11 +767,13 @@ def _get_or_init_real_ai_pipeline() -> RealAIStripPipeline:
         ai2b_weights_path=ai2b_path,
         zh20t_aligner_json=zh20t_json,
         m2ea_aligner_json=m2ea_json,
-        io_workers=int(os.environ.get("WORKER_IO_THREADS", "4")),
-        batch_size=int(os.environ.get("WORKER_BATCH_SIZE", "4")),
-        use_dynamic_ironbow_for_agc=use_dyn_ironbow,
-        crop_output_dir=os.environ.get("SOLARGIS_CROPS_DIR", str(_REPO_ROOT / "data" / "crops")),
-        min_observations_for_auto_verify=int(os.environ.get("MIN_OBS_AUTO_VERIFY", "1")),
+        config=RealAIPipelineConfig(
+            io_workers=int(os.environ.get("WORKER_IO_THREADS", "4")),
+            batch_size=int(os.environ.get("WORKER_BATCH_SIZE", "4")),
+            use_dynamic_ironbow_for_agc=use_dyn_ironbow,
+            crop_output_dir=os.environ.get("SOLARGIS_CROPS_DIR", str(_REPO_ROOT / "data" / "crops")),
+            min_observations_for_auto_verify=int(os.environ.get("MIN_OBS_AUTO_VERIFY", "1")),
+        ),
     )
     return _PIPELINE_INSTANCE
 
@@ -961,7 +1024,7 @@ def main():
             r_client.publish(PUBSUB_CAMPAIGN_EVENTS, json.dumps(event_payload, ensure_ascii=False))
             logger.info("Đã PUBLISH sự kiện STRIP_PROCESSED lên kênh %s.", PUBSUB_CAMPAIGN_EVENTS)
         except redis.exceptions.ConnectionError as exc:
-            logger.error("Mất kết nối Redis (%s). Thử kết nối lại sau 3s...", exc)
+            logger.exception("Mất kết nối Redis (%s). Thử kết nối lại sau 3s...", exc)
             time.sleep(3)
         except Exception as exc:
             logger.exception("Lỗi khi xử lý job dải bay: %s", exc)
