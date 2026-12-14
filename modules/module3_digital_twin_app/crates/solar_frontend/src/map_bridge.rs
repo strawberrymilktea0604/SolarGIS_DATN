@@ -80,6 +80,9 @@ extern "C" {
 
     #[wasm_bindgen(js_name = focus_element_by_id)]
     pub fn focus_element_by_id(elem_id: &str);
+
+    #[wasm_bindgen(js_name = download_binary_file)]
+    pub fn download_binary_file(bytes: &[u8], mime_type: &str, filename: &str);
 }
 
 /// Đẩy danh sách lỗi từ Backend API lên WebGL thông qua feature-state (trả về thời gian sync ms)

@@ -288,6 +288,57 @@ pub struct UploadCampaignResponse {
     pub status: String,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[allow(dead_code)]
+pub struct QcQueueItem {
+    pub log_id: Uuid,
+    pub mvt_id: i64,
+    pub module_id: String,
+    pub block_code: String,
+    pub string_code: String,
+    pub row_id: i16,
+    pub pin_index: i32,
+    pub fault_class: String,
+    pub iec_coa_class: i16,
+    pub om_priority: String,
+    pub confidence: f64,
+    pub temp_delta_norm_1000wm2_c: f64,
+    pub hungarian_margin: Option<f64>,
+    pub anchoring_mode: String,
+    pub qc_status: String,
+    pub lon: f64,
+    pub lat: f64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[allow(dead_code)]
+pub struct QcQueueSummary {
+    pub total_logs: i64,
+    pub total_modules: i64,
+    pub pending_qc_count: i64,
+    pub auto_verified_count: i64,
+    pub human_confirmed_count: i64,
+    pub human_corrected_count: i64,
+    pub qc_rejected_count: i64,
+    pub human_review_ratio_pct: f64,
+    pub online_precision_pct: f64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[allow(dead_code)]
+pub struct QcQueueResponse {
+    pub campaign_id: Uuid,
+    pub summary: QcQueueSummary,
+    pub items: Vec<QcQueueItem>,
+}
+
+#[derive(Debug, Clone)]
+pub struct BinaryExportResult {
+    pub bytes: Vec<u8>,
+    pub filename: String,
+    pub compile_ms: Option<f64>,
+}
+
 #[allow(dead_code)]
 #[derive(Debug, Clone, Deserialize)]
 pub struct AffectedModuleState {
@@ -374,6 +425,12 @@ pub struct AppSignals {
     pub ui_async_mode: RwSignal<UiAsyncMode>,
     pub sla_irradiance_override: RwSignal<f64>,
     pub status_notice: RwSignal<Option<String>>,
+
+    // CLO2 QC Triage Queue
+    pub qc_queue: RwSignal<Vec<QcQueueItem>>,
+    pub qc_summary: RwSignal<Option<QcQueueSummary>>,
+    pub qc_only_pending: RwSignal<bool>,
+    pub qc_auto_advance: RwSignal<bool>,
 }
 
 impl AppSignals {
@@ -424,6 +481,10 @@ impl AppSignals {
             ui_async_mode: create_rw_signal(UiAsyncMode::Normal),
             sla_irradiance_override: create_rw_signal(850.0),
             status_notice: create_rw_signal(None),
+            qc_queue: create_rw_signal(Vec::new()),
+            qc_summary: create_rw_signal(None),
+            qc_only_pending: create_rw_signal(false),
+            qc_auto_advance: create_rw_signal(true),
         }
     }
 }

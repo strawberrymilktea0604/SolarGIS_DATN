@@ -6,9 +6,9 @@ use solar_shared::{CampaignFaultStatesResponse, QcReviewRequest};
 use uuid::Uuid;
 
 use crate::state::{
-    BlockSummary, CampaignSummary, CreateCampaignPayload, CreateCampaignResponse, HealthResponse,
-    MockRunResponse, ModuleDetailResponse, ModuleSearchItem, PlantApiItem, QcPatchResponse,
-    UploadCampaignResponse,
+    BinaryExportResult, BlockSummary, CampaignSummary, CreateCampaignPayload,
+    CreateCampaignResponse, HealthResponse, MockRunResponse, ModuleDetailResponse,
+    ModuleSearchItem, PlantApiItem, QcPatchResponse, QcQueueResponse, UploadCampaignResponse,
 };
 
 #[derive(Deserialize)]
@@ -210,14 +210,77 @@ pub async fn trigger_mock_run(
         .map_err(|e| e.to_string())
 }
 
-pub async fn export_campaign_report_pdf(campaign_id: Uuid) -> Result<usize, String> {
-    let url = format!("/api/campaigns/{}/report.pdf", campaign_id);
-    let resp = Request::post(&url).send().await.map_err(|e| e.to_string())?;
-    if !resp.ok() {
-        return Err(format!("Xuất PDF thất bại (HTTP {})", resp.status()));
+fn extract_filename_from_disposition(header_val: Option<String>, fallback: &str) -> String {
+    if let Some(raw) = header_val {
+        if let Some(idx) = raw.find("filename=") {
+            let trimmed = raw[idx + 9..]
+                .trim()
+                .trim_matches('"')
+                .trim_matches('\'');
+            if !trimmed.is_empty() {
+                return trimmed.to_string();
+            }
+        }
     }
+    fallback.to_string()
+}
+
+async fn send_binary_export_request(
+    req: gloo_net::http::Request,
+    fallback_filename: &str,
+    label: &str,
+) -> Result<BinaryExportResult, String> {
+    let resp = req.send().await.map_err(|e| e.to_string())?;
+    if !resp.ok() {
+        let status = resp.status();
+        let detail = resp
+            .json::<serde_json::Value>()
+            .await
+            .ok()
+            .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(str::to_string))
+            .unwrap_or_else(|| format!("HTTP {}", status));
+        return Err(format!("Xuất {} thất bại: {}", label, detail));
+    }
+
+    let filename = extract_filename_from_disposition(
+        resp.headers().get("content-disposition"),
+        fallback_filename,
+    );
+    let compile_ms = resp
+        .headers()
+        .get("x-report-compile-ms")
+        .and_then(|v| v.parse::<f64>().ok());
     let bytes = resp.binary().await.map_err(|e| e.to_string())?;
-    Ok(bytes.len())
+    Ok(BinaryExportResult {
+        bytes,
+        filename,
+        compile_ms,
+    })
+}
+
+pub async fn export_campaign_report_pdf(campaign_id: Uuid) -> Result<BinaryExportResult, String> {
+    let url = format!("/api/campaigns/{}/report.pdf", campaign_id);
+    let req = Request::post(&url).build().map_err(|e| e.to_string())?;
+    let fallback = format!("IEC_62446_3_{}.pdf", &campaign_id.to_string()[..8]);
+    send_binary_export_request(req, &fallback, "PDF IEC").await
+}
+
+pub async fn export_campaign_report_csv(campaign_id: Uuid) -> Result<BinaryExportResult, String> {
+    let url = format!("/api/campaigns/{}/report.csv", campaign_id);
+    let req = Request::get(&url).build().map_err(|e| e.to_string())?;
+    let fallback = format!("IEC_62446_3_{}.csv", &campaign_id.to_string()[..8]);
+    send_binary_export_request(req, &fallback, "CSV O&M").await
+}
+
+pub async fn fetch_qc_queue(campaign_id: Uuid) -> Result<QcQueueResponse, String> {
+    let url = format!("/api/campaigns/{}/qc_queue", campaign_id);
+    let resp = Request::get(&url).send().await.map_err(|e| e.to_string())?;
+    if !resp.ok() {
+        return Err(format!("Không nạp được hàng đợi QC (HTTP {})", resp.status()));
+    }
+    resp.json::<QcQueueResponse>()
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[derive(Deserialize)]

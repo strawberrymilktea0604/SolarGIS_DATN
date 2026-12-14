@@ -226,6 +226,15 @@ fn fetch_initial_health_and_plants(signals: AppSignals) {
     });
 }
 
+fn refresh_qc_queue_for_campaign(signals: AppSignals, cid: uuid::Uuid) {
+    spawn_local(async move {
+        if let Ok(q) = api::fetch_qc_queue(cid).await {
+            signals.qc_summary.set(Some(q.summary));
+            signals.qc_queue.set(q.items);
+        }
+    });
+}
+
 fn fetch_plant_campaigns_and_blocks(signals: AppSignals, p_code_async: String) {
     spawn_local(async move {
         match api::fetch_campaigns(&p_code_async).await {
@@ -237,6 +246,7 @@ fn fetch_plant_campaigns_and_blocks(signals: AppSignals, p_code_async: String) {
                 signals.campaigns.set(list);
                 if signals.selected_campaign_id.get_untracked().is_none() {
                     if let Some(latest_id) = latest_id_opt {
+                        refresh_qc_queue_for_campaign(signals, latest_id);
                         if let Ok(resp) = api::fetch_campaign_fault_states(latest_id).await {
                             if signals.selected_plant_code.get_untracked() != p_code_async
                                 || signals.selected_campaign_id.get_untracked().is_some()
@@ -245,6 +255,9 @@ fn fetch_plant_campaigns_and_blocks(signals: AppSignals, p_code_async: String) {
                             }
                             apply_faults_to_webgl_and_cache(signals, true, resp.faults);
                         }
+                    } else {
+                        signals.qc_queue.set(Vec::new());
+                        signals.qc_summary.set(None);
                     }
                 }
             }
@@ -272,17 +285,21 @@ fn sync_selected_campaign_faults(signals: AppSignals, camp_opt: Option<uuid::Uui
     let Some(cid) = camp_opt else {
         let latest_id_opt = signals.campaigns.get_untracked().first().map(|c| c.id);
         if let Some(latest_id) = latest_id_opt {
+            refresh_qc_queue_for_campaign(signals, latest_id);
             spawn_local(async move {
                 if let Ok(resp) = api::fetch_campaign_fault_states(latest_id).await {
                     apply_faults_to_webgl_and_cache(signals, true, resp.faults);
                 }
             });
         } else {
+            signals.qc_queue.set(Vec::new());
+            signals.qc_summary.set(None);
             apply_faults_to_webgl_and_cache(signals, true, Vec::new());
         }
         return;
     };
 
+    refresh_qc_queue_for_campaign(signals, cid);
     spawn_local(async move {
         match api::fetch_campaign_fault_states(cid).await {
             Ok(resp) => {
@@ -345,6 +362,8 @@ fn SolarDigitalTwinApp() -> impl IntoView {
         signals.selected_campaign_id.set(None);
         signals.is_latest_campaign.set(true);
         signals.fault_cache.set(Vec::new());
+        signals.qc_queue.set(Vec::new());
+        signals.qc_summary.set(None);
         signals.active_filter.set("ALL".to_string());
         signals.cursor_lon.set(preset.center_lon);
         signals.cursor_lat.set(preset.center_lat);

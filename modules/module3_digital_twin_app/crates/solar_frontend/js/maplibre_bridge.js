@@ -637,3 +637,20 @@ export function focus_element_by_id(elemId) {
   const el = document.getElementById(elemId);
   el?.focus?.();
 }
+
+export function download_binary_file(bytes, mimeType, filename) {
+  try {
+    const arr = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes || []);
+    const blob = new Blob([arr], { type: mimeType || 'application/octet-stream' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename || 'solargis_export.bin';
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } catch (err) {
+    console.error('[SolarGIS] Lỗi tải file Blob:', err);
+  }
+}
