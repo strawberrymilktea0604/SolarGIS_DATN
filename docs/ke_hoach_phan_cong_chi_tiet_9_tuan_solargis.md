@@ -337,67 +337,71 @@
 
 ---
 
-### TUẦN 6 (`21/12/2026` – `27/12/2026`): Kiểm nghiệm Chéo Đa Độ cao ($5 \times 5\text{ px/cell}$ Phụ lục A.1 IEC 62446-3) / Đa Trang trại, Xuất Báo cáo PDF bằng `Typst` (`spawn_blocking`) & Báo cáo Giữa kỳ Mốc M2 (30%)
+### TUẦN 6 (`21/12/2026` – `27/12/2026`): Gia cố Đúng đắn Dữ liệu/Hiệu năng (`Pre-M2 Hardening`), Kiểm nghiệm Chéo Đa Độ cao ($5 \times 5\text{ px/cell}$ Phụ lục A.1 IEC 62446-3), Xuất PDF `Typst` Thật & Báo cáo Giữa kỳ Mốc M2 (30%)
 
-#### Đầu việc 6.1 (Cả nhóm): Chạy Thực nghiệm Toàn trình trên Cả 4 Trang trại & Nghiệm thu Mốc Giữa kỳ M2 (30% điểm)
+#### Đầu việc 6.0 (Cả nhóm — 2 ngày đầu Tuần 6): Gia cố Tính Đúng đắn Dữ liệu, Hiệu năng & An toàn Runtime trước khi Chạy Thực nghiệm M2 (`Contract-Preserving Hardening`)
+* **1. Phải làm những gì (Bảo toàn 100% `ERD 7 bảng chuẩn 3NF` & `DATA_CONTRACT.md`):**
+  * Trước khi chạy thực nghiệm toàn trình 4 nhà máy và demo trước GVHD + GV Phản biện tại **Mốc M2 (`30%` điểm)**, cả 3 thành viên rà soát và vá dứt điểm các điểm nghẽn làm sai lệch số liệu hiển thị, lỗi biên toán học/vật lý và nguy cơ tràn RAM khi tải lô lớn:
+    * **TV3 (`solar_backend`, `PostGIS` & `solar_frontend`):**
+      1. Tách truy vấn `get_blocks_summary` thành 2 CTE độc lập (`string_stats` và `module_stats`) để triệt tiêu hoàn toàn bẫy **Tích Đề-các SQL** làm nhân sai số lượng tấm pin và lỗi `CoA 2 / CoA 3` trên cây phân khu; đồng bộ công suất `capacity_mwp` của 4 nhà máy động từ `GET /api/plants` thay cho hằng số tĩnh trên UI.
+      2. Gia cố Trigger PostGIS (`02_triggers.sql`): bỏ qua các đợt bay `PENDING` rỗng chưa có kết quả khi xét `MAX(flight_date)` và bổ sung đối soát sau khi xóa chiến dịch (`AFTER DELETE`) để triệt tiêu lỗi *Ghost State* cấp CSDL; bổ sung chỉ mục tìm kiếm `pg_trgm` GIN (và cột chiếu sẵn `geom_3857 GEOMETRY(Polygon, 3857)` tối ưu cắt tile ở mức zoom toàn trạm).
+      3. Chuyển luồng Multipart upload sang ghi stream từng chunk ra đĩa + kiểm tra chữ ký nhị phân JPEG (`0xFF 0xD8 0xFF`) chống tràn bộ nhớ OOM + chia lô upload trên UI theo đợt nhỏ (`5–8 cặp ảnh/request`, `< 50 MB`); đổi `tile_cache` sang vô hiệu hóa chọn lọc theo `plant_id` kèm `ETag` (thay cho `clear()` toàn cục); chuẩn hóa `AppError` ẩn chuỗi lỗi SQLx thô khỏi HTTP `500`; trên `maplibre_bridge.js` thêm hàng đợi chờ `map.isStyleLoaded()`, gộp `mousemove` qua `requestAnimationFrame`, gắn `request_epoch` chống đè phản hồi cũ và debounce ô tìm kiếm `250 ms`.
+    * **TV1 (`spatial_grid_index` & Module 1):** Tách rõ nhánh `if fallback_u is not None:` khỏi `elif u[0] < 0.0:` trong `index.py` (tránh đảo ngược vector trục PCA hướng Tây); cắt tỉa sớm các cửa sổ trượt ngoài `aoi_union`, bỏ `iterrows()` và lọc chồng lấn bằng `STRtree` + lưới băm không gian $O(\log N)$ trong `ortho_gpkg_pipeline.py`; sửa lỗi cú pháp nhỏ trong script tiện ích QGIS (`aoi_boundary_TN19.py`).
+    * **TV2 (Module 2 & AI Worker):** Kiểm tra `math.isfinite(...)` chặn giá trị `NaN/Inf` nhiệt độ lọt xuống `CoA 2` trong `iec_62446_3_classifier.py` và sửa giá trị khởi tạo `best_mean_iou` khi không có điểm khớp trong `dual_sensor_align.py`; cô lập bộ trích xuất & cache đặc trưng SIFT theo từng phiên xử lý dải bay (an toàn đa luồng, bỏ biến toàn cục không khóa); dùng `psycopg_pool`, đọc tệp ảnh thô 1 lần trên RAM phục vụ cắt ảnh lỗi Nadir, tách `requirements-worker.txt` gọn nhẹ (chỉ nạp `onnxruntime`, bỏ `torch` khỏi container runtime) và kiểm tra `Path Jail` (`Path.is_relative_to`) cho mọi đường dẫn tệp nhận từ Redis.
+* **2. Khảo sát & Kiểm chứng như thế nào:**
+  * Chạy bộ unit test (`cargo test`, `cargo check --target wasm32-unknown-unknown`, `pytest`) và đối chiếu trực tiếp tổng `SUM(module_count)` trên API `/blocks_summary` khớp chính xác 100% với `145.979` tấm pin trong PostGIS (`TN19: 36.739`, `BIM2: 21.418`, `TNDL: 50.825`, `TT12: 36.997`), mức ngốn RAM của `solar_backend` giữ phẳng khi upload liên tiếp nhiều dải bay.
+
+#### Đầu việc 6.1 (Cả nhóm): Chạy Thực nghiệm Toàn trình `REAL_AI` trên Cả 4 Trang trại & Nghiệm thu Mốc Giữa kỳ M2 (30% điểm)
 * **1. Phải làm những gì:**
-  * Vì khung tích hợp đã được nối thông từ cuối Tuần 3, ở Tuần 6 cả nhóm tập trung chạy toàn bộ dữ liệu thật của cả 4 trang trại qua hệ thống để lấy số liệu hoàn chỉnh và trình diễn tại buổi chấm giữa kỳ (**Mốc M2 – 30% điểm**).
+  * Trên nền mã nguồn đã gia cố sạch lỗi ở `Đầu việc 6.0`, cả nhóm chạy toàn bộ dữ liệu thật của cả 4 trang trại qua chế độ `WORKER_MODE=REAL` (bật đầy đủ cổng đồng thuận đa khung `stride = 1`) để chốt số liệu hoàn chỉnh và trình diễn tại buổi chấm giữa kỳ (**Mốc M2 – 30% điểm**).
 * **2. Dùng những bộ dữ liệu gì:**
   * Toàn bộ bộ file `.gpkg`, ảnh Ortho `.tif` và cặp ảnh lẻ `_W.JPG` & `_T.JPG` của 4 trang trại (`Thuận Nam 19`, `BIM 2`, `Thuận Nam Đức Long`, `Thiên Tân 1.2`).
 * **3. Cách thức làm:**
-  * Chạy trọn vẹn Pipeline 1 và Pipeline 2 cho cả 4 nhà máy, nạp đầy đủ vào PostGIS và kiểm tra trực tiếp trên giao diện Web Quản trị Bản sao số.
+  * Chạy trọn vẹn Pipeline 1 và Pipeline 2 cho cả 4 nhà máy, nạp đầy đủ vào PostGIS và kiểm tra trực tiếp trên giao diện Web Quản trị Bản sao số (bao gồm cả thao tác tạo/xóa đợt bay nháp, đổi lịch sử đợt bay và lọc `CoA 2 / CoA 3`).
 * **4. Khảo sát như thế nào:**
-  * Đo tổng thời gian xử lý toàn trình (End-to-End Throughput) cho từng đợt bay và xuất bộ bảng tổng hợp kết quả thực nghiệm giữa kỳ.
+  * Đo tổng thời gian xử lý toàn trình (End-to-End Throughput), độ trễ cập nhật `Worker -> Trigger -> Pub/Sub -> SSE -> WebGL` (`< 100 ms`), độ chính xác gán mã khi bật đồng thuận đa khung `stride = 1` và xuất bộ bảng tổng hợp kết quả thực nghiệm giữa kỳ.
 
-#### Đầu việc 6.2 (Thành viên 1 & Thành viên 2): Khảo sát Độ nhạy Đa Độ cao (`31m`, `35m`, `42m`, `87m` — Giải trình Ngưỡng $5 \times 5\text{ px/cell}$ Phụ lục A.1 IEC 62446-3) & Kiểm nghiệm Chéo Giữa 4 Nhà máy
+#### Đầu việc 6.2 (Thành viên 1 & Thành viên 2): Khảo sát Độ nhạy Đa Độ cao (`31m`, `35m`, `42m`, `87m` — Giải trình Ngưỡng $5 \times 5\text{ px/cell}$ Phụ lục A.1 IEC 62446-3), Kiểm nghiệm Chéo Đa Cảm biến & Phân tích Ca lỗi (`Failure Cases`)
 * **1. Phải làm những gì:**
-  * Thực hiện bài kiểm nghiệm chéo giữa các độ cao bay (Cross-Altitude) gắn liền với **phân tích quang học ngưỡng $5 \times 5\text{ pixels/cell}$ theo Phụ lục A.1 của [IEC TS 62446-3:2017](https://datatec.es/wp-content/uploads/2019/09/Normativa-IEC-TS-62446-3.pdf)**, và kiểm nghiệm chéo giữa các trang trại có camera khác nhau (`ZH20T`, `M2EA`, `Zenmuse P1`).
+  * Thực hiện bài kiểm nghiệm chéo giữa các độ cao bay (Cross-Altitude) gắn liền với **phân tích quang học ngưỡng $5 \times 5\text{ pixels/cell}$ theo Phụ lục A.1 của [IEC TS 62446-3:2017](https://datatec.es/wp-content/uploads/2019/09/Normativa-IEC-TS-62446-3.pdf)**, kiểm nghiệm chéo giữa các trang trại có camera khác nhau (`ZH20T`, `M2EA`, `Zenmuse P1`), và tổng hợp bộ **Phân tích định tính + định lượng các ca lỗi điển hình (`Failure Cases`)** chuẩn bị cho Chương 5.
 * **2. Dùng những bộ dữ liệu gì:**
   * Dữ liệu 4 tầng độ cao tại [ThuanNam19\_Export](https://www.google.com/search?q=https://drive.google.com/drive/folders/1nKL1GspOozQI_p4wT0ag-9gmeWVX7pD-) và dữ liệu của [BIM2\_Export](https://www.google.com/search?q=https://drive.google.com/drive/folders/1CDPEBNRe62Ww0FEpxhtZ5eI15oRB2Ynx), [ThuanNamDucLong\_Export](https://www.google.com/search?q=https://drive.google.com/drive/folders/1VOOgETSe7tz01MwSoQH8UEZUsJ4FYsZ4), [ThienTan\_Export](https://www.google.com/search?q=https://drive.google.com/drive/folders/15PpXKcDpTmQzyksb6AUqgixrLBb6Oy3O).
 * **3. Cách thức làm:**
   * Tính toán và đối chiếu GSD nhiệt thực tế của Zenmuse H20T ($f = 13,5\text{ mm}, p = 12\ \mu\text{m}$): ở `31m` ($\text{GSD}_{\text{thermal}} \approx 2,75\text{ cm/px} \rightarrow 5,7 \times 5,7\text{ px/cell}$, đạt chuẩn cấp cell), ở `35m` ($\approx 3,11\text{ cm/px} \rightarrow 5,0 \times 5,0\text{ px/cell}$, chạm biên chuẩn), và ở `42m` ($\approx 3,73\text{ cm/px} \rightarrow 4,2 \times 4,2\text{ px/cell}$).
   * Đo mức suy giảm hiệu năng $\Delta\text{mAP}$ và mức suy giảm nhiệt độ cực đại $\Delta T_{\text{measured}}$ do hiệu ứng trung bình hóa diện tích điểm ảnh (*Spot-Size Effect*) ở `42m` so với `31m–35m`.
 * **4. Khảo sát như thế nào:**
-  * Lập bảng phân tích mối tương quan giữa độ cao bay, $\text{GSD}_{\text{thermal}}$ (cm/px), số pixel trên mỗi tế bào quang điện ($15,6\text{ cm}$), tốc độ bay khảo sát (ha/giờ) và độ chính xác chẩn đoán lỗi để chứng minh khuyến nghị bay ở **`31m – 35m`** là hoàn toàn có cơ sở vật lý quang học.
+  * Lập bảng phân tích mối tương quan giữa độ cao bay, $\text{GSD}_{\text{thermal}}$ (cm/px), số pixel trên mỗi tế bào quang điện ($15,6\text{ cm}$), tốc độ bay khảo sát (ha/giờ) và độ chính xác chẩn đoán lỗi để chứng minh khuyến nghị bay ở **`31m – 35m`** là hoàn toàn có cơ sở vật lý quang học; đồng thời trích xuất bộ minh họa *Worst-case Failure Cases* (bóng mây/bụi bẩn phản xạ, mép ghép mất phổ ảnh, bão hòa AGC `39m`).
 
-#### Đầu việc 6.3 (Thành viên 3 – Module 3): Hoàn thiện Giao diện Kiểm duyệt QC (`CLO2`) & Xuất Biên bản Bảo trì PDF Chuẩn IEC TS 62446-3 bằng `Typst` (`tokio::task::spawn_blocking`)
+#### Đầu việc 6.3 (Thành viên 3 – Module 3): Hoàn thiện Giao diện Kiểm duyệt QC (`CLO2`) & Kết xuất Biên bản Bảo trì PDF Thật Chuẩn IEC TS 62446-3 bằng `Typst` (`tokio::task::spawn_blocking` + Tải Blob PDF trên WASM)
 * **1. Phải làm những gì:**
-  * Xây dựng màn hình duyệt nhanh trên Web cho các bản ghi `PENDING_QC` và chức năng xuất biên bản kiểm định nhiệt ra file PDF / Excel / GeoPackage theo mẫu báo cáo chuẩn IEC TS 62446-3.
+  * Hoàn thiện màn hình duyệt nhanh trên Web cho các bản ghi `PENDING_QC` (trả đầy đủ `affected_modules` gồm cả tấm cũ và tấm mới khi gán lại `corrected_module_id`).
+  * Thay thế hoàn toàn hàm stub tạm bằng luồng **biên dịch và tải xuống tệp PDF biên bản kiểm định nhiệt thật (`> 0 bytes`, mở đọc in ấn chuẩn xác)** theo tiêu chuẩn IEC TS 62446-3.
 * **2. Dùng những bộ dữ liệu gì:**
-  * Bảng `module_inspection_logs`, `flight_campaigns` và `solar_modules` trong PostGIS.
-* **3. Cách thức làm (Bọc `Typst` trong `tokio::task::spawn_blocking` trên Backend Rust):**
-  * Vì trình biên dịch PDF của **`Typst`** (`typst` / `typst-as-lib`) là tác vụ tính toán đồng bộ nặng về CPU (CPU-bound), trong handler của Rust `Axum`, TV3 bọc lệnh kết xuất PDF bên trong **`tokio::task::spawn_blocking(move || render_iec_report_pdf(...))`** để không bao giờ làm nghẽn các luồng async đang phục vụ Vector Tiles `.mvt`.
+  * Bảng `module_inspection_logs`, `flight_campaigns`, `solar_modules` trong PostGIS và mẫu `templates/iec_62446_3_report.typ`.
+* **3. Cách thức làm (Bọc `Typst` trong `tokio::task::spawn_blocking` & Tải Blob ở `solar_frontend`):**
+  * Trong handler của `solar_backend`, bọc lệnh biên dịch `Typst` bên trong **`tokio::task::spawn_blocking(move || render_iec_report_pdf(...))`** để không bao giờ làm nghẽn các luồng async đang phục vụ Vector Tiles `.mvt`, trả mảng byte PDF thật kèm header `Content-Disposition: attachment; filename="IEC_62446_3_Report_<campaign>.pdf"`.
+  * Trên `crates/solar_frontend`, nhận dữ liệu nhị phân PDF, khởi tạo `web_sys::Blob` (`application/pdf`) + `Url::create_object_url_with_blob` để trình duyệt tự động tải tệp `.pdf` hoàn chỉnh về máy người dùng ngay khi bấm nút `Xuất PDF IEC`.
   * Mẫu biên bản `.typ` in song song cả $\Delta T_{\text{measured}}$ (kèm phân hạng `CoA 2 / CoA 3` và độ ưu tiên O&M `LOW / MEDIUM / HIGH`) và $\Delta T_{\text{norm}}$ (quy về $1000\text{ W/m}^2$), thông số môi trường ($G_{\text{POA}}, \varepsilon = 0,85$, độ ẩm, nhiệt độ phản xạ), danh sách `module_id` bị lỗi và cặp ảnh RGB – Nhiệt minh chứng.
 * **4. Khảo sát như thế nào:**
-  * Đo thời gian kết xuất báo cáo PDF (`50 / 200 / 500` tấm lỗi) bằng **`Typst` trong `spawn_blocking` (`< 150 ms`, `< 15 MB RAM`)** đối chứng với `Headless Chrome / LaTeX` (kiểm chứng không làm tăng độ trễ luồng `.mvt` đang chạy song song), và thống kê tỷ lệ các ca cần con người kiểm duyệt (`< 1,5%`) làm minh chứng cho `CLO2`.
+  * Đo thời gian kết xuất báo cáo PDF thật (`50 / 200 / 500` tấm lỗi) bằng **`Typst` trong `spawn_blocking` (`< 150 ms`, `< 15 MB RAM`)** đối chứng với `Headless Chrome / LaTeX` (kiểm chứng không làm tăng độ trễ luồng `.mvt` đang chạy song song), và thống kê tỷ lệ các ca cần con người kiểm duyệt làm minh chứng trực tiếp cho `CLO2`.
 
 ---
 
 ## PHẦN III: CHI TIẾT TỪNG ĐẦU VIỆC GIAI ĐOẠN 3 (TUẦN 7 – TUẦN 9: `28/12/2026` – `17/01/2027`)
-*(Mục tiêu kết thúc Giai đoạn 3: Gia cố độ tin cậy & đóng gói triển khai thực tế 2 tầng **`Field GCS Docker` + `Cloud VPS (.id.vn + Cloudflare R2 + NGINX + CI/CD ghcr.io)`**; hoàn thành **03 quyển Báo cáo ĐATN viết riêng theo cấu trúc 7 chương chuẩn Bộ môn KHMT** $\le 150$ trang/quyển + **01 bộ Slide bảo vệ chung** theo đúng quy tắc Mở đầu không nêu thuật toán và nộp đúng hạn `17/01/2027` hướng tới **Mốc bảo vệ M3 – 50% điểm**).*
+*(Mục tiêu kết thúc Giai đoạn 3: Đóng gói triển khai thực tế 2 tầng **`Field GCS Docker` + `Cloud VPS (.id.vn + Cloudflare R2 + NGINX + CI/CD ghcr.io)`**; hoàn thành **03 quyển Báo cáo ĐATN viết riêng theo cấu trúc 7 chương chuẩn Bộ môn KHMT** $\le 150$ trang/quyển + **01 bộ Slide bảo vệ chung** theo đúng quy tắc Mở đầu không nêu thuật toán và nộp đúng hạn `17/01/2027` hướng tới **Mốc bảo vệ M3 – 50% điểm**).*
 
-### TUẦN 7 (`28/12/2026` – `03/01/2027`): Chốt `Hình 1.1` Ranh giới Cá nhân, Hardening Dữ liệu/Bảo mật, Triển khai Hybrid Cloud (`.id.vn` + `Cloudflare R2` + `CI/CD`) & Viết Song song Chương 1 $\rightarrow$ Chương 5 của 03 Quyển Riêng
+### TUẦN 7 (`28/12/2026` – `03/01/2027`): Chốt `Hình 1.1` Ranh giới Cá nhân, Đóng gói `docker-compose.yml` 1 Lệnh, Triển khai Hybrid Cloud (`.id.vn` + `Cloudflare R2` + `CI/CD`) & Viết Song song Chương 1 $\rightarrow$ Chương 5 của 03 Quyển Riêng
 
-#### Đầu việc 7.0A (Cả nhóm — Ngày 1 Tuần 7): Thống nhất Tài sản Học thuật Chung & Gia cố Tính Đúng đắn Hệ thống Không Phá Vỡ `DATA_CONTRACT.md`
+#### Đầu việc 7.0 (Cả nhóm — 2 ngày đầu Tuần 7; TV3 chủ trì hạ tầng, TV1 & TV2 phối hợp): Thống nhất Tài sản Học thuật Chung & Triển khai Thực tế Mô hình Lai 2 Tầng (`Field GCS Local` + `VPS .id.vn / Cloudflare R2 / CI-CD`)
 * **1. Chốt Tài sản Học thuật Nền tảng cho 03 Quyển Riêng:**
-  * Vẽ chung sơ đồ khối tổng thể hệ thống (`Hình 1.1`), trong đó mỗi thành viên dùng khung nét đứt đỏ khoanh đúng phân hệ của mình (*"Phạm vi đồ án cá nhân"*) trên quyển riêng; thống nhất danh mục chữ viết tắt, bảng ký hiệu toán học và số liệu chuẩn V3 (`145.979` tấm pin trên 4 nhà máy).
-* **2. Đợt Rà soát & Vá Nhanh Tính Đúng đắn / Hiệu năng (`Pre-Deployment Hardening` — Bảo toàn 100% ERD 7 bảng & `DATA_CONTRACT.md`):**
-  * *TV3 (`solar_backend` + `PostGIS` + `solar_frontend`):*
-    1. Tách truy vấn `get_blocks_summary` thành 2 CTE độc lập (`string_stats` và `module_stats`) để triệt tiêu bẫy Tích Đề-các SQL nhân sai số lượng tấm pin/lỗi; đồng bộ danh mục công suất `capacity_mwp` của 4 nhà máy động từ `GET /api/plants` thay cho hằng số cứng trên UI.
-    2. Gia cố Trigger PostGIS (`02_triggers.sql`): bỏ qua đợt bay `PENDING` rỗng khi xét `MAX(flight_date)` và bổ sung nhánh đối soát sau xóa chiến dịch (`AFTER DELETE`) để triệt tiêu lỗi *Ghost State* cấp CSDL.
-    3. Ghi luồng Multipart upload theo từng chunk xuống đĩa + kiểm tra chữ ký nhị phân JPEG (`0xFF 0xD8 0xFF`) chống tràn bộ nhớ OOM; vô hiệu hóa `tile_cache` chọn lọc theo `plant_id` kèm `ETag` (thay cho `clear()` toàn cục); chuẩn hóa `AppError` ẩn lỗi SQLx thô khỏi HTTP `500`; đợi `map.isStyleLoaded()` và gộp sự kiện `mousemove` qua `requestAnimationFrame` trong `maplibre_bridge.js`.
-  * *TV1 (`spatial_grid_index` & Module 1):* Tách rõ nhánh kiểm tra `if fallback_u is not None:` khỏi `elif u[0] < 0.0:` trong `index.py` (tránh đảo dấu vector PCA hướng Tây); cắt tỉa sớm cửa sổ trượt ngoài `aoi_union`, lọc chồng lấn bằng `STRtree`/lưới băm và sửa lỗi cú pháp nhỏ trong script tiện ích QGIS.
-  * *TV2 (Module 2 & AI Worker):* Chặn giá trị nhiệt độ không hữu hạn (`math.isfinite`) trong `iec_62446_3_classifier.py`; cô lập bộ trích xuất/đệm đặc trưng SIFT theo từng phiên xử lý dải bay (thread-safe, không dùng biến toàn cục không khóa); dùng `psycopg_pool`, đọc ảnh thô 1 lần trên RAM để cắt ảnh lỗi Nadir, tách `requirements-worker.txt` gọn nhẹ (chỉ nạp `onnxruntime`, bỏ `torch` ở container runtime) và kiểm tra `Path Jail` (`Path.is_relative_to`) cho mọi đường dẫn tệp từ Redis.
-
-#### Đầu việc 7.0B (TV3 chủ trì, TV1 & TV2 phối hợp — Ngày 2–3 Tuần 7): Đóng gói `docker-compose.yml` Hoàn chỉnh & Triển khai Thực tế Mô hình Lai 2 Tầng (`Field GCS Local` + `VPS .id.vn / Cloudflare R2 / CI-CD`)
-* **1. Hoàn thiện Topology `docker-compose.yml` Chạy 1 Lệnh (`CLO2` & `CLO5`):**
+  * Vẽ chung sơ đồ khối tổng thể hệ thống (`Hình 1.1`), trong đó mỗi thành viên dùng khung nét đứt đỏ khoanh đúng phân hệ của mình (*"Phạm vi đồ án cá nhân"*) trên quyển riêng; thống nhất danh mục chữ viết tắt, bảng ký hiệu toán học và bộ số liệu chuẩn V3 đã nghiệm thu ở Mốc M2 (`145.979` tấm pin trên 4 nhà máy).
+* **2. Hoàn thiện Topology `docker-compose.yml` Chạy 1 Lệnh (`CLO2` & `CLO5`):**
   * Bổ sung `.dockerignore` ở thư mục gốc (loại trừ `data/`, `runs/`, `propotypes/`, `graphify-out/`, `.git`).
   * Xây dựng `infra/Dockerfile.frontend` multi-stage (`trunk build --release` biên dịch `solar_frontend` sang `wasm32-unknown-unknown` $\rightarrow$ đóng gói vào `nginx:alpine`) làm **Web Server kiêm Cổng Reverse Proxy Single-Origin**:
     * `location /`: phục vụ tĩnh gói `Leptos WASM` (`try_files $uri $uri/ /index.html;`, bật nén `gzip`/`brotli` cho `.wasm` & `.js`).
-    * `location /api/`: chuyển tiếp về `http://backend:8080` (nhờ chạy cùng một origin nên xóa bỏ hoàn toàn `CorsLayer::permissive()`); riêng `location /api/events/stream` tắt bộ đệm (`proxy_buffering off; proxy_cache off; proxy_read_timeout 3600s;`) đảm bảo luồng `SSE` đẩy màu lỗi thời gian thực `< 100 ms`.
-    * Chia lô upload trên giao diện theo từng đợt nhỏ (`5–8 cặp ảnh/request`, `< 50 MB`) kết hợp `client_max_body_size 100M;` trong NGINX để tương thích hoàn toàn với ngưỡng giới hạn `100 MB` của Cloudflare Proxy.
+    * `location /api/`: chuyển tiếp về `http://backend:8080` (nhờ chạy cùng một origin nên xóa bỏ hoàn toàn `CorsLayer::permissive()`); riêng `location /api/events/stream` tắt bộ đệm (`proxy_buffering off; proxy_cache off; proxy_read_timeout 3600s;`) đảm bảo luồng `SSE` đẩy màu lỗi thời gian thực `< 100 ms`; đặt `client_max_body_size 100M;` khớp với cơ chế chia lô upload `< 50 MB/request` từ Tuần 6.
   * Gia cố vận hành container chuẩn Linux: giữ nguyên quyền hạn tối thiểu non-root (`USER appuser`, `USER worker`), đóng cổng nội bộ `PostGIS (5432)` và `Redis (6379 + requirepass)` khỏi Internet (chỉ bind `127.0.0.1` khi debug local), cấu hình xoay vòng log (`max-size: "10m"`, `max-file: "3"`), giới hạn bộ nhớ `mem_limit` và tách tệp `.env` thật đặt riêng trên máy chủ (tuyệt đối không đưa secret vào Git).
-* **2. Phân tầng Lưu trữ Lai (`Local Hot Volume` + `Cloudflare R2 Object Storage`) & Xuất bản Tên miền `.id.vn`:**
+* **3. Phân tầng Lưu trữ Lai (`Local Hot Volume` + `Cloudflare R2 Object Storage`) & Xuất bản Tên miền `.id.vn` qua `CI/CD ghcr.io`:**
   * **Tầng dữ liệu nóng cục bộ (`Local Docker Volume`):** Giữ cặp ảnh bay thô `_W.JPG` & `_T.JPG` trên volume chia sẻ trực tiếp giữa `solar_backend` và `ai_worker` để thư viện C FFI `libdirp.so` giải mã bức xạ tốc độ đĩa mà không tốn băng thông tải vòng qua mạng.
   * **Tầng dữ liệu bản đồ đám mây (`Cloudflare R2 Free 10GB` — Chuẩn S3 API, `0đ` phí băng thông Egress):** Đẩy 04 gói bản đồ trực giao `.pmtiles` (`77,82 MB`) lên bucket R2 gắn tên miền phụ `https://cdn.<ten-mien>.id.vn` (cấu hình CORS mở `Range` & `Content-Range` cho giao thức `PMTiles HTTP 206 Partial Content` đã tích hợp sẵn trong `maplibre_bridge.js`), giảm `> 90%` tải băng thông và dung lượng đĩa cho VPS.
   * **Tên miền `.id.vn` + Cloudflare Full (Strict) SSL + Pipeline CI/CD Tinh gọn (`GitHub Actions` $\rightarrow$ `ghcr.io` $\rightarrow$ `VPS`):**

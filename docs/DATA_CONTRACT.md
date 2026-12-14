@@ -665,7 +665,7 @@ mb-util --image_format=webp --scheme=xyz ./tiles_tn19 ./tn19_ortho.mbtiles
 pmtiles convert ./tn19_ortho.mbtiles ./tn19_ortho.pmtiles
 ```
 
-### 7.3. Quy chuẩn Triển khai Lai Tuần 7 (`Field GCS Docker` + `VPS .id.vn / NGINX / Cloudflare R2 / CI-CD ghcr.io`)
+### 7.3. Quy chuẩn Gia cố Tuần 6 (`Pre-M2 Hardening`) & Triển khai Lai Tuần 7 (`Field GCS Docker` + `VPS .id.vn / NGINX / Cloudflare R2 / CI-CD ghcr.io`)
 *(Phụ lục mở rộng hạ tầng V6.3 — Bảo toàn 100% lược đồ 7 bảng, chữ ký Python & REST DTO đã khóa)*:
 - **Cổng biên `NGINX Single-Origin` (`Dockerfile.frontend`) & `Cloudflare Full (Strict) Origin CA`:**
   - Phục vụ tĩnh gói `Leptos WASM` tại `/` và chuyển tiếp `/api/*` sang `http://backend:8080` trên cùng tên miền `https://solargis.<ten-mien>.id.vn` (tắt `CorsLayer::permissive()`).
