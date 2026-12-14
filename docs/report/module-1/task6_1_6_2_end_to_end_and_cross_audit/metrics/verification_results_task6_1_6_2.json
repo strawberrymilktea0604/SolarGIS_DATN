@@ -1,0 +1,14 @@
+{
+  "task": "Week 6 — Task 6.1 (E2E 4 Plants M2) & Task 6.2 (IEC 5x5 Cross-Altitude, Cross-Sensor & Failure Cases)",
+  "postgis_verified_total_modules": 145979,
+  "postgis_verified_recovered_modules": 5955,
+  "matches_v3_contract_145979": true,
+  "axum_backend_online": true,
+  "cross_altitude_tiers_audited": 10,
+  "cross_sensor_mean_coverage_pct": 99.64,
+  "test_tile_miss_rate_pct": 3.5,
+  "full_plant_after_snapping_miss_rate_pct": 0.35,
+  "geometric_error_reduction_pct": 90.05,
+  "non_lattice_fp_filtered_4plants": 104683,
+  "live_webgis_screenshot_present": true
+}
