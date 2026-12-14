@@ -1,7 +1,7 @@
 # ĐẶC TẢ HỆ THỐNG THIẾT KẾ, PHÂN CẤP THỊ GIÁC & KIẾN TRÚC FRONTEND (`DESIGN.md`)
 ## DỰ ÁN: HỆ THỐNG BẢN SAO SỐ (DIGITAL TWIN) & AI ĐA LUỒNG GIÁM SÁT NHÀ MÁY ĐIỆN MẶT TRỜI (`SOLARGIS_DATN`)
 
-- **Phiên bản:** `V1.1 (Bổ sung Hệ thống Phân cấp 4 Tầng & Kỷ luật Chống "AI Slop" khi lập trình UI/WASM)`
+- **Phiên bản:** `V6.3 (Đồng bộ Hệ thống Phân cấp 4 Tầng, Chống "AI Slop", Hardening Tuần 6 & Triển khai Hybrid .id.vn / R2 Tuần 7–9)`
 - **Phân hệ mục tiêu:** `modules/module3_digital_twin_app/crates/solar_frontend` (kết nối `solar_shared` & `solar_backend`)
 - **Ngăn xếp công nghệ khóa cứng:** **100% Full-Stack Rust** — `Leptos 0.6 (CSR / wasm32-unknown-unknown)` + `Trunk` + Thin JS-Bridge `#[wasm_bindgen]` + `MapLibre GL JS v4.7+ (WebGL 60 FPS)` + `PMTiles v3.2+`
 - **Tiêu chuẩn nghiệp vụ tham chiếu:** `IEC TS 62446-3:2017` (Outdoor Infrared Thermography of PV Plants) & `IEA PVPS Task 13`
@@ -353,14 +353,19 @@ Mọi thay đổi giao diện **tuyệt đối không được phá vỡ 05 hợ
 
 ---
 
-## 6. ĐỒNG BỘ REST API, CHẾ ĐỘ BẢO VỆ HỘI ĐỒNG & LỘ TRÌNH CODE (`TUẦN 4 -> TUẦN 6`)
+## 6. ĐỒNG BỘ REST API, CHẾ ĐỘ BẢO VỆ HỘI ĐỒNG & LỘ TRÌNH HOÀN THIỆN (`TUẦN 4 -> TUẦN 9`)
 
-### 6.1. Bảng Đối chiếu Endpoint Backend (`crates/solar_backend`)
+### 6.1. Bảng Đối chiếu Endpoint Backend (`crates/solar_backend`) & Lộ trình Khóa Mã nguồn
 - **Đã chạy thật 100% (Sẵn sàng ghép UI ngay):** `GET /api/health`, `GET /api/metrics`, `GET /api/plants`, `GET /api/tiles/:plant/:z/:x/:y.mvt`, `GET /tiles/{code}_ortho.pmtiles`, `GET /api/events/stream` (SSE), `POST /api/campaigns/mock_run_10pairs`, `GET /api/campaigns/:id/fault_states`.
-- **Cần nối thêm SQLx song song khi dựng UI Tuần 4–6:**
+- **Lộ trình hoàn thiện & gia cố từ Tuần 4 đến Tuần 9:**
   - **Tuần 4 (`4.3`):** `GET /api/plants/:plant/campaigns`, `POST /api/campaigns`, `POST /api/campaigns/:id/upload`.
   - **Tuần 5 (`5.3`):** `GET /api/campaigns/:id/inspections`, `GET /api/modules/:module_id/detail`.
-  - **Tuần 6 (`6.3`):** Hoàn thiện SQL trả `affected_modules` trong `PATCH /api/inspections/:log_id/qc` và biên dịch `templates/iec_62446_3_report.typ` trong `POST /api/campaigns/:id/report.pdf` (`tokio::task::spawn_blocking`).
+  - **Tuần 6 (`6.0 & 6.3` — Pre-M2 Hardening & Hoàn thiện `UC07`):**
+    1. Tách 2 CTE độc lập trong SQL `get_blocks_summary` (triệt tiêu Tích Đề-các sai số liệu ~25×), đồng bộ `capacity_mwp` của 4 nhà máy động từ `GET /api/plants`, vô hiệu hóa `tile_cache` theo `plant_id` kèm `ETag`, streaming upload kiểm tra chữ ký JPEG (`0xFF 0xD8 0xFF`) và chia lô upload trên UI `5–8 cặp ảnh/request` (`< 50 MB`, tương thích trần `100 MB` của Cloudflare Proxy).
+    2. Trên `maplibre_bridge.js` & `solar_frontend`: bổ sung hàng đợi chờ `map.isStyleLoaded()`, gộp sự kiện `mousemove` qua `requestAnimationFrame`, gắn `request_epoch` chống ghi đè phản hồi cũ và debounce ô tìm kiếm `250 ms`.
+    3. Hoàn thiện SQL trả `affected_modules` trong `PATCH /api/inspections/:log_id/qc`, biên dịch thật `templates/iec_62446_3_report.typ` trong `POST /api/campaigns/:id/report.pdf` (`tokio::task::spawn_blocking`) và kích hoạt tải tệp `Blob` `.pdf` thật trên trình duyệt.
+  - **Tuần 7 (`7.0` — Đóng gói Single-Origin & Hybrid Cloud `.id.vn` / `Cloudflare R2`):** Đóng gói `solar_frontend` (`trunk build --release`) vào `infra/Dockerfile.frontend` (`nginx:alpine`) phục vụ `/` và reverse proxy `/api/*` sang `backend:8080` (`proxy_buffering off` cho SSE, tắt `CorsLayer::permissive()`), đọc 4 gói `.pmtiles` trực tiếp từ **Cloudflare R2 (`https://cdn.<ten-mien>.id.vn`)** qua giao thức `HTTP 206 Range Requests` và phát hành tự động qua `GitHub Actions -> ghcr.io -> VPS (.id.vn + Cloudflare Origin CA Full Strict)`.
+  - **Tuần 8 – Tuần 9 (`8.1 & 9.1` — Kiểm thử Chéo & Bảo vệ Hội đồng):** Kiểm thử chéo giao diện trên cả Local Docker và cổng trực tuyến `https://solargis.<ten-mien>.id.vn`; gắn **Mã QR trực tiếp** lên Slide 39–40 song hành cùng Local Docker 60 FPS tại bục giảng.
 
 ### 6.2. Công tắc `Clean Presentation Mode` (`Alt + P`) Phục vụ Kiểm duyệt Slide Bảo vệ
 - **Chế độ Mặc định (`Engineering Telemetry Mode`):** Hiển thị đầy đủ các chỉ số kỹ thuật (`WASM -> WebGL ms`, `MVT Cache %`, `GSD cm/px`, `Spatial IoU`, `Hungarian Margin`) phục vụ Demo trực tiếp trước Hội đồng và chụp hình cho **Chương 5–6** quyển thuyết minh + **Slide 39–40**.

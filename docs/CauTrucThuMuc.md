@@ -6,19 +6,25 @@ solargis-digital-twin-rust/
 
 ├── docs/                        # Hồ sơ học thuật & Quy chế ĐATN
 
-│   ├── DATA_CONTRACT.md         # Hợp đồng giao tiếp dữ liệu V6.1 (Khóa cứng ngày 16/11/2026)
+│   ├── DATA_CONTRACT.md         # Hợp đồng giao tiếp dữ liệu V6.1 + Phụ lục triển khai V6.3 (Khóa cứng lược đồ 7 bảng)
 
-│   ├── dac_ta_tong_quan_datn_solargis.md          # Đặc tả tổng quan đề tài ĐATN V6.1
+│   ├── Mau_DATN_01_Phieu_Giao_Nhiem_Vu.md         # Phiếu giao nhiệm vụ ĐATN chuẩn QĐ 483/QĐ-ĐHXDHN
 
-│   ├── ke_hoach_phan_cong_chi_tiet_9_tuan_solargis.md # Kế hoạch phân công 9 tuần V6.1
+│   ├── dac_ta_tong_quan_datn_solargis.md          # Đặc tả tổng quan đề tài ĐATN V6.3
 
-│   ├── HUONG_DAN_CHAY_BACKEND_FRONTEND.md         # Hướng dẫn khởi chạy PostGIS, Axum & Leptos WASM
+│   ├── ke_hoach_phan_cong_chi_tiet_9_tuan_solargis.md # Kế hoạch phân công 9 tuần V6.3 (Giai đoạn 1 -> 3)
+
+│   ├── chuan_hoa_form_phuong_phap_luan_va_khao_sat_toan_du_an.md # Chuẩn hóa Form 7 chương, Slide, Phương pháp luận & Ma trận khảo sát V6.3
+
+│   ├── DESIGN.md                                  # Đặc tả hệ thống thiết kế giao diện SCADA/GIS & Chống AI Slop
+
+│   ├── HUONG_DAN_CHAY_BACKEND_FRONTEND.md         # Hướng dẫn chạy Local Full-Stack & Triển khai VPS (.id.vn + R2 + CI/CD)
 
 │   ├── CauTrucThuMuc.md                           # Cây cấu trúc thư mục dự án
 
 │   ├── pttkht/                  # Hồ sơ & Sơ đồ 6 bước PTTKHT (PlantUML, DBML & PNG)
 
-│   │   ├── PTTKHT_Buoc1_2_3_UseCase_ERD.md        # Đặc tả PTTKHT Bước 1 đến Bước 5 (Bản V6.1)
+│   │   ├── PTTKHT_Buoc1_2_3_UseCase_ERD.md        # Đặc tả PTTKHT Bước 1 đến Bước 5 (Bản V6.3)
 
 │   │   ├── 00_fdd_hierarchy.puml                  # Sơ đồ phân rã chức năng FDD
 
@@ -54,13 +60,15 @@ solargis-digital-twin-rust/
 
 │
 
-├── infra/                       # Hạ tầng Docker & CSDL (TV3 chủ trì, TV1 hỗ trợ)
+├── infra/                       # Hạ tầng Docker, NGINX Reverse Proxy & CSDL (TV3 chủ trì, TV1 hỗ trợ)
 
-│   ├── docker-compose.yml       # Chạy trọn bộ PostGIS 16-3.4, Redis 7, Rust Backend, AI Worker
+│   ├── docker-compose.yml       # Chạy trọn bộ NGINX + Leptos WASM, Rust Backend, PostGIS 16-3.4, Redis 7, AI Worker
 
-│   ├── Dockerfile.backend       # Build Rust Axum + trình biên dịch Typst PDF
+│   ├── Dockerfile.frontend      # (Tuần 7) Multi-stage Trunk WASM -> NGINX Single-Origin Reverse Proxy
 
-│   ├── Dockerfile.worker        # Build Python AI Worker (--platform=linux/amd64 + DJI SDK)
+│   ├── Dockerfile.backend       # Multi-stage Build Rust Axum + trình biên dịch Typst PDF (non-root appuser)
+
+│   ├── Dockerfile.worker        # Build Python AI Worker (--platform=linux/amd64 + DJI SDK, non-root worker)
 
 │   ├── dji_tsdk/                # Thư viện gốc DJI Thermal SDK (linux/ *.so & windows/ *.dll + libv_list.ini)
 

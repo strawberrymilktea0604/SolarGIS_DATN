@@ -23,8 +23,10 @@ Hợp đồng giao tiếp (DATA_CONTRACT.md - Mục 4):
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 import json
 import logging
+import math
 import os
 import queue
 import signal
@@ -34,12 +36,17 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
 
 import cv2
 import numpy as np
 import psycopg
 import redis
+
+try:
+    from psycopg_pool import ConnectionPool
+except ImportError:  # pragma: no cover - fallback khi chạy môi trường tối giản không cài psycopg_pool
+    ConnectionPool = None  # type: ignore[assignment]
 
 # Bảo đảm nạp được các gói nội bộ dù chạy trực tiếp hay qua `python -m`
 _REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -105,6 +112,112 @@ WORKER_MODE = os.environ.get("WORKER_MODE", "MOCK").upper()  # MOCK (Tuần 3) h
 
 _running = True
 _PIPELINE_INSTANCE: Optional["RealAIStripPipeline"] = None
+
+
+def get_allowed_data_roots() -> List[Path]:
+    """
+    Trả về danh sách các thư mục gốc hợp lệ (Path Jail) cho mọi tệp ảnh nhận từ hàng đợi Redis.
+    Có thể ghi đè qua biến môi trường `SOLARGIS_ALLOWED_DATA_DIRS` (phân tách bằng `os.pathsep`).
+    """
+    raw_env = os.environ.get("SOLARGIS_ALLOWED_DATA_DIRS", "").strip()
+    roots: List[Path] = []
+    if raw_env:
+        for item in raw_env.split(os.pathsep):
+            item = item.strip()
+            if item:
+                roots.append(Path(item).resolve())
+    else:
+        for env_key in ("UPLOAD_DIR", "SOLARGIS_DATA_DIR", "SOLARGIS_CROPS_DIR"):
+            val = os.environ.get(env_key, "").strip()
+            if val:
+                roots.append(Path(val).resolve())
+        roots.append((_REPO_ROOT / "data").resolve())
+        app_data = Path("/app/data")
+        if app_data.exists():
+            roots.append(app_data.resolve())
+
+    deduped: List[Path] = []
+    seen = set()
+    for r in roots:
+        key = str(r)
+        if key not in seen:
+            seen.add(key)
+            deduped.append(r)
+    return deduped
+
+
+def validate_path_in_jail(
+    raw_path: Optional[str],
+    allowed_roots: Sequence[Path],
+) -> Optional[Path]:
+    """
+    Kiểm tra Path Jail bằng `Path.is_relative_to(...)`: chặn path traversal (`..`),
+    null byte hoặc đường dẫn nằm ngoài các thư mục dữ liệu được phép.
+    """
+    if raw_path is None:
+        return None
+    path_str = str(raw_path).strip()
+    if not path_str:
+        return None
+    if "\x00" in path_str:
+        raise ValueError(f"Path Jail violation: đường dẫn chứa ký tự null không hợp lệ: {raw_path!r}")
+    if not allowed_roots:
+        raise ValueError("Path Jail violation: không có thư mục gốc hợp lệ nào được cấu hình.")
+
+    candidate = Path(path_str).resolve()
+    resolved_roots = [Path(r).resolve() for r in allowed_roots]
+    if not any(candidate.is_relative_to(root) for root in resolved_roots):
+        raise ValueError(
+            f"Path Jail violation: đường dẫn '{raw_path}' (resolved='{candidate}') "
+            f"nằm ngoài danh sách thư mục được phép {[str(r) for r in resolved_roots]}."
+        )
+    return candidate
+
+
+def sanitize_strip_job_paths(
+    job: Dict[str, Any],
+    allowed_roots: Optional[Sequence[Path]] = None,
+) -> Dict[str, Any]:
+    """
+    Xác thực Path Jail cho toàn bộ `rgb_path` và `thermal_path` trong gói job nhận từ Redis.
+    Ném `ValueError` ngay lập tức nếu bất kỳ đường dẫn nào thoát ra khỏi thư mục cho phép.
+    """
+    roots = list(allowed_roots) if allowed_roots is not None else get_allowed_data_roots()
+    for pair in job.get("image_pairs", []):
+        if not isinstance(pair, dict):
+            continue
+        for key in ("rgb_path", "thermal_path"):
+            val = pair.get(key)
+            if val is not None and str(val).strip() != "":
+                validate_path_in_jail(str(val), roots)
+    return job
+
+
+def create_db_connection_pool(
+    dsn: str,
+    min_size: int = 1,
+    max_size: int = 4,
+) -> Optional[Any]:
+    """Khởi tạo `psycopg_pool.ConnectionPool` cho AI Worker (tái sử dụng kết nối DB an toàn)."""
+    if ConnectionPool is None:
+        logger.warning("Thư viện `psycopg_pool` chưa được cài đặt; dùng `psycopg.connect` dự phòng.")
+        return None
+    return ConnectionPool(
+        conninfo=dsn,
+        min_size=max(1, int(min_size)),
+        max_size=max(1, int(max_size)),
+        open=True,
+    )
+
+
+@contextmanager
+def _acquire_db_connection(pool: Optional[Any], dsn: str) -> Iterator[psycopg.Connection]:
+    if pool is not None:
+        with pool.connection() as conn:
+            yield conn
+    else:
+        with psycopg.connect(dsn) as conn:
+            yield conn
 
 
 def _handle_signal(signum, _frame):
@@ -189,10 +302,12 @@ def extract_fault_temperatures_from_map(
     fault_mask = np.zeros((h, w), dtype=np.uint8)
     cv2.fillPoly(fault_mask, [poly_int], 1)
     f_vals = temp_map_c[fault_mask == 1]
+    f_vals = f_vals[np.isfinite(f_vals)]
     if f_vals.size == 0:
         cx = int(np.clip(round(float(poly[:, 0].mean())), 0, w - 1))
         cy = int(np.clip(round(float(poly[:, 1].mean())), 0, h - 1))
-        t_max = float(temp_map_c[cy, cx])
+        center_val = float(temp_map_c[cy, cx])
+        t_max = center_val if math.isfinite(center_val) else float(ambient_fallback_c + 24.0)
     else:
         t_max = float(np.percentile(f_vals, 99.0))
 
@@ -214,8 +329,10 @@ def extract_fault_temperatures_from_map(
         ref_mask[fault_mask == 1] = 0
 
     ref_vals = temp_map_c[ref_mask == 1]
+    ref_vals = ref_vals[np.isfinite(ref_vals)]
     if ref_vals.size < 25:
         ref_vals = temp_map_c[fault_mask == 0]
+        ref_vals = ref_vals[np.isfinite(ref_vals)]
     if ref_vals.size > 0:
         # Lọc bỏ phần đất/mặt nước quá lạnh bằng nửa trên phân bố để bám sát nhiệt độ mặt kính pin lành
         q25 = float(np.percentile(ref_vals, 25.0))
@@ -225,8 +342,190 @@ def extract_fault_temperatures_from_map(
     else:
         t_med = float(ambient_fallback_c + 12.0)
 
+    if not math.isfinite(t_max) or not math.isfinite(t_med):
+        t_med = float(ambient_fallback_c + 12.0)
+        t_max = t_med + 12.0
+
     delta_t = max(0.0, t_max - t_med)
     return round(t_max, 2), round(t_med, 2), round(delta_t, 2)
+
+
+def _letterbox_bgr(
+    img_bgr: np.ndarray,
+    new_shape: int,
+    color: Tuple[int, int, int] = (114, 114, 114),
+) -> Tuple[np.ndarray, float, Tuple[float, float]]:
+    h, w = img_bgr.shape[:2]
+    if h == new_shape and w == new_shape:
+        return img_bgr, 1.0, (0.0, 0.0)
+    r = min(new_shape / h, new_shape / w)
+    new_unpad = (int(round(w * r)), int(round(h * r)))
+    dw = (new_shape - new_unpad[0]) / 2.0
+    dh = (new_shape - new_unpad[1]) / 2.0
+    if (w, h) != new_unpad:
+        img_bgr = cv2.resize(img_bgr, new_unpad, interpolation=cv2.INTER_LINEAR)
+    top, bottom = int(round(dh - 0.1)), int(round(dh + 0.1))
+    left, right = int(round(dw - 0.1)), int(round(dw + 0.1))
+    padded = cv2.copyMakeBorder(img_bgr, top, bottom, left, right, cv2.BORDER_CONSTANT, value=color)
+    return padded, r, (dw, dh)
+
+
+def _xywhr_to_xyxyxyxy(xywhr: np.ndarray) -> np.ndarray:
+    if len(xywhr) == 0:
+        return np.empty((0, 4, 2), dtype=np.float64)
+    cx = xywhr[:, 0:1]
+    cy = xywhr[:, 1:2]
+    w = xywhr[:, 2:3] * 0.5
+    h = xywhr[:, 3:4] * 0.5
+    angle = xywhr[:, 4:5]
+    cos_a = np.cos(angle)
+    sin_a = np.sin(angle)
+    vec1_x = w * cos_a
+    vec1_y = w * sin_a
+    vec2_x = -h * sin_a
+    vec2_y = h * cos_a
+    p1 = np.concatenate([cx + vec1_x + vec2_x, cy + vec1_y + vec2_y], axis=1)
+    p2 = np.concatenate([cx + vec1_x - vec2_x, cy + vec1_y - vec2_y], axis=1)
+    p3 = np.concatenate([cx - vec1_x - vec2_x, cy - vec1_y - vec2_y], axis=1)
+    p4 = np.concatenate([cx - vec1_x + vec2_x, cy - vec1_y + vec2_y], axis=1)
+    return np.stack([p1, p2, p3, p4], axis=1).astype(np.float64)
+
+
+class _OnnxObbRunner:
+    """
+    Bộ suy luận YOLO11-OBB thuần ONNX Runtime (không cần PyTorch / Ultralytics trong container runtime).
+    Hỗ trợ cả mô hình 1 lớp (`AI 2A`) và đa lớp (`AI 2B` 4 lớp lỗi nhiệt).
+    """
+
+    def __init__(
+        self,
+        onnx_path: str | Path,
+        imgsz: int,
+        conf: float,
+        iou_thres: float = 0.45,
+        max_det: int = 800,
+    ) -> None:
+        import onnxruntime as ort
+
+        self.onnx_path = Path(onnx_path)
+        self.imgsz = int(imgsz)
+        self.conf = float(conf)
+        self.iou_thres = float(iou_thres)
+        self.max_det = int(max_det)
+
+        sess_opts = ort.SessionOptions()
+        sess_opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+        avail = ort.get_available_providers()
+        providers = (
+            ["CUDAExecutionProvider", "CPUExecutionProvider"]
+            if "CUDAExecutionProvider" in avail
+            else ["CPUExecutionProvider"]
+        )
+        self.session = ort.InferenceSession(str(self.onnx_path), sess_options=sess_opts, providers=providers)
+        inp = self.session.get_inputs()[0]
+        self.input_name = inp.name
+        self.input_dtype = np.float16 if "float16" in inp.type else np.float32
+
+    def _predict_one(self, img_bgr: np.ndarray) -> Tuple[np.ndarray, List[int], List[float]]:
+        padded, ratio, (pad_w, pad_h) = _letterbox_bgr(img_bgr, new_shape=self.imgsz)
+        rgb = cv2.cvtColor(padded, cv2.COLOR_BGR2RGB)
+        tensor = np.ascontiguousarray(np.transpose(rgb, (2, 0, 1))[None, ...], dtype=np.float32) / 255.0
+        if self.input_dtype == np.float16:
+            tensor = tensor.astype(np.float16)
+
+        raw_out = self.session.run(None, {self.input_name: tensor})[0]
+        preds = np.asarray(raw_out, dtype=np.float32)
+        if preds.ndim == 3:
+            preds = preds[0]
+        preds = preds.T
+        if preds.shape[1] < 6:
+            return np.empty((0, 4, 2), dtype=np.float64), [], []
+
+        num_classes = preds.shape[1] - 5
+        scores_mat = preds[:, 4 : 4 + num_classes]
+        if num_classes == 1:
+            cls_ids_all = np.zeros(len(preds), dtype=np.int64)
+            scores = scores_mat[:, 0]
+        else:
+            cls_ids_all = np.argmax(scores_mat, axis=1)
+            scores = scores_mat[np.arange(len(preds)), cls_ids_all]
+
+        mask = scores >= self.conf
+        if not np.any(mask):
+            return np.empty((0, 4, 2), dtype=np.float64), [], []
+
+        preds = preds[mask]
+        scores = scores[mask]
+        cls_ids_all = cls_ids_all[mask]
+
+        if len(scores) > 3000:
+            top_idx = np.argsort(scores)[::-1][:3000]
+            preds = preds[top_idx]
+            scores = scores[top_idx]
+            cls_ids_all = cls_ids_all[top_idx]
+
+        xywh = preds[:, :4]
+        angles_rad = preds[:, -1]
+        angles_deg = angles_rad * (180.0 / np.pi)
+        rotated_boxes = [
+            ((float(cx), float(cy)), (float(w), float(h)), float(ang))
+            for (cx, cy, w, h), ang in zip(xywh, angles_deg)
+        ]
+        keep = cv2.dnn.NMSBoxesRotated(rotated_boxes, scores.tolist(), self.conf, self.iou_thres)
+        if len(keep) == 0:
+            return np.empty((0, 4, 2), dtype=np.float64), [], []
+
+        keep_idx = np.asarray(keep, dtype=np.int64).reshape(-1)
+        if len(keep_idx) > self.max_det:
+            sub_order = np.argsort(scores[keep_idx])[::-1][: self.max_det]
+            keep_idx = keep_idx[sub_order]
+
+        kept_xywhr = np.column_stack([xywh[keep_idx], angles_rad[keep_idx]])
+        corners = _xywhr_to_xyxyxyxy(kept_xywhr)
+        orig_h, orig_w = img_bgr.shape[:2]
+        corners[..., 0] = np.clip((corners[..., 0] - pad_w) / ratio, 0.0, float(orig_w))
+        corners[..., 1] = np.clip((corners[..., 1] - pad_h) / ratio, 0.0, float(orig_h))
+        return corners, [int(c) for c in cls_ids_all[keep_idx].tolist()], [float(s) for s in scores[keep_idx].tolist()]
+
+    def predict_batch(self, imgs: Sequence[np.ndarray]) -> List[Tuple[np.ndarray, List[int], List[float]]]:
+        return [self._predict_one(img) for img in imgs]
+
+
+class _UltralyticsObbRunner:
+    """Bộ suy luận dự phòng cho trọng số PyTorch (`.pt`) trên máy phát triển."""
+
+    def __init__(self, weights_path: str | Path, imgsz: int, conf: float) -> None:
+        from ultralytics import YOLO
+
+        self.model = YOLO(str(weights_path), task="obb")
+        self.imgsz = int(imgsz)
+        self.conf = float(conf)
+
+    def predict_batch(self, imgs: Sequence[np.ndarray]) -> List[Tuple[np.ndarray, List[int], List[float]]]:
+        res_list = self.model.predict(
+            source=list(imgs),
+            imgsz=self.imgsz,
+            conf=self.conf,
+            rect=False,
+            verbose=False,
+        )
+        out: List[Tuple[np.ndarray, List[int], List[float]]] = []
+        for res in res_list:
+            if res is None or getattr(res, "obb", None) is None or len(res.obb) == 0:
+                out.append((np.empty((0, 4, 2), dtype=np.float64), [], []))
+            else:
+                pts = res.obb.xyxyxyxy.detach().cpu().numpy().astype(np.float64)
+                cls_ids = [int(c) for c in res.obb.cls.detach().cpu().numpy().tolist()]
+                confs = [float(c) for c in res.obb.conf.detach().cpu().numpy().tolist()]
+                out.append((pts, cls_ids, confs))
+        return out
+
+
+def _build_obb_runner(weights_path: str | Path, imgsz: int, conf: float) -> Any:
+    p = Path(weights_path)
+    if p.suffix.lower() == ".onnx":
+        return _OnnxObbRunner(p, imgsz=imgsz, conf=conf)
+    return _UltralyticsObbRunner(p, imgsz=imgsz, conf=conf)
 
 
 @dataclass
@@ -256,6 +555,8 @@ class _InferredPairPacket:
     temp_map_c: Optional[np.ndarray]
     d_along_m: float
     infer_ms: float
+    rgb_img: Optional[np.ndarray] = None
+    thermal_img: Optional[np.ndarray] = None
 
 
 @dataclass
@@ -271,6 +572,8 @@ class RealAIPipelineConfig:
     use_dynamic_ironbow_for_agc: bool = False
     crop_output_dir: Optional[str | Path] = None
     min_observations_for_auto_verify: int = 1
+    max_cached_fault_frames: int = 16
+    allowed_data_roots: Optional[Sequence[Path]] = None
 
 
 class RealAIStripPipeline:
@@ -292,8 +595,6 @@ class RealAIStripPipeline:
         m2ea_aligner_json: Optional[str | Path] = None,
         config: Optional[RealAIPipelineConfig] = None,
     ) -> None:
-        from ultralytics import YOLO
-
         cfg = config or RealAIPipelineConfig()
         self.grid_index = grid_index
         self.io_workers = int(max(1, cfg.io_workers))
@@ -304,9 +605,15 @@ class RealAIStripPipeline:
         self.ai2b_imgsz = int(cfg.ai2b_imgsz)
         self.use_dynamic_ironbow_for_agc = bool(cfg.use_dynamic_ironbow_for_agc)
         self.crop_output_dir = cfg.crop_output_dir
+        self.max_cached_fault_frames = int(max(0, cfg.max_cached_fault_frames))
+        self.allowed_data_roots = (
+            [Path(r).resolve() for r in cfg.allowed_data_roots]
+            if cfg.allowed_data_roots is not None
+            else None
+        )
 
-        self.ai2a_model = YOLO(str(ai2a_weights_path), task="obb")
-        self.ai2b_model = YOLO(str(ai2b_weights_path), task="obb")
+        self.ai2a_model = _build_obb_runner(ai2a_weights_path, imgsz=self.ai2a_imgsz, conf=self.ai2a_conf)
+        self.ai2b_model = _build_obb_runner(ai2b_weights_path, imgsz=self.ai2b_imgsz, conf=self.ai2b_conf)
         self.dirp_decoder = DJIDirpDecoder()
 
         self.aligners: Dict[str, DualSensorAligner] = {
@@ -362,6 +669,11 @@ class RealAIStripPipeline:
         t0 = time.perf_counter()
         rgb_path = pair.get("rgb_path")
         thermal_path = pair.get("thermal_path")
+        if self.allowed_data_roots is not None:
+            if rgb_path:
+                validate_path_in_jail(str(rgb_path), self.allowed_data_roots)
+            if thermal_path:
+                validate_path_in_jail(str(thermal_path), self.allowed_data_roots)
 
         has_rgb = bool(rgb_path and Path(rgb_path).exists())
         has_thermal = bool(thermal_path and Path(thermal_path).exists())
@@ -404,35 +716,23 @@ class RealAIStripPipeline:
         rgb_preds: Dict[int, Tuple[np.ndarray, List[float]]] = {}
         if rgb_indices:
             rgb_imgs = [batch[i].rgb_img for i in rgb_indices]
-            res_list = self.ai2a_model.predict(
-                source=rgb_imgs,
-                imgsz=self.ai2a_imgsz,
-                conf=self.ai2a_conf,
-                rect=False,
-                verbose=False,
-            )
-            for idx, res in zip(rgb_indices, res_list):
-                pts, _, confs = self._extract_obb_from_result(res)
+            res_list = self.ai2a_model.predict_batch(rgb_imgs)
+            for idx, (pts, _, confs) in zip(rgb_indices, res_list):
                 rgb_preds[idx] = (pts, confs)
 
         therm_preds: Dict[int, Tuple[np.ndarray, List[int], List[float]]] = {}
         if therm_indices:
             therm_imgs = [batch[i].thermal_img for i in therm_indices]
-            res_list = self.ai2b_model.predict(
-                source=therm_imgs,
-                imgsz=self.ai2b_imgsz,
-                conf=self.ai2b_conf,
-                rect=False,
-                verbose=False,
-            )
-            for idx, res in zip(therm_indices, res_list):
-                therm_preds[idx] = self._extract_obb_from_result(res)
+            res_list = self.ai2b_model.predict_batch(therm_imgs)
+            for idx, item in zip(therm_indices, res_list):
+                therm_preds[idx] = item
 
         per_item_ms = ((time.perf_counter() - t0) * 1000.0) / max(len(batch), 1)
         out: List[_InferredPairPacket] = []
         for i, pkt in enumerate(batch):
             p_boxes, p_confs = rgb_preds.get(i, (np.empty((0, 4, 2), dtype=np.float64), []))
             f_boxes, f_cls, f_confs = therm_preds.get(i, (np.empty((0, 4, 2), dtype=np.float64), [], []))
+            has_faults = len(f_boxes) > 0 and self.crop_output_dir is not None
             out.append(
                 _InferredPairPacket(
                     pair_meta=pkt.pair_meta,
@@ -445,6 +745,8 @@ class RealAIStripPipeline:
                     temp_map_c=pkt.temp_map_c,
                     d_along_m=pkt.d_along_m,
                     infer_ms=per_item_ms,
+                    rgb_img=pkt.rgb_img if has_faults else None,
+                    thermal_img=pkt.thermal_img if has_faults else None,
                 )
             )
         return out
@@ -606,12 +908,34 @@ class RealAIStripPipeline:
                     )
                 )
 
-        agg_summary = self.multiview_agg.aggregate(
-            observations=raw_observations,
-            campaign_id=campaign_id,
-            irradiance_wm2=irradiance_wm2,
-            crop_output_dir=self.crop_output_dir,
-        )
+        preloaded_images: Dict[str, Optional[np.ndarray]] = {}
+        if self.crop_output_dir is not None and self.max_cached_fault_frames > 0:
+            cached_frames = 0
+            for pkt in ordered:
+                if len(pkt.fault_obbs_px) == 0:
+                    continue
+                if cached_frames >= self.max_cached_fault_frames:
+                    break
+                m = pkt.pair_meta
+                if pkt.rgb_img is not None and m.get("rgb_path"):
+                    preloaded_images[str(Path(str(m["rgb_path"])))] = pkt.rgb_img
+                if pkt.thermal_img is not None and m.get("thermal_path"):
+                    preloaded_images[str(Path(str(m["thermal_path"])))] = pkt.thermal_img
+                cached_frames += 1
+
+        try:
+            agg_summary = self.multiview_agg.aggregate(
+                observations=raw_observations,
+                campaign_id=campaign_id,
+                irradiance_wm2=irradiance_wm2,
+                crop_output_dir=self.crop_output_dir,
+                preloaded_images=preloaded_images if preloaded_images else None,
+            )
+        finally:
+            preloaded_images.clear()
+            for pkt in ordered:
+                pkt.rgb_img = None
+                pkt.thermal_img = None
         stage3_ms = (time.perf_counter() - t0) * 1000.0
         diag = {
             "anchoring_mode": strip_proj.anchoring_mode,
@@ -732,14 +1056,16 @@ def _get_or_init_real_ai_pipeline() -> RealAIStripPipeline:
         return _PIPELINE_INSTANCE
 
     weights_dir = Path(os.environ.get("SOLARGIS_WEIGHTS_DIR", str(_REPO_ROOT / "data" / "artifacts" / "weights" / "module2")))
-    use_onnx = os.environ.get("USE_ONNX_RUNTIME", "0").lower() in ("1", "true", "yes")
-    ext = ".onnx" if use_onnx else ".pt"
+    use_onnx_env = os.environ.get("USE_ONNX_RUNTIME", "1").lower() in ("1", "true", "yes")
+    ext = ".onnx" if use_onnx_env else ".pt"
     ai2a_path = Path(os.environ.get("AI2A_WEIGHTS_PATH", str(weights_dir / f"ai2a_rgb_panel_yolo11s_obb_best{ext}")))
     ai2b_path = Path(os.environ.get("AI2B_WEIGHTS_PATH", str(weights_dir / f"ai2b_thermal_4class_yolo11s_obb_best{ext}")))
     if not ai2a_path.exists():
-        ai2a_path = weights_dir / "ai2a_rgb_panel_yolo11s_obb_best.pt"
+        alt_ext = ".pt" if ext == ".onnx" else ".onnx"
+        ai2a_path = weights_dir / f"ai2a_rgb_panel_yolo11s_obb_best{alt_ext}"
     if not ai2b_path.exists():
-        ai2b_path = weights_dir / "ai2b_thermal_4class_yolo11s_obb_best.pt"
+        alt_ext = ".pt" if ext == ".onnx" else ".onnx"
+        ai2b_path = weights_dir / f"ai2b_thermal_4class_yolo11s_obb_best{alt_ext}"
 
     align_dir = _REPO_ROOT / "data" / "artifacts" / "task3_2_dual_sensor_align"
     align_fallback_dir = _REPO_ROOT / "docs" / "report" / "task3_2_dual_sensor_align" / "metrics"
@@ -773,6 +1099,7 @@ def _get_or_init_real_ai_pipeline() -> RealAIStripPipeline:
             use_dynamic_ironbow_for_agc=use_dyn_ironbow,
             crop_output_dir=os.environ.get("SOLARGIS_CROPS_DIR", str(_REPO_ROOT / "data" / "crops")),
             min_observations_for_auto_verify=int(os.environ.get("MIN_OBS_AUTO_VERIFY", "1")),
+            allowed_data_roots=get_allowed_data_roots(),
         ),
     )
     return _PIPELINE_INSTANCE
@@ -911,6 +1238,7 @@ def process_strip_job(conn: psycopg.Connection, job: Dict[str, Any]) -> Dict[str
         + `MultiViewAggregation` -> Bulk UPSERT `module_inspection_logs` kích hoạt Trigger `MAX(flight_date)`).
     """
     t0 = time.perf_counter()
+    sanitize_strip_job_paths(job)
     campaign_id = job["campaign_id"]
     plant_id = int(job["plant_id"])
     strip_id = job.get("strip_id", "UNKNOWN_STRIP")
@@ -1008,27 +1336,37 @@ def main():
     )
 
     r_client = redis.Redis.from_url(REDIS_URL, decode_responses=True)
+    db_pool = create_db_connection_pool(
+        DATABASE_URL,
+        min_size=int(os.environ.get("PG_POOL_MIN_SIZE", "1")),
+        max_size=int(os.environ.get("PG_POOL_MAX_SIZE", "4")),
+    )
     logger.info("Đang lắng nghe hàng đợi Redis: %s ...", QUEUE_STRIP_JOBS)
 
-    while _running:
-        try:
-            item = r_client.blpop(QUEUE_STRIP_JOBS, timeout=3)
-            if item is None:
-                continue
-            _queue_name, raw_payload = item
-            job = json.loads(raw_payload)
+    try:
+        while _running:
+            try:
+                item = r_client.blpop(QUEUE_STRIP_JOBS, timeout=3)
+                if item is None:
+                    continue
+                _queue_name, raw_payload = item
+                job = json.loads(raw_payload)
 
-            with psycopg.connect(DATABASE_URL) as conn:
-                event_payload = process_strip_job(conn, job)
+                with _acquire_db_connection(db_pool, DATABASE_URL) as conn:
+                    event_payload = process_strip_job(conn, job)
 
-            r_client.publish(PUBSUB_CAMPAIGN_EVENTS, json.dumps(event_payload, ensure_ascii=False))
-            logger.info("Đã PUBLISH sự kiện STRIP_PROCESSED lên kênh %s.", PUBSUB_CAMPAIGN_EVENTS)
-        except redis.exceptions.ConnectionError as exc:
-            logger.exception("Mất kết nối Redis (%s). Thử kết nối lại sau 3s...", exc)
-            time.sleep(3)
-        except Exception as exc:
-            logger.exception("Lỗi khi xử lý job dải bay: %s", exc)
-            time.sleep(1)
+                event_payload["published_at_unix_ms"] = round(time.time() * 1000.0, 3)
+                r_client.publish(PUBSUB_CAMPAIGN_EVENTS, json.dumps(event_payload, ensure_ascii=False))
+                logger.info("Đã PUBLISH sự kiện STRIP_PROCESSED lên kênh %s.", PUBSUB_CAMPAIGN_EVENTS)
+            except redis.exceptions.ConnectionError as exc:
+                logger.exception("Mất kết nối Redis (%s). Thử kết nối lại sau 3s...", exc)
+                time.sleep(3)
+            except Exception as exc:
+                logger.exception("Lỗi khi xử lý job dải bay: %s", exc)
+                time.sleep(1)
+    finally:
+        if db_pool is not None:
+            db_pool.close()
 
     logger.info("SolarGIS Python AI Worker đã dừng an toàn.")
 

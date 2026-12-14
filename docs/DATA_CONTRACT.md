@@ -665,6 +665,17 @@ mb-util --image_format=webp --scheme=xyz ./tiles_tn19 ./tn19_ortho.mbtiles
 pmtiles convert ./tn19_ortho.mbtiles ./tn19_ortho.pmtiles
 ```
 
+### 7.3. Quy chuẩn Gia cố Tuần 6 (`Pre-M2 Hardening`) & Triển khai Lai Tuần 7 (`Field GCS Docker` + `VPS .id.vn / NGINX / Cloudflare R2 / CI-CD ghcr.io`)
+*(Phụ lục mở rộng hạ tầng V6.3 — Bảo toàn 100% lược đồ 7 bảng, chữ ký Python & REST DTO đã khóa)*:
+- **Cổng biên `NGINX Single-Origin` (`Dockerfile.frontend`) & `Cloudflare Full (Strict) Origin CA`:**
+  - Phục vụ tĩnh gói `Leptos WASM` tại `/` và chuyển tiếp `/api/*` sang `http://backend:8080` trên cùng tên miền `https://solargis.<ten-mien>.id.vn` (tắt `CorsLayer::permissive()`).
+  - Riêng route SSE (`/api/events/stream`) bắt buộc khai báo `proxy_buffering off; proxy_cache off; proxy_http_version 1.1; proxy_read_timeout 3600s;` để không giữ đệm sự kiện `STRIP_PROCESSED`.
+  - Do gói Cloudflare Proxy giới hạn body `100 MB/request`, giao diện chia lô upload theo từng đợt nhỏ `5–8 cặp ảnh/request` (`< 50 MB`) kết hợp `client_max_body_size 100M;` trên NGINX.
+- **Lưu trữ Lai (`Local Hot Volume` + `Cloudflare R2 Object Storage`):**
+  - Ảnh bay thô `_W.JPG` & `_T.JPG` giữ trên shared volume cục bộ (`/app/data/uploads/...`) để `libdirp.so` giải mã trực tiếp tốc độ đĩa.
+  - 04 tệp `.pmtiles` (`77,82 MB`) lưu trên bucket **Cloudflare R2** gắn tên miền phụ `https://cdn.<ten-mien>.id.vn` (bật CORS `AllowedMethods: ["GET", "HEAD"]`, `AllowedHeaders: ["Range", "If-None-Match"]`, `ExposeHeaders: ["Content-Range", "Content-Length", "ETag", "Accept-Ranges"]`) — tương thích sẵn với hàm `buildPmtilesUrl` trong `maplibre_bridge.js`.
+- **Cổng CI/CD Tự động (`GitHub Actions -> ghcr.io -> VPS`):** Mọi bản phát hành bắt buộc vượt qua `cargo test`, `cargo check --target wasm32-unknown-unknown` và `pytest` trước khi đóng gói image gắn nhãn `git SHA` đẩy lên `ghcr.io`; máy chủ VPS đặt sẵn `.env` ngoài Git và chỉ thực thi `docker compose pull && docker compose up -d`.
+
 ---
 
 ## 8. CAM KẾT MỐC BÀN GIAO ĐƯỜNG GĂNG (CRITICAL PATH HANDOFFS)

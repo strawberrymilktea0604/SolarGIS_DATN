@@ -23,15 +23,17 @@ ENV LD_LIBRARY_PATH="/opt/dji_tsdk:${LD_LIBRARY_PATH}"
 
 WORKDIR /app
 
+COPY modules/module2_uav_thermal_ai/requirements-worker.txt /app/requirements-worker.txt
+RUN pip install --no-cache-dir --only-binary :all: -r /app/requirements-worker.txt
+
 COPY packages/spatial_grid_index /app/packages/spatial_grid_index
 COPY modules/module2_uav_thermal_ai /app/modules/module2_uav_thermal_ai
 
-RUN pip install --no-cache-dir --only-binary :all: -e /app/packages/spatial_grid_index \
-    && pip install --no-cache-dir --only-binary :all: -e "/app/modules/module2_uav_thermal_ai[ai]" \
-    && pip uninstall -y opencv-python || true \
-    && pip install --no-cache-dir --only-binary :all: --force-reinstall "opencv-python-headless==4.10.0.84" \
+RUN pip install --no-cache-dir --no-deps -e /app/packages/spatial_grid_index \
+    && pip install --no-cache-dir --no-deps -e /app/modules/module2_uav_thermal_ai \
     && useradd --create-home --shell /bin/bash worker \
     && chown -R worker:worker /app /opt/dji_tsdk
 
+ENV USE_ONNX_RUNTIME="1"
 USER worker
 CMD ["python", "-m", "modules.module2_uav_thermal_ai.worker.redis_consumer"]

@@ -1,0 +1,40 @@
+{
+  "eval_split": "dataset_ai1_full/test (137 independent tiles)",
+  "onnx_weights": "data\\artifacts\\weights\\module1\\ai1_ortho_obb_fp32.onnx",
+  "overall_taxonomy": {
+    "plant_code": "ALL_4PLANTS",
+    "test_tiles": 137,
+    "test_gt_boxes": 24270,
+    "test_distorted_gt_boxes": 1696,
+    "tp_matched": 23421,
+    "fn_total": 849,
+    "fn_seamline_severe": 142,
+    "fn_seamline_low_iou": 458,
+    "fn_boundary_truncation": 58,
+    "fn_interior_contrast": 191,
+    "fp_total": 3782,
+    "fp_boundary_partial": 2627,
+    "fp_localization_jitter": 605,
+    "fp_background_mimicry": 550,
+    "tile_miss_rate_pct": 3.5,
+    "full_plant_after_snapping_miss_rate_pct": 0.35,
+    "geometric_error_reduction_pct": 90.05,
+    "full_plant_non_lattice_fp_filtered": 104683
+  },
+  "worst_tile_per_plant": {
+    "TT12": {
+      "rank": 1,
+      "tile_stem": "tt12_r6486_c20792",
+      "plant_code": "TT12",
+      "gt_boxes": 222,
+      "distorted_gt": 71,
+      "tp_total": 168,
+      "fn_total": 54,
+      "fn_seamline_total": 34,
+      "fn_boundary_truncation": 2,
+      "fp_total": 149,
+      "fp_boundary_partial": 40,
+      "fp_interior_total": 109
+    }
+  }
+}
