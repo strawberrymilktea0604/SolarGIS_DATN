@@ -230,9 +230,9 @@ DELETE FROM flight_campaigns WHERE campaign_name LIKE 'Mock E2E%';
 
 ---
 
-## 6. QUY TRÌNH ĐÓNG GÓI & TRIỂN KHAI THỰC TẾ GIAI ĐOẠN 3 (TUẦN 7 — ĐẦU VIỆC `7.0B`: `FIELD GCS DOCKER` & `VPS .id.vn + CLOUDFLARE R2 + CI/CD`)
+## 6. QUY TRÌNH GIA CỐ PRE-M2 (TUẦN 6 — ĐẦU VIỆC `6.0 & 6.3`) & TRIỂN KHAI THỰC TẾ GIAI ĐOẠN 3 (TUẦN 7 — ĐẦU VIỆC `7.0`: `FIELD GCS DOCKER` & `VPS .id.vn + CLOUDFLARE R2 + CI/CD`)
 
-Từ đầu Tuần 7, hệ thống vận hành song song trên 2 môi trường bổ trợ mà không thay đổi bất kỳ lược đồ 7 bảng hay API nào trong [`DATA_CONTRACT.md`](./DATA_CONTRACT.md):
+Sau khi hoàn tất đợt gia cố `Pre-M2 Hardening` và kết xuất PDF `Typst` thật ở Tuần 6 (`Đầu việc 6.0 – 6.3`), từ đầu Tuần 7 (`Đầu việc 7.0`) hệ thống vận hành song song trên 2 môi trường bổ trợ mà không thay đổi bất kỳ lược đồ 7 bảng hay API nào trong [`DATA_CONTRACT.md`](./DATA_CONTRACT.md):
 
 1. **Môi trường 1 — Trạm mặt đất hiện trường (`Field GCS Local Docker Compose` — Phục vụ Demo chính 0ms tại Hội đồng):**
    - Bổ sung `.dockerignore` ở thư mục gốc và container `frontend` (`infra/Dockerfile.frontend`: multi-stage `trunk build --release` $\rightarrow$ `nginx:alpine`) đứng trước `backend:8080`.

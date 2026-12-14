@@ -311,24 +311,46 @@ def save_nadir_fault_crops(
     output_dir: str | Path,
     url_prefix: str = "/data/crops",
     pad_ratio: float = 0.35,
+    image_cache: Optional[Dict[str, Optional[np.ndarray]]] = None,
 ) -> Tuple[Optional[str], Optional[str]]:
     """
     Cắt và lưu cặp ảnh minh chứng RGB + Nhiệt từ bức ảnh gần tâm quang học nadir nhất.
     An toàn với đường dẫn Unicode trên Windows (dùng `cv2.imencode` + `Path.write_bytes`).
+    Hỗ trợ `image_cache` để đọc mỗi tệp ảnh thô tối đa 1 lần trên RAM khi nhiều lỗi cùng nằm trên 1 khung.
     """
-    out_root = Path(output_dir) / str(record.campaign_id)
+    base_dir = Path(output_dir).resolve()
+    safe_camp = str(record.campaign_id).replace("/", "_").replace("\\", "_").replace("..", "_")
+    out_root = (base_dir / safe_camp).resolve()
+    if not out_root.is_relative_to(base_dir):
+        raise ValueError(f"Path Jail violation cho thư mục crop: {out_root}")
     out_root.mkdir(parents=True, exist_ok=True)
-    safe_mid = record.module_id.replace("/", "_").replace("\\", "_")
-    base_name = f"{safe_mid}_{record.fault_class}"
+    safe_mid = record.module_id.replace("/", "_").replace("\\", "_").replace("..", "_")
+    safe_fault = str(record.fault_class).replace("/", "_").replace("\\", "_").replace("..", "_")
+    base_name = f"{safe_mid}_{safe_fault}"
+
+    def _load_image_once(img_path: str) -> Optional[np.ndarray]:
+        p = Path(img_path)
+        cache_key = str(p)
+        if image_cache is not None and cache_key in image_cache:
+            return image_cache[cache_key]
+        if not p.exists():
+            if image_cache is not None:
+                image_cache[cache_key] = None
+            return None
+        raw = np.fromfile(str(p), dtype=np.uint8)
+        img = cv2.imdecode(raw, cv2.IMREAD_COLOR)
+        if img is None or img.size == 0:
+            if image_cache is not None:
+                image_cache[cache_key] = None
+            return None
+        if image_cache is not None:
+            image_cache[cache_key] = img
+        return img
 
     def _crop_one(img_path: Optional[str], corners: Optional[np.ndarray], suffix: str) -> Optional[str]:
         if not img_path or corners is None:
             return None
-        p = Path(img_path)
-        if not p.exists():
-            return None
-        raw = np.fromfile(str(p), dtype=np.uint8)
-        img = cv2.imdecode(raw, cv2.IMREAD_COLOR)
+        img = _load_image_once(img_path)
         if img is None or img.size == 0:
             return None
         h_img, w_img = img.shape[:2]
@@ -348,8 +370,11 @@ def save_nadir_fault_crops(
         if not ok:
             return None
         fname = f"{base_name}_{suffix}.jpg"
-        (out_root / fname).write_bytes(buf.tobytes())
-        return f"{url_prefix.rstrip('/')}/{record.campaign_id}/{fname}"
+        target_path = (out_root / fname).resolve()
+        if not target_path.is_relative_to(out_root):
+            raise ValueError(f"Path Jail violation cho tệp crop: {target_path}")
+        target_path.write_bytes(buf.tobytes())
+        return f"{url_prefix.rstrip('/')}/{safe_camp}/{fname}"
 
     rgb_url = _crop_one(record.best_rgb_path, record.best_rgb_corners_px, "rgb")
     therm_url = _crop_one(record.best_thermal_path, record.best_thermal_corners_px, "thermal")
@@ -418,6 +443,7 @@ class MultiViewObservationAggregator:
         obs_mids: List[str],
         irradiance_wm2: Optional[float],
         crop_output_dir: Optional[str | Path],
+        image_cache: Optional[Dict[str, Optional[np.ndarray]]] = None,
     ) -> AggregatedFaultRecord:
         camp_id, mid, fault_cls = key
         aligned_obs = [o for o in obs_list if o.module_id == mid] or obs_list
@@ -494,7 +520,7 @@ class MultiViewObservationAggregator:
             best_thermal_corners_px=best_nadir.thermal_corners_px,
         )
         if crop_output_dir is not None:
-            save_nadir_fault_crops(rec, output_dir=crop_output_dir)
+            save_nadir_fault_crops(rec, output_dir=crop_output_dir, image_cache=image_cache)
         return rec
 
     def aggregate(
@@ -503,6 +529,7 @@ class MultiViewObservationAggregator:
         campaign_id: Optional[str] = None,
         irradiance_wm2: Optional[float] = None,
         crop_output_dir: Optional[str | Path] = None,
+        preloaded_images: Optional[Dict[str, Optional[np.ndarray]]] = None,
     ) -> MultiViewAggregationSummary:
         """
         Thực hiện quy trình 3 bước khử trùng lặp đa góc nhìn:
@@ -549,21 +576,29 @@ class MultiViewObservationAggregator:
         records: List[AggregatedFaultRecord] = []
         n_auto = 0
         n_pending = 0
-        for key in sorted(grouped.keys()):
-            rec = self._build_aggregated_record(
-                key=key,
-                obs_list=grouped[key],
-                mvt_id=group_mvt[key],
-                has_conflict=bool(group_conflict[key]),
-                obs_mids=sorted(group_observed_mids[key]),
-                irradiance_wm2=irradiance_wm2,
-                crop_output_dir=crop_output_dir,
-            )
-            if rec.qc_status == "AUTO_VERIFIED":
-                n_auto += 1
-            else:
-                n_pending += 1
-            records.append(rec)
+        crop_image_cache: Optional[Dict[str, Optional[np.ndarray]]] = None
+        if crop_output_dir is not None:
+            crop_image_cache = dict(preloaded_images) if preloaded_images else {}
+        try:
+            for key in sorted(grouped.keys()):
+                rec = self._build_aggregated_record(
+                    key=key,
+                    obs_list=grouped[key],
+                    mvt_id=group_mvt[key],
+                    has_conflict=bool(group_conflict[key]),
+                    obs_mids=sorted(group_observed_mids[key]),
+                    irradiance_wm2=irradiance_wm2,
+                    crop_output_dir=crop_output_dir,
+                    image_cache=crop_image_cache,
+                )
+                if rec.qc_status == "AUTO_VERIFIED":
+                    n_auto += 1
+                else:
+                    n_pending += 1
+                records.append(rec)
+        finally:
+            if crop_image_cache is not None:
+                crop_image_cache.clear()
 
         n_matched_raw = len(matched)
         n_agg = len(records)

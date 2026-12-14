@@ -5,6 +5,7 @@ và kiểm chứng ngưỡng độ phân giải GSD nhiệt 5x5 px/cell theo chu
 IEC TS 62446-3:2017 & DATA_CONTRACT.md (V6.1 - Mục 1.3 & 2.1).
 """
 
+import math
 from dataclasses import dataclass
 from typing import Dict, Optional
 
@@ -86,9 +87,16 @@ def compute_delta_t_normalized(
     Quy đổi chênh lệch nhiệt độ về bức xạ chuẩn G_ref = 1000 W/m² theo IEC TS 62446-3:
       ΔT_norm = ΔT_measured * (1000.0 / G_POA)^x   (với x = 1.0)
     """
-    if irradiance_wm2 <= 0.0:
-        raise ValueError(f"Cường độ bức xạ G_POA phải > 0 W/m², nhận được: {irradiance_wm2}")
-    return float(temp_delta_measured_c * ((IEC_REF_IRRADIANCE_WM2 / irradiance_wm2) ** exponent_x))
+    if not math.isfinite(temp_delta_measured_c):
+        raise ValueError(f"Chênh lệch nhiệt độ ΔT_measured không hợp lệ (NaN/Inf): {temp_delta_measured_c}")
+    if not math.isfinite(irradiance_wm2) or irradiance_wm2 <= 0.0:
+        raise ValueError(f"Cường độ bức xạ G_POA phải hữu hạn và > 0 W/m², nhận được: {irradiance_wm2}")
+    if not math.isfinite(exponent_x):
+        raise ValueError(f"Hệ số mũ exponent_x không hợp lệ (NaN/Inf): {exponent_x}")
+    delta_norm = float(temp_delta_measured_c * ((IEC_REF_IRRADIANCE_WM2 / irradiance_wm2) ** exponent_x))
+    if not math.isfinite(delta_norm):
+        raise ValueError(f"Kết quả quy đổi ΔT_norm không hữu hạn (NaN/Inf): {delta_norm}")
+    return delta_norm
 
 
 def classify_iec_coa(
@@ -110,7 +118,16 @@ def classify_iec_coa(
       - `Bypass` (class 2): luôn CoA 3, HIGH
       - `ModuleOpenCircuit` (class 3): luôn CoA 3, HIGH
     """
+    if not math.isfinite(temp_max_c):
+        raise ValueError(f"Nhiệt độ cực đại temp_max_c không hợp lệ (NaN/Inf): {temp_max_c}")
+    if not math.isfinite(temp_median_ref_c):
+        raise ValueError(f"Nhiệt độ tham chiếu temp_median_ref_c không hợp lệ (NaN/Inf): {temp_median_ref_c}")
+    if not math.isfinite(irradiance_wm2) or irradiance_wm2 <= 0.0:
+        raise ValueError(f"Cường độ bức xạ irradiance_wm2 phải hữu hạn và > 0 W/m², nhận được: {irradiance_wm2}")
+
     delta_measured = float(temp_max_c - temp_median_ref_c)
+    if not math.isfinite(delta_measured):
+        raise ValueError(f"Chênh lệch nhiệt độ ΔT_measured không hữu hạn (NaN/Inf): {delta_measured}")
     delta_norm = compute_delta_t_normalized(delta_measured, irradiance_wm2)
     low_irr_warn = bool(irradiance_wm2 < IEC_MIN_IRRADIANCE_WM2)
 
@@ -178,6 +195,11 @@ def evaluate_thermal_gsd(
       GSD_thermal (cm/px) = AGL (m) * pitch_um / (focal_mm * 10.0)
       pixels_per_cell = (cell_size_mm / 10.0) / GSD_thermal_cm_px
     """
+    if not math.isfinite(recorded_agl_m):
+        raise ValueError(f"Độ cao bay recorded_agl_m không hợp lệ (NaN/Inf): {recorded_agl_m}")
+    if not math.isfinite(cell_size_mm) or cell_size_mm <= 0.0:
+        raise ValueError(f"Kích thước tế bào pin cell_size_mm phải hữu hạn và > 0, nhận được: {cell_size_mm}")
+
     profile = THERMAL_CAMERA_PROFILES.get(uav_camera_model, THERMAL_CAMERA_PROFILES["DJI_ZH20T"])
     focal_mm = profile["thermal_focal_mm"]
     pitch_um = profile["thermal_pitch_um"]
