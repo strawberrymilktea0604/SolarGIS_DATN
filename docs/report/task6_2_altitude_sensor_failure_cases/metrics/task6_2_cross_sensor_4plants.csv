@@ -1,0 +1,7 @@
+plant_code,camera_model,rtk_status,flight_alt_m,gsd_thermal_cm_px,pixels_per_cell,iec_5x5_compliant,dual_sensor_match_pct,strip_median_2d_cm,strip_mean_iou,stride1_cf_id_agree_pct,stride1_aisle_intr_pct,notes
+TN19,DJI_ZH20T,RTK Fix (flag=50),31.0,2.756,5.66,True,79.25,9.67,0.774,92.9,2.04,Cảm biến chuẩn chính (f=13.5mm); đạt đầy đủ chuẩn IEC 5x5 px/cell & độ chính xác cao nhất.
+TNDL,DJI_ZH20T,RTK Fix (flag=50),34.0,3.022,5.16,True,73.91,10.78,0.7634,75.83,4.23,Zero-shot ma trận TN19 sang TNDL giữ ổn định cao nhờ cùng quang học ZH20T và RTK Fix.
+TT12,DJI_ZH20T,RTK Fix (Floating PV),39.0,3.467,4.5,False,51.25,12.45,0.6606,73.3,11.63,ĐMT nổi mặt nước: bão hòa AGC làm tụt AI 2B (6.40% -> cứu 5.61x bằng 16-bit Dynamic Ironbow) & vùng khuyết CAD đẩy PENDING_QC.
+BIM2,DJI_M2EA,Non-RTK (flag=0),30.0,4.0,3.9,False,52.94,9.93,0.7525,81.03,0.94,"Tiêu cự nhiệt ngắn hơn (f=9.0mm -> 3.90 px/cell ở 30m, phải bay <=23.4m mới đạt 5x5); Non-RTK có P95=94.1cm nhưng 4/4 track xung đột bị chặn qua PENDING_QC."
+BIM2,DJI_M2EA,Non-RTK (flag=0),20.0,2.667,5.85,True,36.36,,,,,Đạt chuẩn 5.85 px/cell nhưng thị sai gần lớn (zero-shot từ ma trận 30m tụt khớp còn 36.36% -> cần hiệu chuẩn riêng từng tầng độ cao).
+BIM2,DJI_P1,RTK Ortho Base Map,100.0,,,False,,,,,,"Chỉ có cảm biến RGB full-frame 45MP phục vụ Module 1 (Ortho AI 1 đạt 99.89% Recall & khôi phục vùng méo), không đi qua luồng nhiệt Module 2."

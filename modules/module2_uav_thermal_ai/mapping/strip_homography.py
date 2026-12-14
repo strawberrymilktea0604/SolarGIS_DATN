@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import math
 import sys
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional, Sequence, Tuple
@@ -63,75 +64,119 @@ except ImportError:
     )
 
 
-# Bộ đệm đặc trưng SIFT theo ảnh & cặp khớp Lowe-ratio (tránh khớp trùng lặp khi chạy nhiều chế độ/pass)
-_SIFT_FEATURE_CACHE: Dict[str, Tuple[np.ndarray, np.ndarray]] = {}
-_SIFT_PAIR_CACHE: Dict[Tuple[str, str], Tuple[np.ndarray, np.ndarray]] = {}
-_SIFT_DETECTOR: Optional[Any] = None
-
-
-def _extract_sift_features_cached(rgb_path: str, max_side: int = 1280, nfeatures: int = 3000) -> Optional[Tuple[np.ndarray, np.ndarray]]:
+class StripSiftSession:
     """
-    Trích xuất (và lưu đệm trong bộ nhớ) tọa độ điểm đặc trưng SIFT (ở hệ pixel gốc của ảnh)
-    cùng bộ mô tả descriptor 128 chiều để khớp ảnh-tới-ảnh không bị trượt cột tuần hoàn.
+    Phiên trích xuất & lưu đệm đặc trưng SIFT cô lập theo từng dải bay (an toàn đa luồng).
+    Thay thế hoàn toàn biến toàn cục không khóa để tránh race condition và rò rỉ RAM liên dải.
     """
-    global _SIFT_DETECTOR
-    if rgb_path in _SIFT_FEATURE_CACHE:
-        return _SIFT_FEATURE_CACHE[rgb_path]
-    p = Path(rgb_path)
-    if not p.exists():
-        return None
-    img = imread_unicode(p)
-    if img is None or img.size == 0:
-        return None
-    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if img.ndim == 3 else img
-    h, w = gray.shape[:2]
-    scale = min(1.0, float(max_side) / float(max(h, w)))
-    if scale < 1.0:
-        gray_s = cv2.resize(gray, (int(round(w * scale)), int(round(h * scale))), interpolation=cv2.INTER_AREA)
-    else:
-        gray_s = gray
-    if _SIFT_DETECTOR is None:
-        _SIFT_DETECTOR = cv2.SIFT_create(nfeatures=nfeatures)
-    kps, des = _SIFT_DETECTOR.detectAndCompute(gray_s, None)
-    if des is None or len(kps) < 12:
-        return None
-    pts_full = np.array([kp.pt for kp in kps], dtype=np.float64) / scale
-    # Giữ tối đa 256 ảnh trong cache để tránh phình RAM khi chạy batch lớn
-    if len(_SIFT_FEATURE_CACHE) >= 256:
-        _SIFT_FEATURE_CACHE.pop(next(iter(_SIFT_FEATURE_CACHE)))
-    _SIFT_FEATURE_CACHE[rgb_path] = (pts_full, des)
-    return pts_full, des
 
+    def __init__(
+        self,
+        max_side: int = 1280,
+        nfeatures: int = 3000,
+        max_feature_entries: int = 256,
+        max_pair_entries: int = 512,
+    ) -> None:
+        self.max_side = int(max_side)
+        self.nfeatures = int(nfeatures)
+        self.max_feature_entries = int(max_feature_entries)
+        self.max_pair_entries = int(max_pair_entries)
+        self._lock = threading.RLock()
+        self._feature_cache: Dict[str, Tuple[np.ndarray, np.ndarray]] = {}
+        self._pair_cache: Dict[Tuple[str, str], Tuple[np.ndarray, np.ndarray]] = {}
+        self._detector: Optional[Any] = None
 
-def _get_sift_pair_matches(
-    rgb_path_prev: str,
-    rgb_path_curr: str,
-) -> Optional[Tuple[np.ndarray, np.ndarray]]:
-    pair_key = (rgb_path_prev, rgb_path_curr)
-    if pair_key in _SIFT_PAIR_CACHE:
-        return _SIFT_PAIR_CACHE[pair_key]
+    def clear(self) -> None:
+        with self._lock:
+            self._feature_cache.clear()
+            self._pair_cache.clear()
+            self._detector = None
 
-    feat_prev = _extract_sift_features_cached(rgb_path_prev)
-    feat_curr = _extract_sift_features_cached(rgb_path_curr)
-    if feat_prev is None or feat_curr is None:
-        return None
-    pts_prev, des_prev = feat_prev
-    pts_curr, des_curr = feat_curr
+    def extract_features(
+        self,
+        rgb_path: str,
+        max_side: Optional[int] = None,
+        nfeatures: Optional[int] = None,
+    ) -> Optional[Tuple[np.ndarray, np.ndarray]]:
+        """
+        Trích xuất (và lưu đệm trong phạm vi phiên dải bay) tọa độ điểm đặc trưng SIFT
+        (ở hệ pixel gốc của ảnh) cùng bộ mô tả descriptor 128 chiều.
+        """
+        eff_max_side = self.max_side if max_side is None else int(max_side)
+        eff_nfeatures = self.nfeatures if nfeatures is None else int(nfeatures)
 
-    bf = cv2.BFMatcher(cv2.NORM_L2)
-    matches = bf.knnMatch(des_curr, des_prev, k=2)
-    cand_q: List[int] = []
-    cand_t: List[int] = []
-    for pair in matches:
-        if len(pair) >= 2 and pair[0].distance < 0.78 * pair[1].distance:
-            cand_q.append(pair[0].queryIdx)
-            cand_t.append(pair[0].trainIdx)
-    p_curr_c = pts_curr[cand_q] if cand_q else np.empty((0, 2), dtype=np.float64)
-    p_prev_c = pts_prev[cand_t] if cand_t else np.empty((0, 2), dtype=np.float64)
-    if len(_SIFT_PAIR_CACHE) >= 512:
-        _SIFT_PAIR_CACHE.pop(next(iter(_SIFT_PAIR_CACHE)))
-    _SIFT_PAIR_CACHE[pair_key] = (p_curr_c, p_prev_c)
-    return p_curr_c, p_prev_c
+        with self._lock:
+            cached = self._feature_cache.get(rgb_path)
+            if cached is not None:
+                return cached
+
+        p = Path(rgb_path)
+        if not p.exists():
+            return None
+        img = imread_unicode(p)
+        if img is None or img.size == 0:
+            return None
+        gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if img.ndim == 3 else img
+        h, w = gray.shape[:2]
+        scale = min(1.0, float(eff_max_side) / float(max(h, w)))
+        if scale < 1.0:
+            gray_s = cv2.resize(gray, (int(round(w * scale)), int(round(h * scale))), interpolation=cv2.INTER_AREA)
+        else:
+            gray_s = gray
+
+        with self._lock:
+            if self._detector is None or eff_nfeatures != self.nfeatures:
+                detector = cv2.SIFT_create(nfeatures=eff_nfeatures)
+                if eff_nfeatures == self.nfeatures:
+                    self._detector = detector
+            else:
+                detector = self._detector
+            kps, des = detector.detectAndCompute(gray_s, None)
+
+        if des is None or len(kps) < 12:
+            return None
+        pts_full = np.array([kp.pt for kp in kps], dtype=np.float64) / scale
+
+        with self._lock:
+            if len(self._feature_cache) >= self.max_feature_entries:
+                self._feature_cache.pop(next(iter(self._feature_cache)))
+            self._feature_cache[rgb_path] = (pts_full, des)
+        return pts_full, des
+
+    def get_pair_matches(
+        self,
+        rgb_path_prev: str,
+        rgb_path_curr: str,
+    ) -> Optional[Tuple[np.ndarray, np.ndarray]]:
+        pair_key = (rgb_path_prev, rgb_path_curr)
+        with self._lock:
+            cached = self._pair_cache.get(pair_key)
+            if cached is not None:
+                return cached
+
+        feat_prev = self.extract_features(rgb_path_prev)
+        feat_curr = self.extract_features(rgb_path_curr)
+        if feat_prev is None or feat_curr is None:
+            return None
+        pts_prev, des_prev = feat_prev
+        pts_curr, des_curr = feat_curr
+
+        bf = cv2.BFMatcher(cv2.NORM_L2)
+        matches = bf.knnMatch(des_curr, des_prev, k=2)
+        cand_q: List[int] = []
+        cand_t: List[int] = []
+        for pair in matches:
+            if len(pair) >= 2 and pair[0].distance < 0.78 * pair[1].distance:
+                cand_q.append(pair[0].queryIdx)
+                cand_t.append(pair[0].trainIdx)
+        p_curr_c = pts_curr[cand_q] if cand_q else np.empty((0, 2), dtype=np.float64)
+        p_prev_c = pts_prev[cand_t] if cand_t else np.empty((0, 2), dtype=np.float64)
+
+        with self._lock:
+            if len(self._pair_cache) >= self.max_pair_entries:
+                self._pair_cache.pop(next(iter(self._pair_cache)))
+            self._pair_cache[pair_key] = (p_curr_c, p_prev_c)
+        return p_curr_c, p_prev_c
 
 
 def _is_valid_sift_affine(m_mat: np.ndarray, model: str) -> bool:
@@ -175,6 +220,7 @@ def _estimate_visual_interframe_sift(
     model: Literal["4dof_similarity", "6dof_affine", "8dof_homography"] = "4dof_similarity",
     min_inliers: int = 10,
     max_gate_px: Optional[float] = None,
+    sift_session: Optional[StripSiftSession] = None,
 ) -> Optional[Tuple[np.ndarray, int, float]]:
     """
     Khớp đặc trưng thị giác trực tiếp trên cặp ảnh RGB gốc (`_W.JPG`) bằng `SIFT + Lowe Ratio (0.78)
@@ -184,7 +230,8 @@ def _estimate_visual_interframe_sift(
     """
     if not frame_prev.rgb_path or not frame_curr.rgb_path:
         return None
-    pair_matches = _get_sift_pair_matches(frame_prev.rgb_path, frame_curr.rgb_path)
+    session = sift_session if sift_session is not None else StripSiftSession()
+    pair_matches = session.get_pair_matches(frame_prev.rgb_path, frame_curr.rgb_path)
     if pair_matches is None:
         return None
     p_curr_c, p_prev_c = pair_matches
@@ -1538,6 +1585,7 @@ def estimate_interframe_transform(
     model: Literal["4dof_similarity", "6dof_affine", "8dof_homography"] = "4dof_similarity",
     strip_median_lrf_m: Optional[float] = None,
     calibrated_linear_jacobian: Optional[np.ndarray] = None,
+    sift_session: Optional[StripSiftSession] = None,
 ) -> Tuple[np.ndarray, int, float]:
     """
     Ước lượng phép biến đổi liên khung T_{curr -> prev} (3x3) từ tọa độ pixel khung `curr`
@@ -1577,6 +1625,7 @@ def estimate_interframe_transform(
             model=model,
             min_inliers=8 if both_rtk_cal else 20,
             max_gate_px=(0.48 * px_step) if both_rtk_cal else None,
+            sift_session=sift_session,
         )
         if vis_res is not None:
             return vis_res
@@ -2504,6 +2553,7 @@ class BidirectionalStripHomographyProjector:
         anchor_affines: Dict[int, np.ndarray],
         strip_med_lrf: Optional[float],
         cal_jacobian: Optional[np.ndarray],
+        sift_session: Optional[StripSiftSession] = None,
     ) -> Tuple[
         Dict[int, np.ndarray],
         Dict[int, Tuple[np.ndarray, int]],
@@ -2512,6 +2562,7 @@ class BidirectionalStripHomographyProjector:
         n_frames = len(ordered_frames)
         t_curr_to_prev: Dict[int, np.ndarray] = {}
         t_prev_to_curr: Dict[int, np.ndarray] = {}
+        session = sift_session if sift_session is not None else StripSiftSession()
         for t in range(1, n_frames):
             t_c2p, _, _ = estimate_interframe_transform(
                 frame_prev=ordered_frames[t - 1],
@@ -2519,6 +2570,7 @@ class BidirectionalStripHomographyProjector:
                 model=self.interframe_model,
                 strip_median_lrf_m=strip_med_lrf,
                 calibrated_linear_jacobian=cal_jacobian,
+                sift_session=session,
             )
             t_curr_to_prev[t] = t_c2p
             t_inv = np.linalg.inv(t_c2p)
@@ -2785,9 +2837,18 @@ class BidirectionalStripHomographyProjector:
         )
 
         # Bước 2: Ước lượng 4-DoF/6-DoF liên khung & lan truyền xuôi/ngược
-        t_curr_to_prev, a_fwd, a_bwd = self._propagate_interframe_affines(
-            ordered_frames, anchor_affines, strip_med_lrf, cal_jacobian
-        )
+        # Cô lập bộ trích xuất & cache SIFT trong phạm vi phiên xử lý dải bay hiện tại
+        sift_session = StripSiftSession()
+        try:
+            t_curr_to_prev, a_fwd, a_bwd = self._propagate_interframe_affines(
+                ordered_frames,
+                anchor_affines,
+                strip_med_lrf,
+                cal_jacobian,
+                sift_session=sift_session,
+            )
+        finally:
+            sift_session.clear()
 
         # Bước 3: Nội suy song phương + Kẹp tâm RTK + Hartley 8-DoF DLT + Mass-Spring
         flight_dir_utm = (

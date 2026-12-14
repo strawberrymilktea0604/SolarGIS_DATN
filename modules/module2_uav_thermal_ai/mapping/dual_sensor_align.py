@@ -451,7 +451,7 @@ def _optimize_motion_beta(
         if score > best_score:
             best_score = score
             best_beta = float(beta_cand)
-    return best_beta, best_score
+    return best_beta, (best_score if best_score >= 0.0 else 0.0)
 
 
 def _match_best_rgb_panel(
@@ -636,7 +636,7 @@ def calibrate_homography_from_correspondences(
     best_h = h_curr.copy()
     best_inliers = 0
     best_total = 0
-    best_rmse = float("inf")
+    best_rmse = 0.0
     best_mean_iou = 0.0
 
     for it in range(n_iterations):
@@ -670,7 +670,7 @@ def calibrate_homography_from_correspondences(
         best_mean_iou = float(np.mean(matched_ious)) if matched_ious else 0.0
 
     # Tinh chỉnh mịn lại β^(h) quanh best_beta sau khi H_static đã hội tụ
-    if has_motion:
+    if has_motion and best_inliers > 0:
         best_beta, refined_iou = _optimize_motion_beta(
             pair_records,
             best_h,
@@ -683,6 +683,8 @@ def calibrate_homography_from_correspondences(
             best_mean_iou = refined_iou
 
     diag = decompose_homography_diagnostics(best_h, thermal_size=thermal_size)
+    safe_rmse = round(best_rmse, 4) if math.isfinite(best_rmse) else 0.0
+    safe_mean_iou = round(best_mean_iou, 4) if math.isfinite(best_mean_iou) and best_mean_iou >= 0.0 else 0.0
     return AltitudeHomographyProfile(
         altitude_band=altitude_band,
         nominal_altitude_m=nominal_alt,
@@ -693,8 +695,8 @@ def calibrate_homography_from_correspondences(
         n_calibration_pairs=len(pair_records),
         n_corner_correspondences=best_total,
         n_ransac_inliers=best_inliers,
-        reprojection_rmse_px=round(best_rmse, 4),
-        calibration_mean_skew_iou=round(best_mean_iou, 4),
+        reprojection_rmse_px=safe_rmse,
+        calibration_mean_skew_iou=safe_mean_iou,
         effective_scale_x=round(diag["effective_scale_x"], 6),
         effective_scale_y=round(diag["effective_scale_y"], 6),
         thermal_center_in_rgb=(
