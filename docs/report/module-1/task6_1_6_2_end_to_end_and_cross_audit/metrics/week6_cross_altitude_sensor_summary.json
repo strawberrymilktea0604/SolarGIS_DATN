@@ -1,0 +1,79 @@
+{
+  "iec_standard": "IEC TS 62446-3:2017 Annex A.1 (min 5x5 px/cell, cell=15.6 cm)",
+  "theoretical_reference_points": {
+    "ZH20T_31m": {
+      "camera_model": "DJI_ZH20T",
+      "altitude_m": 31.0,
+      "gsd_thermal_cm_px": 2.756,
+      "px_per_cell": 5.66,
+      "passes_iec_5x5": true,
+      "iec_max_cell_altitude_m": 35.1,
+      "swath_width_m": 17.64,
+      "survey_rate_ha_per_hr": 9.52,
+      "spot_size_risk": "LOW (Đạt chuẩn cấp Cell >= 5x5)"
+    },
+    "ZH20T_35m": {
+      "camera_model": "DJI_ZH20T",
+      "altitude_m": 35.0,
+      "gsd_thermal_cm_px": 3.111,
+      "px_per_cell": 5.01,
+      "passes_iec_5x5": true,
+      "iec_max_cell_altitude_m": 35.1,
+      "swath_width_m": 19.91,
+      "survey_rate_ha_per_hr": 10.75,
+      "spot_size_risk": "LOW (Đạt chuẩn cấp Cell >= 5x5)"
+    },
+    "ZH20T_42m": {
+      "camera_model": "DJI_ZH20T",
+      "altitude_m": 42.0,
+      "gsd_thermal_cm_px": 3.733,
+      "px_per_cell": 4.18,
+      "passes_iec_5x5": false,
+      "iec_max_cell_altitude_m": 35.1,
+      "swath_width_m": 23.89,
+      "survey_rate_ha_per_hr": 12.9,
+      "spot_size_risk": "MEDIUM (Spot-Size Effect nhẹ, chỉ cấp Module/Sub-string)"
+    },
+    "ZH20T_87m_ortho": {
+      "camera_model": "DJI_ZH20T",
+      "altitude_m": 87.0,
+      "gsd_thermal_cm_px": 7.733,
+      "px_per_cell": 2.02,
+      "passes_iec_5x5": false,
+      "iec_max_cell_altitude_m": 35.1,
+      "swath_width_m": 49.49,
+      "survey_rate_ha_per_hr": 26.73,
+      "spot_size_risk": "HIGH (Vi phạm nặng Spot-Size Effect)"
+    },
+    "M2EA_20m": {
+      "camera_model": "DJI_M2EA",
+      "altitude_m": 20.0,
+      "gsd_thermal_cm_px": 2.667,
+      "px_per_cell": 5.85,
+      "passes_iec_5x5": true,
+      "iec_max_cell_altitude_m": 23.4,
+      "swath_width_m": 17.07,
+      "survey_rate_ha_per_hr": 8.29,
+      "spot_size_risk": "LOW (Đạt chuẩn cấp Cell >= 5x5)"
+    },
+    "M2EA_30m": {
+      "camera_model": "DJI_M2EA",
+      "altitude_m": 30.0,
+      "gsd_thermal_cm_px": 4.0,
+      "px_per_cell": 3.9,
+      "passes_iec_5x5": false,
+      "iec_max_cell_altitude_m": 23.4,
+      "swath_width_m": 25.6,
+      "survey_rate_ha_per_hr": 12.44,
+      "spot_size_risk": "HIGH (Vi phạm nặng Spot-Size Effect)"
+    }
+  },
+  "recommended_dual_tier_architecture": {
+    "tier1_ortho_mapping": "87m (DJI_ZH20T, 1.05 cm/px, 30.7 ha/hr) hoặc 100m (DJI_P1, 1.25 cm/px, 92.2 ha/hr)",
+    "tier2_thermal_inspection_zh20t": "31m – 35m (2.75 – 3.11 cm/px, 5.02 – 5.66 px/cell >= 5x5 IEC)",
+    "tier2_thermal_inspection_m2ea": "<= 23.4m (thực địa 20m đạt 2.67 cm/px, 5.85 px/cell >= 5x5 IEC)"
+  },
+  "cross_sensor_4plants_mean_coverage_pct": 99.64,
+  "total_modules_v3_4plants": 145979,
+  "total_pca_recovered_4plants": 5955
+}
