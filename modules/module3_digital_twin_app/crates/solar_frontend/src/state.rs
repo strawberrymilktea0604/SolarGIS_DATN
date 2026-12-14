@@ -115,6 +115,8 @@ pub struct PlantApiItem {
     pub id: i32,
     pub plant_code: String,
     pub plant_name: String,
+    #[serde(default)]
+    pub capacity_mwp: Option<f64>,
 }
 
 #[allow(dead_code)]
@@ -379,6 +381,10 @@ pub struct AppSignals {
     // Navigation & Selection
     pub selected_plant_code: RwSignal<String>,
     pub plant_db_id_map: RwSignal<Vec<(String, i32)>>,
+    pub plant_capacity_map: RwSignal<Vec<(String, f64)>>,
+    pub plant_request_epoch: RwSignal<u64>,
+    pub campaign_request_epoch: RwSignal<u64>,
+    pub module_detail_epoch: RwSignal<u64>,
     pub campaigns: RwSignal<Vec<CampaignSummary>>,
     pub campaigns_loading: RwSignal<bool>,
     pub selected_campaign_id: RwSignal<Option<Uuid>>,
@@ -447,6 +453,15 @@ impl AppSignals {
                 ("TNDL".to_string(), 3),
                 ("TT12".to_string(), 4),
             ]),
+            plant_capacity_map: create_rw_signal(
+                PLANTS_CATALOG
+                    .iter()
+                    .map(|p| (p.code.to_string(), p.capacity_mwp))
+                    .collect(),
+            ),
+            plant_request_epoch: create_rw_signal(0),
+            campaign_request_epoch: create_rw_signal(0),
+            module_detail_epoch: create_rw_signal(0),
             campaigns: create_rw_signal(Vec::new()),
             campaigns_loading: create_rw_signal(false),
             selected_campaign_id: create_rw_signal(None),

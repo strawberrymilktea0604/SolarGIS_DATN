@@ -217,18 +217,30 @@ fn fetch_initial_health_and_plants(signals: AppSignals) {
             }
         }
         if let Ok(plants) = api::fetch_plants().await {
-            let map_vec: Vec<(String, i32)> =
-                plants.into_iter().map(|p| (p.plant_code, p.id)).collect();
-            if !map_vec.is_empty() {
-                signals.plant_db_id_map.set(map_vec);
+            let mut id_map = Vec::with_capacity(plants.len());
+            let mut cap_map = Vec::with_capacity(plants.len());
+            for p in plants {
+                if let Some(cap) = p.capacity_mwp.filter(|&v| v > 0.0) {
+                    cap_map.push((p.plant_code.clone(), cap));
+                }
+                id_map.push((p.plant_code, p.id));
+            }
+            if !id_map.is_empty() {
+                signals.plant_db_id_map.set(id_map);
+            }
+            if !cap_map.is_empty() {
+                signals.plant_capacity_map.set(cap_map);
             }
         }
     });
 }
 
-fn refresh_qc_queue_for_campaign(signals: AppSignals, cid: uuid::Uuid) {
+fn refresh_qc_queue_for_campaign(signals: AppSignals, cid: uuid::Uuid, expected_epoch: u64) {
     spawn_local(async move {
         if let Ok(q) = api::fetch_qc_queue(cid).await {
+            if signals.campaign_request_epoch.get_untracked() != expected_epoch {
+                return;
+            }
             signals.qc_summary.set(Some(q.summary));
             signals.qc_queue.set(q.items);
         }
@@ -236,19 +248,29 @@ fn refresh_qc_queue_for_campaign(signals: AppSignals, cid: uuid::Uuid) {
 }
 
 fn fetch_plant_campaigns_and_blocks(signals: AppSignals, p_code_async: String) {
+    let plant_epoch = signals.plant_request_epoch.get_untracked().wrapping_add(1);
+    signals.plant_request_epoch.set(plant_epoch);
+
     spawn_local(async move {
         match api::fetch_campaigns(&p_code_async).await {
             Ok(list) => {
-                if signals.selected_plant_code.get_untracked() != p_code_async {
+                if signals.plant_request_epoch.get_untracked() != plant_epoch
+                    || signals.selected_plant_code.get_untracked() != p_code_async
+                {
                     return;
                 }
                 let latest_id_opt = list.first().map(|c| c.id);
                 signals.campaigns.set(list);
                 if signals.selected_campaign_id.get_untracked().is_none() {
                     if let Some(latest_id) = latest_id_opt {
-                        refresh_qc_queue_for_campaign(signals, latest_id);
+                        let camp_epoch =
+                            signals.campaign_request_epoch.get_untracked().wrapping_add(1);
+                        signals.campaign_request_epoch.set(camp_epoch);
+                        refresh_qc_queue_for_campaign(signals, latest_id, camp_epoch);
                         if let Ok(resp) = api::fetch_campaign_fault_states(latest_id).await {
-                            if signals.selected_plant_code.get_untracked() != p_code_async
+                            if signals.plant_request_epoch.get_untracked() != plant_epoch
+                                || signals.campaign_request_epoch.get_untracked() != camp_epoch
+                                || signals.selected_plant_code.get_untracked() != p_code_async
                                 || signals.selected_campaign_id.get_untracked().is_some()
                             {
                                 return;
@@ -262,19 +284,25 @@ fn fetch_plant_campaigns_and_blocks(signals: AppSignals, p_code_async: String) {
                 }
             }
             Err(_) => {
-                if signals.selected_plant_code.get_untracked() == p_code_async {
+                if signals.plant_request_epoch.get_untracked() == plant_epoch
+                    && signals.selected_plant_code.get_untracked() == p_code_async
+                {
                     signals.campaigns.set(Vec::new());
                 }
             }
         }
-        if signals.selected_plant_code.get_untracked() == p_code_async {
+        if signals.plant_request_epoch.get_untracked() == plant_epoch
+            && signals.selected_plant_code.get_untracked() == p_code_async
+        {
             signals.campaigns_loading.set(false);
         }
 
         let blocks = api::fetch_blocks_summary(&p_code_async)
             .await
             .unwrap_or_default();
-        if signals.selected_plant_code.get_untracked() == p_code_async {
+        if signals.plant_request_epoch.get_untracked() == plant_epoch
+            && signals.selected_plant_code.get_untracked() == p_code_async
+        {
             signals.blocks_summary.set(blocks);
             signals.blocks_loading.set(false);
         }
@@ -282,12 +310,18 @@ fn fetch_plant_campaigns_and_blocks(signals: AppSignals, p_code_async: String) {
 }
 
 fn sync_selected_campaign_faults(signals: AppSignals, camp_opt: Option<uuid::Uuid>) {
+    let camp_epoch = signals.campaign_request_epoch.get_untracked().wrapping_add(1);
+    signals.campaign_request_epoch.set(camp_epoch);
+
     let Some(cid) = camp_opt else {
         let latest_id_opt = signals.campaigns.get_untracked().first().map(|c| c.id);
         if let Some(latest_id) = latest_id_opt {
-            refresh_qc_queue_for_campaign(signals, latest_id);
+            refresh_qc_queue_for_campaign(signals, latest_id, camp_epoch);
             spawn_local(async move {
                 if let Ok(resp) = api::fetch_campaign_fault_states(latest_id).await {
+                    if signals.campaign_request_epoch.get_untracked() != camp_epoch {
+                        return;
+                    }
                     apply_faults_to_webgl_and_cache(signals, true, resp.faults);
                 }
             });
@@ -299,13 +333,19 @@ fn sync_selected_campaign_faults(signals: AppSignals, camp_opt: Option<uuid::Uui
         return;
     };
 
-    refresh_qc_queue_for_campaign(signals, cid);
+    refresh_qc_queue_for_campaign(signals, cid, camp_epoch);
     spawn_local(async move {
         match api::fetch_campaign_fault_states(cid).await {
             Ok(resp) => {
+                if signals.campaign_request_epoch.get_untracked() != camp_epoch {
+                    return;
+                }
                 apply_faults_to_webgl_and_cache(signals, resp.is_latest, resp.faults);
             }
             Err(e) => {
+                if signals.campaign_request_epoch.get_untracked() != camp_epoch {
+                    return;
+                }
                 signals
                     .status_notice
                     .set(Some(format!("Không tải được fault_states đợt bay: {}", e)));

@@ -284,7 +284,15 @@ fn ExplorerPanelBody() -> impl IntoView {
 
         {move || match signals.explorer_tab.get() {
             ExplorerTab::Overview => {
-                let preset = find_plant_preset(&signals.selected_plant_code.get());
+                let plant_code_now = signals.selected_plant_code.get();
+                let preset = find_plant_preset(&plant_code_now);
+                let live_capacity_mwp = signals
+                    .plant_capacity_map
+                    .get()
+                    .into_iter()
+                    .find(|(code, _)| code == &plant_code_now)
+                    .map(|(_, cap)| cap)
+                    .unwrap_or(preset.capacity_mwp);
                 let faults = signals.fault_cache.get();
                 let coa3 = faults.iter().filter(|f| f.iec_coa_class == 3).count();
                 let coa2 = faults.iter().filter(|f| f.iec_coa_class == 2).count();
@@ -304,7 +312,7 @@ fn ExplorerPanelBody() -> impl IntoView {
                     <div class="panel-section">
                         <SectionHeader title="Hồ sơ trạm & Chuẩn hình học" />
                         <DataRow label="Tên nhà máy" value=preset.name />
-                        <DataRow label="Công suất lắp đặt" value=format!("{:.1} MWp", preset.capacity_mwp) />
+                        <DataRow label="Công suất lắp đặt" value=format!("{:.1} MWp", live_capacity_mwp) />
                         <DataRow label="Khóa đồng bộ WebGL" value="mvt_id (int64)" />
                         <DataRow label="Độ trễ sync WebGL" value=format!("{:.2} ms", signals.sync_latency_ms.get()) />
                     </div>
@@ -552,6 +560,60 @@ fn ExplorerPanelBody() -> impl IntoView {
     }
 }
 
+fn file_pair_stem_upper(filename: &str) -> String {
+    let base = filename.rsplit(['/', '\\']).next().unwrap_or(filename);
+    let stem = base
+        .rsplit_once('.')
+        .map(|(s, _)| s)
+        .unwrap_or(base)
+        .to_uppercase();
+    for suffix in ["_W", "_V", "_T", "_IR"] {
+        if let Some(prefix) = stem.strip_suffix(suffix) {
+            return prefix.to_string();
+        }
+    }
+    stem
+}
+
+fn group_files_into_upload_chunks(
+    files: &web_sys::FileList,
+    max_pairs: usize,
+    max_batch_bytes: f64,
+) -> Vec<Vec<web_sys::File>> {
+    let mut pairs_by_stem: std::collections::BTreeMap<String, Vec<web_sys::File>> =
+        std::collections::BTreeMap::new();
+    for i in 0..files.length() {
+        if let Some(f) = files.get(i) {
+            let key = file_pair_stem_upper(&f.name());
+            pairs_by_stem.entry(key).or_default().push(f);
+        }
+    }
+
+    let mut chunks: Vec<Vec<web_sys::File>> = Vec::new();
+    let mut cur_files: Vec<web_sys::File> = Vec::new();
+    let mut cur_pairs: usize = 0;
+    let mut cur_bytes: f64 = 0.0;
+
+    for (_stem, group) in pairs_by_stem {
+        let group_bytes: f64 = group.iter().map(|f| f.size()).sum();
+        let would_exceed = !cur_files.is_empty()
+            && (cur_pairs >= max_pairs || cur_bytes + group_bytes > max_batch_bytes);
+        if would_exceed {
+            chunks.push(std::mem::take(&mut cur_files));
+            cur_pairs = 0;
+            cur_bytes = 0.0;
+        }
+        cur_files.extend(group);
+        cur_pairs += 1;
+        cur_bytes += group_bytes;
+    }
+
+    if !cur_files.is_empty() {
+        chunks.push(cur_files);
+    }
+    chunks
+}
+
 #[component]
 fn PipelinePanelBody() -> impl IntoView {
     let signals = expect_context::<AppSignals>();
@@ -560,7 +622,7 @@ fn PipelinePanelBody() -> impl IntoView {
     let dispatching = create_rw_signal(false);
     let cleaning = create_rw_signal(false);
 
-    // Upload đa luồng cặp ảnh _W.JPG & _T.JPG vào đợt bay đã chọn
+    // Upload đa luồng cặp ảnh _W.JPG & _T.JPG vào đợt bay đã chọn (tự động chia lô 6 cặp / < 48 MB)
     let file_input_ref = create_node_ref::<leptos::html::Input>();
     let strip_id_input = create_rw_signal(String::new());
     let dispatch_after_upload = create_rw_signal(true);
@@ -588,37 +650,90 @@ fn PipelinePanelBody() -> impl IntoView {
             return;
         }
 
+        let chunks = group_files_into_upload_chunks(&files, 6, 48.0 * 1024.0 * 1024.0);
+        if chunks.is_empty() {
+            upload_summary.set(Some("Chưa chọn tệp ảnh hợp lệ nào.".to_string()));
+            return;
+        }
+
         uploading_files.set(true);
         upload_summary.set(None);
         let strip_s = strip_id_input.get_untracked();
         let do_dispatch = dispatch_after_upload.get_untracked();
         let final_strip = is_final_strip.get_untracked();
         let plant = signals.selected_plant_code.get_untracked();
+        let total_chunks = chunks.len();
 
         spawn_local(async move {
-            match api::upload_campaign_images(cid, &strip_s, do_dispatch, final_strip, files).await {
-                Ok(res) => {
-                    if let Ok(list) = api::fetch_campaigns(&plant).await {
-                        signals.campaigns.set(list);
+            let mut total_uploaded = 0usize;
+            let mut total_paired = 0usize;
+            let mut total_elapsed_ms = 0.0f64;
+            let mut total_dewarp = 0usize;
+            let mut total_rtk = 0usize;
+            let mut failed_err: Option<String> = None;
+
+            for (idx, chunk) in chunks.into_iter().enumerate() {
+                upload_summary.set(Some(format!(
+                    "Đang tải lô {}/{} ({} tệp)...",
+                    idx + 1,
+                    total_chunks,
+                    chunk.len()
+                )));
+                let chunk_is_final = final_strip && (idx + 1 == total_chunks);
+                let chunk_strip_id = if total_chunks == 1 {
+                    strip_s.clone()
+                } else if strip_s.trim().is_empty() {
+                    format!("{}_BATCH_{:02}", plant, idx + 1)
+                } else {
+                    format!("{}_{:02}", strip_s.trim(), idx + 1)
+                };
+
+                match api::upload_campaign_images_batch(
+                    cid,
+                    &chunk_strip_id,
+                    do_dispatch,
+                    chunk_is_final,
+                    &chunk,
+                )
+                .await
+                {
+                    Ok(res) => {
+                        total_uploaded += res.uploaded_files;
+                        total_paired += res.paired_count;
+                        total_elapsed_ms += res.elapsed_ms;
+                        total_dewarp += res.dewarp_applied_count;
+                        total_rtk += res.rtk_fixed_count;
                     }
-                    signals.pipeline_processed_pairs.set(0);
-                    signals.pipeline_total_pairs.set(res.paired_count as i32);
-                    let msg = format!(
-                        "Upload {} tệp ({} cặp) trong {:.1}ms ({:.1} cặp/s) · Dewarp={} · RTK Fix={}",
-                        res.uploaded_files,
-                        res.paired_count,
-                        res.elapsed_ms,
-                        res.throughput_pairs_per_sec,
-                        res.dewarp_applied_count,
-                        res.rtk_fixed_count
-                    );
-                    upload_summary.set(Some(msg.clone()));
-                    signals.status_notice.set(Some(msg));
+                    Err(e) => {
+                        failed_err = Some(format!("Lỗi tại lô {}/{}: {}", idx + 1, total_chunks, e));
+                        break;
+                    }
                 }
-                Err(e) => {
-                    upload_summary.set(Some(e.clone()));
-                    signals.status_notice.set(Some(e));
+            }
+
+            if let Some(err_msg) = failed_err {
+                upload_summary.set(Some(err_msg.clone()));
+                signals.status_notice.set(Some(err_msg));
+            } else {
+                if let Ok(list) = api::fetch_campaigns(&plant).await {
+                    signals.campaigns.set(list);
                 }
+                signals.pipeline_processed_pairs.set(0);
+                signals.pipeline_total_pairs.set(total_paired as i32);
+                let secs = (total_elapsed_ms / 1000.0).max(0.001);
+                let throughput = total_paired as f64 / secs;
+                let msg = format!(
+                    "Upload {} tệp ({} cặp, {} lô) trong {:.1}ms ({:.1} cặp/s) · Dewarp={} · RTK Fix={}",
+                    total_uploaded,
+                    total_paired,
+                    total_chunks,
+                    total_elapsed_ms,
+                    throughput,
+                    total_dewarp,
+                    total_rtk
+                );
+                upload_summary.set(Some(msg.clone()));
+                signals.status_notice.set(Some(msg));
             }
             uploading_files.set(false);
         });

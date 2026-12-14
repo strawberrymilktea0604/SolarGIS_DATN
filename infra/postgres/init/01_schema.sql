@@ -6,6 +6,7 @@
 
 CREATE EXTENSION IF NOT EXISTS postgis;
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
+CREATE EXTENSION IF NOT EXISTS pg_trgm;
 
 -- -----------------------------------------------------------------------------
 -- Bảng 1: Nhà máy điện mặt trời (solar_plants)
@@ -36,6 +37,7 @@ CREATE TABLE IF NOT EXISTS solar_blocks (
 );
 
 CREATE INDEX IF NOT EXISTS idx_solar_blocks_geom ON solar_blocks USING GIST (geom);
+CREATE INDEX IF NOT EXISTS idx_solar_blocks_code_trgm ON solar_blocks USING GIN (block_code gin_trgm_ops);
 
 -- -----------------------------------------------------------------------------
 -- Bảng 3: Dãy bàn pin (solar_strings)
@@ -56,6 +58,7 @@ CREATE TABLE IF NOT EXISTS solar_strings (
 );
 
 CREATE INDEX IF NOT EXISTS idx_solar_strings_geom ON solar_strings USING GIST (geom);
+CREATE INDEX IF NOT EXISTS idx_solar_strings_code_trgm ON solar_strings USING GIN (string_code gin_trgm_ops);
 
 -- -----------------------------------------------------------------------------
 -- Bảng 4: Tấm pin mặt trời - Master Digital Twin Inventory (solar_modules)
@@ -76,12 +79,15 @@ CREATE TABLE IF NOT EXISTS solar_modules (
     current_coa_class SMALLINT NOT NULL DEFAULT 1
         CHECK (current_coa_class IN (1, 2, 3)),
     centroid_geom GEOMETRY(Point, 32649) NOT NULL,
-    geom GEOMETRY(Polygon, 32649) NOT NULL
+    geom GEOMETRY(Polygon, 32649) NOT NULL,
+    geom_3857 GEOMETRY(Polygon, 3857)
 );
 
 CREATE INDEX IF NOT EXISTS idx_solar_modules_geom ON solar_modules USING GIST (geom);
+CREATE INDEX IF NOT EXISTS idx_solar_modules_geom_3857 ON solar_modules USING GIST (geom_3857);
 CREATE INDEX IF NOT EXISTS idx_solar_modules_centroid ON solar_modules USING GIST (centroid_geom);
 CREATE INDEX IF NOT EXISTS idx_solar_modules_plant_mvt ON solar_modules (plant_id, mvt_id);
+CREATE INDEX IF NOT EXISTS idx_solar_modules_id_trgm ON solar_modules USING GIN (module_id gin_trgm_ops);
 
 -- -----------------------------------------------------------------------------
 -- Bảng 5: Chiến dịch / Đợt bay kiểm tra UAV (flight_campaigns)

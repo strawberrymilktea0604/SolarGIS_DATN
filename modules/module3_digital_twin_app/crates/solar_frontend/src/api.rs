@@ -301,12 +301,12 @@ pub async fn delete_empty_campaigns(plant_code: &str) -> Result<u64, String> {
     Ok(parsed.deleted_count)
 }
 
-pub async fn upload_campaign_images(
+pub async fn upload_campaign_images_batch(
     campaign_id: Uuid,
     strip_id: &str,
     dispatch_redis: bool,
     is_final_strip: bool,
-    files: web_sys::FileList,
+    files: &[web_sys::File],
 ) -> Result<UploadCampaignResponse, String> {
     let form = web_sys::FormData::new().map_err(|e| format!("FormData error: {:?}", e))?;
     if !strip_id.trim().is_empty() {
@@ -321,10 +321,8 @@ pub async fn upload_campaign_images(
         if is_final_strip { "true" } else { "false" },
     );
 
-    for i in 0..files.length() {
-        if let Some(file) = files.get(i) {
-            let _ = form.append_with_blob_and_filename("files", &file, &file.name());
-        }
+    for file in files {
+        let _ = form.append_with_blob_and_filename("files", file, &file.name());
     }
 
     let url = format!("/api/campaigns/{}/upload", campaign_id);
@@ -335,7 +333,14 @@ pub async fn upload_campaign_images(
         .await
         .map_err(|e| format!("Upload lỗi: {}", e))?;
     if !resp.ok() {
-        return Err(format!("Upload ảnh thất bại (HTTP {})", resp.status()));
+        let status = resp.status();
+        let detail = resp
+            .json::<serde_json::Value>()
+            .await
+            .ok()
+            .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(str::to_string))
+            .unwrap_or_else(|| format!("HTTP {}", status));
+        return Err(format!("Upload ảnh thất bại: {}", detail));
     }
     resp.json::<UploadCampaignResponse>()
         .await

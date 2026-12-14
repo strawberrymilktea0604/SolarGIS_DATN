@@ -83,6 +83,9 @@ extern "C" {
 
     #[wasm_bindgen(js_name = download_binary_file)]
     pub fn download_binary_file(bytes: &[u8], mime_type: &str, filename: &str);
+
+    #[wasm_bindgen(js_name = sleep_ms)]
+    pub fn sleep_ms(ms: u32) -> js_sys::Promise;
 }
 
 /// Đẩy danh sách lỗi từ Backend API lên WebGL thông qua feature-state (trả về thời gian sync ms)

@@ -8,6 +8,16 @@ let selectedModuleMvtId = null;
 let mapReadyForFeatureState = false;
 let pendingCampaignSync = null;
 let pendingFilterArgs = null;
+let pendingOrthoOpacity = null;
+let pendingLayerVisibility = null;
+let pendingHighlightId = null;
+let pendingSingleUpdates = [];
+
+function isMapStyleReady() {
+  return Boolean(
+    mapInstance && mapReadyForFeatureState && mapInstance.isStyleLoaded()
+  );
+}
 
 // Tên source-layer phải khớp chính xác với ST_AsMVT(..., 'solar_modules_layer', ...) trong PostGIS
 const MVT_SOURCE_LAYER = 'solar_modules_layer';
@@ -256,6 +266,10 @@ export function init_solargis_map(
   mapReadyForFeatureState = false;
   pendingCampaignSync = null;
   pendingFilterArgs = null;
+  pendingOrthoOpacity = null;
+  pendingLayerVisibility = null;
+  pendingHighlightId = null;
+  pendingSingleUpdates = [];
 
   if (mapInstance) {
     try {
@@ -285,13 +299,19 @@ export function init_solargis_map(
 
   mapInstance = map;
 
-  // Replay trạng thái chiến dịch & bộ lọc WASM nếu API trả về nhanh hơn sự kiện style load của MapLibre
+  // Replay trạng thái chiến dịch, layer visibility, highlight & bộ lọc WASM nếu API trả về trước sự kiện load của MapLibre
   map.once('load', () => {
     if (mapInstance !== map) return;
     mapReadyForFeatureState = true;
     if (pendingCampaignSync) {
       const syncData = pendingCampaignSync;
       apply_campaign_fault_states(syncData.isLatest, syncData.faults);
+    }
+    if (pendingSingleUpdates.length > 0) {
+      const queued = pendingSingleUpdates.splice(0, pendingSingleUpdates.length);
+      for (const u of queued) {
+        upsert_single_module_state(u.mvtId, u.coaClass, u.faultClass, u.omPriority);
+      }
     }
     if (pendingFilterArgs) {
       const fArgs = pendingFilterArgs;
@@ -301,6 +321,20 @@ export function init_solargis_map(
         fArgs.filterMode,
         fArgs.targetCoa
       );
+    }
+    if (pendingOrthoOpacity !== null) {
+      set_ortho_layer_opacity(pendingOrthoOpacity);
+      pendingOrthoOpacity = null;
+    }
+    if (pendingLayerVisibility) {
+      const vis = pendingLayerVisibility;
+      set_module_layers_visibility(vis.showModules, vis.showHeatmap);
+      pendingLayerVisibility = null;
+    }
+    if (pendingHighlightId !== null) {
+      const hid = pendingHighlightId;
+      pendingHighlightId = null;
+      highlight_module_mvt(hid);
     }
   });
 
@@ -458,7 +492,7 @@ function syncHeatmapLayer(faultHeatmapIds) {
 export function apply_campaign_fault_states(isLatest, faults) {
   const safeFaults = Array.isArray(faults) ? faults : [];
   pendingCampaignSync = { isLatest: Boolean(isLatest), faults: safeFaults };
-  if (!mapInstance || !mapReadyForFeatureState) return 0;
+  if (!isMapStyleReady()) return 0;
   const t0 = performance.now();
 
   // Bước 1: Gỡ bỏ toàn bộ feature-state cũ trên source-layer tránh Ghost State
@@ -486,7 +520,7 @@ export function apply_coa_or_fault_filter(matchedMvtIds, showAll, filterMode, ta
     filterMode,
     targetCoa,
   };
-  if (!mapInstance || !mapReadyForFeatureState) return;
+  if (!isMapStyleReady()) return;
   const targetLayers = ['modules-coa-fill', 'modules-outline'];
 
   let expr = null;
@@ -514,9 +548,12 @@ export function apply_coa_or_fault_filter(matchedMvtIds, showAll, filterMode, ta
  * 4. FFI Lõi: Cập nhật tức thì 1 tấm pin (SSE Realtime / QC Patch) không reload bản đồ
  */
 export function upsert_single_module_state(mvtId, coaClass, faultClass, omPriority) {
-  if (!mapInstance) return;
   const id = Number(mvtId);
   if (!Number.isFinite(id)) return;
+  if (!isMapStyleReady()) {
+    pendingSingleUpdates.push({ mvtId: id, coaClass, faultClass, omPriority });
+    return;
+  }
 
   mapInstance.setFeatureState(
     { source: 'solargis-mvt', sourceLayer: MVT_SOURCE_LAYER, id },
@@ -550,8 +587,11 @@ export function adjust_map_zoom(delta) {
 }
 
 export function set_ortho_layer_opacity(opacity) {
-  if (!mapInstance?.getLayer('ortho-raster-layer')) return;
   const val = Math.max(0, Math.min(1, Number(opacity)));
+  if (!isMapStyleReady() || !mapInstance?.getLayer('ortho-raster-layer')) {
+    pendingOrthoOpacity = val;
+    return;
+  }
   mapInstance.setPaintProperty('ortho-raster-layer', 'raster-opacity', val);
   mapInstance.setLayoutProperty(
     'ortho-raster-layer',
@@ -561,7 +601,13 @@ export function set_ortho_layer_opacity(opacity) {
 }
 
 export function set_module_layers_visibility(showModules, showHeatmap) {
-  if (!mapInstance) return;
+  if (!isMapStyleReady()) {
+    pendingLayerVisibility = {
+      showModules: Boolean(showModules),
+      showHeatmap: Boolean(showHeatmap),
+    };
+    return;
+  }
   const modVis = showModules ? 'visible' : 'none';
   if (mapInstance.getLayer('modules-coa-fill')) {
     mapInstance.setLayoutProperty('modules-coa-fill', 'visibility', modVis);
@@ -579,6 +625,7 @@ export function set_module_layers_visibility(showModules, showHeatmap) {
 }
 
 export function clear_selected_module_highlight() {
+  pendingHighlightId = null;
   if (!mapInstance || selectedModuleMvtId === null) return;
   try {
     mapInstance.setFeatureState(
@@ -592,9 +639,12 @@ export function clear_selected_module_highlight() {
 }
 
 export function highlight_module_mvt(mvtId) {
-  if (!mapInstance) return;
   const id = Number(mvtId);
   if (!Number.isFinite(id)) return;
+  if (!isMapStyleReady()) {
+    pendingHighlightId = id;
+    return;
+  }
   if (selectedModuleMvtId !== null && selectedModuleMvtId !== id) {
     try {
       mapInstance.setFeatureState(
@@ -618,13 +668,32 @@ export function highlight_module_mvt(mvtId) {
 
 export function register_cursor_move_callback(callback) {
   if (!mapInstance || typeof callback !== 'function') return;
-  mapInstance.on('mousemove', (e) => {
-    callback(e.lngLat.lng, e.lngLat.lat, mapInstance.getZoom());
+  let rafPending = false;
+  let latestLng = 0;
+  let latestLat = 0;
+  const boundMap = mapInstance;
+
+  boundMap.on('mousemove', (e) => {
+    latestLng = e.lngLat.lng;
+    latestLat = e.lngLat.lat;
+    if (rafPending) return;
+    rafPending = true;
+    requestAnimationFrame(() => {
+      rafPending = false;
+      if (mapInstance !== boundMap) return;
+      callback(latestLng, latestLat, boundMap.getZoom());
+    });
   });
-  mapInstance.on('zoomend', () => {
-    const c = mapInstance.getCenter();
-    callback(c.lng, c.lat, mapInstance.getZoom());
+
+  boundMap.on('zoomend', () => {
+    if (mapInstance !== boundMap) return;
+    const c = boundMap.getCenter();
+    callback(c.lng, c.lat, boundMap.getZoom());
   });
+}
+
+export function sleep_ms(ms) {
+  return new Promise((resolve) => setTimeout(resolve, Number(ms) || 0));
 }
 
 export function copy_text_to_clipboard(text) {

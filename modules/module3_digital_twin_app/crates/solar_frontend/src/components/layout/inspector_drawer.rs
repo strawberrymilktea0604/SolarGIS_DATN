@@ -145,11 +145,17 @@ fn spawn_module_detail_fetch(
     lookup_key: String,
     camp_opt: Option<uuid::Uuid>,
 ) {
+    let req_epoch = signals.module_detail_epoch.get_untracked().wrapping_add(1);
+    signals.module_detail_epoch.set(req_epoch);
     signals.module_detail_loading.set(true);
     signals.module_detail_error.set(None);
 
     spawn_local(async move {
-        match api::fetch_module_detail(&lookup_key, camp_opt).await {
+        let res = api::fetch_module_detail(&lookup_key, camp_opt).await;
+        if signals.module_detail_epoch.get_untracked() != req_epoch {
+            return;
+        }
+        match res {
             Ok(detail) => {
                 let note = detail
                     .inspection
