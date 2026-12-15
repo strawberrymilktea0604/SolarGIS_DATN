@@ -40,7 +40,7 @@ jobs:
         run: |
           pip install --only-binary :all: -e ./packages/spatial_grid_index[dev]
           pip install --only-binary :all: -r modules/module2_uav_thermal_ai/requirements-worker.txt
-          pip install --only-binary :all: rasterio==1.5.1 matplotlib==3.11.2
+          pip install --only-binary :all: rasterio==1.4.4 matplotlib==3.11.2
       - name: Run pytest (spatial_grid_index, Module 1, Module 2)
         run: |
           pytest packages/spatial_grid_index/tests -v
