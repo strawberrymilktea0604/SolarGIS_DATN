@@ -1,10 +1,29 @@
 -- =============================================================================
 -- SolarGIS Digital Twin - 02_triggers.sql
 -- Trigger Đồng bộ Sức khỏe Tấm pin An toàn Thời gian (INSERT / UPDATE / DELETE)
--- Chỉ đồng bộ vào solar_modules khi đợt bay có flight_date = MAX(flight_date)
--- Tham chiếu: DATA_CONTRACT.md (Mục 5.2 - Bản vá kỹ thuật #3)
+-- & Đồng bộ Hình học Pre-projected EPSG:3857 cho MVT Vector Tiles
+-- Tham chiếu: DATA_CONTRACT.md (Mục 5.2) & Đầu việc 6.0 Hardening
 -- =============================================================================
 
+-- Tự động đồng bộ cột geom_3857 mỗi khi chèn hoặc cập nhật polygon tấm pin (EPSG:32649)
+CREATE OR REPLACE FUNCTION fn_sync_solar_module_geom_3857()
+RETURNS TRIGGER AS $$
+BEGIN
+    IF NEW.geom IS NOT NULL THEN
+        NEW.geom_3857 := ST_Transform(NEW.geom, 3857);
+    ELSE
+        NEW.geom_3857 := NULL;
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS trg_sync_solar_module_geom_3857 ON solar_modules;
+CREATE TRIGGER trg_sync_solar_module_geom_3857
+BEFORE INSERT OR UPDATE OF geom ON solar_modules
+FOR EACH ROW EXECUTE FUNCTION fn_sync_solar_module_geom_3857();
+
+-- Trả về đợt bay mới nhất hợp lệ của nhà máy (bỏ qua đợt PENDING/FAILED hoặc rỗng)
 CREATE OR REPLACE FUNCTION fn_recompute_single_module_health(
     p_campaign_id UUID,
     p_module_id VARCHAR
@@ -12,7 +31,8 @@ CREATE OR REPLACE FUNCTION fn_recompute_single_module_health(
 DECLARE
     v_plant_id INT;
     v_camp_date TIMESTAMPTZ;
-    v_max_date TIMESTAMPTZ;
+    v_latest_cid UUID;
+    v_latest_date TIMESTAMPTZ;
     v_top_fault TEXT;
     v_top_coa SMALLINT;
 BEGIN
@@ -23,36 +43,64 @@ BEGIN
     SELECT plant_id, flight_date INTO v_plant_id, v_camp_date
     FROM flight_campaigns WHERE id = p_campaign_id;
 
-    SELECT MAX(flight_date) INTO v_max_date
-    FROM flight_campaigns WHERE plant_id = v_plant_id;
-
-    -- Chỉ cập nhật bảng gốc solar_modules nếu sự kiện thuộc đợt bay mới nhất của nhà máy
-    IF v_camp_date = v_max_date THEN
-        SELECT fault_class, iec_coa_class INTO v_top_fault, v_top_coa
-        FROM module_inspection_logs
-        WHERE campaign_id = p_campaign_id
-          AND module_id = p_module_id
-          AND qc_status <> 'QC_REJECTED'
-        ORDER BY iec_coa_class DESC,
-                 CASE fault_class
-                     WHEN 'ModuleOpenCircuit' THEN 4
-                     WHEN 'Bypass' THEN 3
-                     WHEN 'MultiHotSpot' THEN 2
-                     ELSE 1
-                 END DESC,
-                 temp_delta_measured_c DESC
-        LIMIT 1;
-
-        -- Nếu không còn lỗi hợp lệ nào (do DELETE hoặc QC_REJECTED), tự động trả về NORMAL & CoA 1
-        UPDATE solar_modules
-        SET current_health_status = COALESCE(v_top_fault, 'NORMAL'),
-            current_coa_class = COALESCE(v_top_coa, 1)
-        WHERE module_id = p_module_id;
+    -- Fallback khi row flight_campaigns đã bị xóa bởi ON DELETE CASCADE
+    IF v_plant_id IS NULL THEN
+        SELECT plant_id INTO v_plant_id
+        FROM solar_modules WHERE module_id = p_module_id;
     END IF;
+
+    IF v_plant_id IS NULL THEN
+        RETURN;
+    END IF;
+
+    SELECT fc.id, fc.flight_date INTO v_latest_cid, v_latest_date
+    FROM flight_campaigns fc
+    WHERE fc.plant_id = v_plant_id
+      AND fc.status NOT IN ('PENDING', 'FAILED')
+      AND EXISTS (
+          SELECT 1 FROM module_inspection_logs l WHERE l.campaign_id = fc.id
+      )
+    ORDER BY fc.flight_date DESC, fc.created_at DESC
+    LIMIT 1;
+
+    -- Bỏ qua nếu sự kiện thuộc một đợt bay lịch sử cũ hơn đợt hợp lệ mới nhất
+    IF v_camp_date IS NOT NULL AND v_latest_date IS NOT NULL
+       AND v_camp_date < v_latest_date AND p_campaign_id <> v_latest_cid THEN
+        RETURN;
+    END IF;
+
+    IF v_latest_cid IS NULL THEN
+        UPDATE solar_modules
+        SET current_health_status = 'NORMAL',
+            current_coa_class = 1
+        WHERE module_id = p_module_id;
+        RETURN;
+    END IF;
+
+    SELECT fault_class, iec_coa_class INTO v_top_fault, v_top_coa
+    FROM module_inspection_logs
+    WHERE campaign_id = v_latest_cid
+      AND module_id = p_module_id
+      AND qc_status <> 'QC_REJECTED'
+    ORDER BY iec_coa_class DESC,
+             CASE fault_class
+                 WHEN 'ModuleOpenCircuit' THEN 4
+                 WHEN 'Bypass' THEN 3
+                 WHEN 'MultiHotSpot' THEN 2
+                 ELSE 1
+             END DESC,
+             temp_delta_measured_c DESC
+    LIMIT 1;
+
+    -- Nếu không còn lỗi hợp lệ nào (do DELETE hoặc QC_REJECTED), tự động trả về NORMAL & CoA 1
+    UPDATE solar_modules
+    SET current_health_status = COALESCE(v_top_fault, 'NORMAL'),
+        current_coa_class = COALESCE(v_top_coa, 1)
+    WHERE module_id = p_module_id;
 END;
 $$ LANGUAGE plpgsql;
 
--- Trigger chính bắt đủ INSERT, UPDATE, DELETE
+-- Trigger chính bắt đủ INSERT, UPDATE, DELETE trên module_inspection_logs
 CREATE OR REPLACE FUNCTION fn_sync_module_health_after_inspection()
 RETURNS TRIGGER AS $$
 BEGIN
@@ -77,3 +125,64 @@ DROP TRIGGER IF EXISTS trg_sync_module_health_after_inspection ON module_inspect
 CREATE TRIGGER trg_sync_module_health_after_inspection
 AFTER INSERT OR UPDATE OR DELETE ON module_inspection_logs
 FOR EACH ROW EXECUTE FUNCTION fn_sync_module_health_after_inspection();
+
+-- Trigger hậu kiểm khi xóa trực tiếp 1 chiến dịch bay (tránh Ghost State khi ON DELETE CASCADE)
+CREATE OR REPLACE FUNCTION fn_reconcile_plant_after_campaign_delete()
+RETURNS TRIGGER AS $$
+DECLARE
+    v_latest_cid UUID;
+BEGIN
+    SELECT fc.id INTO v_latest_cid
+    FROM flight_campaigns fc
+    WHERE fc.plant_id = OLD.plant_id
+      AND fc.status NOT IN ('PENDING', 'FAILED')
+      AND EXISTS (
+          SELECT 1 FROM module_inspection_logs l WHERE l.campaign_id = fc.id
+      )
+    ORDER BY fc.flight_date DESC, fc.created_at DESC
+    LIMIT 1;
+
+    IF v_latest_cid IS NULL THEN
+        UPDATE solar_modules
+        SET current_health_status = 'NORMAL',
+            current_coa_class = 1
+        WHERE plant_id = OLD.plant_id
+          AND (current_coa_class <> 1 OR current_health_status <> 'NORMAL');
+        RETURN OLD;
+    END IF;
+
+    UPDATE solar_modules m
+    SET current_health_status = COALESCE(top_log.fault_class, 'NORMAL'),
+        current_coa_class = COALESCE(top_log.iec_coa_class, 1)
+    FROM solar_modules m2
+    LEFT JOIN LATERAL (
+        SELECT l.fault_class, l.iec_coa_class
+        FROM module_inspection_logs l
+        WHERE l.campaign_id = v_latest_cid
+          AND l.module_id = m2.module_id
+          AND l.qc_status <> 'QC_REJECTED'
+        ORDER BY l.iec_coa_class DESC,
+                 CASE l.fault_class
+                     WHEN 'ModuleOpenCircuit' THEN 4
+                     WHEN 'Bypass' THEN 3
+                     WHEN 'MultiHotSpot' THEN 2
+                     ELSE 1
+                 END DESC,
+                 l.temp_delta_measured_c DESC
+        LIMIT 1
+    ) top_log ON TRUE
+    WHERE m.module_id = m2.module_id
+      AND m2.plant_id = OLD.plant_id
+      AND (
+          m.current_health_status IS DISTINCT FROM COALESCE(top_log.fault_class, 'NORMAL')
+          OR m.current_coa_class IS DISTINCT FROM COALESCE(top_log.iec_coa_class, 1)
+      );
+
+    RETURN OLD;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS trg_reconcile_plant_after_campaign_delete ON flight_campaigns;
+CREATE TRIGGER trg_reconcile_plant_after_campaign_delete
+AFTER DELETE ON flight_campaigns
+FOR EACH ROW EXECUTE FUNCTION fn_reconcile_plant_after_campaign_delete();
