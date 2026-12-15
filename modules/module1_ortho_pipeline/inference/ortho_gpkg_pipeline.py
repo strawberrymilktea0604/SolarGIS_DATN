@@ -19,10 +19,10 @@ import geopandas as gpd
 import numpy as np
 import pandas as pd
 import rasterio
-from rasterio.windows import Window, transform as win_transform
+from rasterio.windows import Window, bounds as win_bounds, transform as win_transform
 from scipy.spatial import cKDTree
 import shapely
-from shapely.geometry import Point, Polygon
+from shapely.geometry import Point, Polygon, box
 from shapely.strtree import STRtree
 
 from modules.module1_ortho_pipeline.inference.onnx_obb_infer import OnnxObbDetector
@@ -218,6 +218,7 @@ def _scan_ortho_windows(
     detector: OnnxObbDetector,
     tile_size: int,
     stride: int,
+    aoi_union: Any = None,
 ) -> Tuple[Any, int, List[Polygon], List[float]]:
     raw_polys: List[Polygon] = []
     raw_scores: List[float] = []
@@ -231,6 +232,8 @@ def _scan_ortho_windows(
             for c in range(0, src.width, stride)
         ]
         for win in windows:
+            if aoi_union is not None and not box(*win_bounds(win, src.transform)).intersects(aoi_union):
+                continue
             arr = src.read([1, 2, 3], window=win, boundless=True, fill_value=0)
             rgb = np.transpose(arr, (1, 2, 0))
             band_sum = rgb.sum(axis=2)
@@ -245,7 +248,6 @@ def _scan_ortho_windows(
             _append_tile_polygons(corners_px, confs, win_transform(win, src.transform), raw_polys, raw_scores)
 
     return crs, valid_tiles, raw_polys, raw_scores
-
 
 def run_onnx_sliding_window(
     detector: OnnxObbDetector,
@@ -264,7 +266,7 @@ def run_onnx_sliding_window(
 
     stride = int(tile_size * (1.0 - overlap))
     t_inf0 = time.perf_counter()
-    crs, valid_tiles, raw_polys, raw_scores = _scan_ortho_windows(tif_path, detector, tile_size, stride)
+    crs, valid_tiles, raw_polys, raw_scores = _scan_ortho_windows(tif_path, detector, tile_size, stride, aoi_union=aoi_union)
     infer_sec = time.perf_counter() - t_inf0
 
     t_nms0 = time.perf_counter()
@@ -325,13 +327,39 @@ def run_onnx_sliding_window(
     }
 
 
+class _SpatialHashIndex:
+    """Lưới băm không gian 2D O(1) thay cho quét tuyến tính O(K^2) trên extra_geoms."""
+
+    def __init__(self, cell_size_m: float = 4.0) -> None:
+        self.cell_size_m = float(cell_size_m)
+        self._buckets: Dict[Tuple[int, int], List[Polygon]] = {}
+
+    def _cell_key(self, x: float, y: float) -> Tuple[int, int]:
+        return int(np.floor(x / self.cell_size_m)), int(np.floor(y / self.cell_size_m))
+
+    def add(self, poly: Polygon) -> None:
+        c = poly.centroid
+        self._buckets.setdefault(self._cell_key(c.x, c.y), []).append(poly)
+
+    def query_nearby(self, poly: Polygon) -> List[Polygon]:
+        c = poly.centroid
+        gx, gy = self._cell_key(c.x, c.y)
+        nearby: List[Polygon] = []
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                bucket = self._buckets.get((gx + dx, gy + dy))
+                if bucket:
+                    nearby.extend(bucket)
+        return nearby
+
+
 def _overlaps_existing(
     cand_geom: Polygon,
     orig_tree: STRtree,
     orig_geoms: np.ndarray,
-    extra_geoms: List[Polygon],
+    extra_geoms: Any,
 ) -> bool:
-    """Kiểm tra chồng lấn > 15% diện tích hoặc trùng tâm < 0.35m với tấm đã có."""
+    """Kiểm tra chồng lấn > 15% diện tích hoặc trùng tâm < 0.35m bằng STRtree + Lưới băm O(1)."""
     cand_area = cand_geom.area
     if cand_area <= 1e-6:
         return True
@@ -344,14 +372,18 @@ def _overlaps_existing(
         if (cand_geom.intersection(other).area / cand_area) > MAX_OVERLAP_RATIO:
             return True
 
-    if extra_geoms:
-        hit_idxs = np.flatnonzero(shapely.intersects(cand_geom, extra_geoms))
-        for idx in hit_idxs:
-            prev_geom = extra_geoms[int(idx)]
-            if cand_c.distance(prev_geom.centroid) < MIN_CENTROID_DIST_M:
-                return True
-            if (cand_geom.intersection(prev_geom).area / cand_area) > MAX_OVERLAP_RATIO:
-                return True
+    nearby_extra = (
+        extra_geoms.query_nearby(cand_geom)
+        if isinstance(extra_geoms, _SpatialHashIndex)
+        else extra_geoms
+    )
+    for prev_geom in nearby_extra:
+        if not cand_geom.intersects(prev_geom):
+            continue
+        if cand_c.distance(prev_geom.centroid) < MIN_CENTROID_DIST_M:
+            return True
+        if (cand_geom.intersection(prev_geom).area / cand_area) > MAX_OVERLAP_RATIO:
+            return True
 
     return False
 
@@ -383,7 +415,7 @@ def _is_valid_recovery_candidate(
     aoi_union: Any,
     orig_tree: STRtree,
     orig_geoms: np.ndarray,
-    extra_geoms: List[Polygon],
+    extra_geoms: Any,
 ) -> Optional[Polygon]:
     if len(pred_scores) > sm.pred_index and float(pred_scores[sm.pred_index]) < min_conf_for_recovery:
         return None
@@ -408,7 +440,7 @@ def _collect_recovered_rows(
     meta_lookup: Dict[Tuple[str, str], Tuple[str, str]],
     geom_col: str,
 ) -> Tuple[List[Dict[str, Any]], int]:
-    extra_geoms: List[Polygon] = []
+    extra_geoms = _SpatialHashIndex(cell_size_m=4.0)
     recovered_rows: List[Dict[str, Any]] = []
     rejected_cnt = 0
 
@@ -424,7 +456,7 @@ def _collect_recovered_rows(
 
         cand_id = _allocate_unique_module_id(sm.module_id, seen_ids)
         layer_val, path_val = meta_lookup.get((sm.block_code, sm.string_code), (sm.block_code, ""))
-        extra_geoms.append(cand_poly)
+        extra_geoms.add(cand_poly)
         recovered_rows.append(
             {
                 "ID_Pin": int(sm.pin_index),

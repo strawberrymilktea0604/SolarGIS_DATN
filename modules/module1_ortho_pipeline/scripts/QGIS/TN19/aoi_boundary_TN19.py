@@ -41,7 +41,7 @@ def main():
     s = gdf[rec_col]
     if s.dtype == bool:
         rec_mask = s.fillna(False)
-    elif [invalid URL]_numeric_dtype(s):
+    elif pd.api.types.is_numeric_dtype(s):
         rec_mask = s.fillna(0) != 0
     else:
         rec_mask = s.astype(str).str.lower().isin(
@@ -80,7 +80,7 @@ def main():
             label.append(f"{col}={val}")
         sub = rec_gdf[cond]
         if len(sub) > 0:
-            minx, miny, maxx, maxy = [invalid URL]_bounds
+            minx, miny, maxx, maxy = sub.total_bounds
             bbox_rows.append({
                 "string_label": " | ".join(label),
                 "orig": int(row["orig"]),
@@ -89,7 +89,7 @@ def main():
                 "geometry": box(minx - 2.0, miny - 2.0, maxx + 2.0, maxy + 2.0),
             })
 
-    bbox_gdf = gpd.GeoDataFrame(bbox_rows, crs=[invalid URL])
+    bbox_gdf = gpd.GeoDataFrame(bbox_rows, crs=gdf.crs)
 
     # 5. Xuất ra file GeoPackage riêng chỉ gồm 2 lớp kiểm tra
     if os.path.exists(OUTPUT_QC_GPKG):
