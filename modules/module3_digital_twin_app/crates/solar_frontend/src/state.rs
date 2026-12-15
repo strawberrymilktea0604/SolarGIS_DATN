@@ -25,7 +25,7 @@ pub const PLANTS_CATALOG: &[PlantPreset] = &[
     PlantPreset {
         code: "TN19",
         name: "Nhà máy Điện mặt trời Thuận Nam 19",
-        capacity_mwp: 61.0,
+        capacity_mwp: 49.0,
         module_count: 36_739,
         distorted_recovered: 195,
         center_lon: 108.851834,
@@ -47,7 +47,7 @@ pub const PLANTS_CATALOG: &[PlantPreset] = &[
     PlantPreset {
         code: "TNDL",
         name: "Nhà máy Điện mặt trời Thuận Nam Đức Long",
-        capacity_mwp: 450.0,
+        capacity_mwp: 50.0,
         module_count: 50_825,
         distorted_recovered: 259,
         center_lon: 108.855014,
@@ -58,7 +58,7 @@ pub const PLANTS_CATALOG: &[PlantPreset] = &[
     PlantPreset {
         code: "TT12",
         name: "Nhà máy Điện mặt trời Thiên Tân 1.2",
-        capacity_mwp: 50.0,
+        capacity_mwp: 100.0,
         module_count: 36_997,
         distorted_recovered: 5_219,
         center_lon: 108.778551,

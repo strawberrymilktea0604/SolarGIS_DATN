@@ -175,8 +175,9 @@ class SpatialGridIndex:
 
 ### 4.1. Tên kênh Redis cố định
 - **Hàng đợi Pipeline AI 1 (Ortho Gap Recovery):** `queue:solargis:ortho_jobs` (`BLPOP`)
+- **Kênh sự kiện Pipeline AI 1 (Worker Ortho bắn $\rightarrow$ Rust Axum đẩy SSE / invalidate tile cache):** `pubsub:solargis:ortho_events` (`PUBLISH`)
 - **Hàng đợi Pipeline AI 2 (Theo từng Dải bay `strip_id` để chạy Strip Anchoring):** `queue:solargis:strip_inspection_jobs` (`BLPOP`)
-- **Kênh sự kiện thời gian thực (Worker bắn $\rightarrow$ Rust Axum đẩy SSE lên Web):** `pubsub:solargis:campaign_events` (`PUBLISH`)
+- **Kênh sự kiện thời gian thực Pipeline AI 2 (Worker bắn $\rightarrow$ Rust Axum đẩy SSE lên Web):** `pubsub:solargis:campaign_events` (`PUBLISH`)
 
 ### 4.2. JSON Schema Job đầu vào: `queue:solargis:strip_inspection_jobs`
 *(Lưu ý thiết kế quan trọng: Đẩy theo **từng dải bay `strip_id`** thay vì từng ảnh rời rạc để Worker của TV2 có đủ chuỗi ảnh liên tiếp `strip_sequence_idx` phục vụ `Bidirectional Strip Anchoring` và `Multi-View Deduplication`).*

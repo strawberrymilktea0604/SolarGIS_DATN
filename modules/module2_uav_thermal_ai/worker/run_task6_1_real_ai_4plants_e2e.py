@@ -622,6 +622,10 @@ def main() -> None:
             agg_summary, diag = pipeline.run_strip_pipelined(job_loaded)
             t_db0 = time.perf_counter()
             with psycopg.connect(dsn) as conn:
+                # Chuyển trạng thái sang PROCESSING_AI trước khi UPSERT để Trigger 6.0 không bỏ qua bản ghi 'PENDING'
+                with conn.cursor() as cur:
+                    cur.execute("UPDATE flight_campaigns SET status = 'PROCESSING_AI' WHERE id = %s", (campaign_id,))
+                conn.commit()
                 updated_modules, is_latest = upsert_aggregated_faults_to_postgis(
                     conn=conn,
                     records=agg_summary.records,

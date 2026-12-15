@@ -4,7 +4,7 @@
   "onnx_variants_exported": [
     "onnx_fp32",
     "onnx_fp16",
-    "onnx_int8_dynamic"
+    "onnx_int8_qdq_static"
   ],
   "benchmark_configs_ok": [
     "PyTorch GPU FP32",

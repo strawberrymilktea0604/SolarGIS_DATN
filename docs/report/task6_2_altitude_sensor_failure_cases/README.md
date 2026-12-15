@@ -12,14 +12,14 @@
 | :---: | ---: | ---: | :---: | ---: | ---: | ---: | :---: | :---: | :--- |
 | **31m** | 2.756 | **5.66** | **ĐẠT** | 8.10 | +0.00% | 98.99 | **84.33** / 94.02 / 100.00 | 9.67 / 23.04 | Kiểm định nhiệt cấp Cell (Khuyến nghị tối ưu) |
 | **35m** | 3.111 | **5.01** | **ĐẠT** | 9.14 | -6.22% | 98.93 | **63.54** / 49.28 / 99.97 | 12.38 / 43.09 | Biên chuẩn cấp Cell IEC (5x5 px/cell) |
-| **42m** | 3.733 | **4.18** | Không đạt | 10.97 | -6.06% | 98.98 | **77.01** / 81.79 / 97.68 | 9.25 / 22.61 | Kiểm định cấp Module/String (chịu Spot-Size Effect) |
-| **87m** | 7.733 | **2.02** | Không đạt | 22.72 | -31.64% | — | — (AI 1 Ortho: **99.50%**) | — | Lập bản đồ Ortho RGB nền & AI 1 (Không dùng kiểm định nhiệt cell) |
+| **42m** | 3.733 | **4.18** | Không đạt | 10.97 | -6.99% | 98.98 | **77.01** / 81.79 / 97.68 | 9.25 / 22.61 | Kiểm định cấp Module/String (chịu Spot-Size Effect) |
+| **87m** | 7.733 | **2.02** | Không đạt | 22.72 | -37.30% | — | — (AI 1 Ortho: **98.63%**) | — | Lập bản đồ Ortho RGB nền & AI 1 (Không dùng kiểm định nhiệt cell) |
 
 > **Chứng minh vật lý quang học cho khuyến nghị bay `31m – 35m`:**
 > - Ở **`31m`**: $\text{GSD}_{\text{thermal}} = 2.756\text{ cm/px}$ ($\approx 5.66 \times 5.66\text{ px/cell} \ge 5\times 5$) — đạt chuẩn kiểm định cấp cell, `AI 2B` đạt đỉnh **`84,33% mAP@50`** (`SingleHotSpot = 94,02%`, `Bypass = 100%`).
 > - Ở **`35m`** *(độ cao danh định; thực địa `TN19_35M` bay trung bình `36,60m` tương ứng `4,79 px/cell` như ghi nhận ở Đầu việc `1.5`)*: $\text{GSD}_{\text{thermal}} = 3.111\text{ cm/px}$ ($\approx 5.01 \times 5.01\text{ px/cell}$) — chạm đúng biên chuẩn cấp cell, tăng năng suất bay thêm `+12,9%` với mức suy giảm $\Delta T$ trung bình `-6.22%`.
-> - Ở **`42m`**: $\text{GSD}_{\text{thermal}} = 3.733\text{ cm/px}$ ($\approx 4.18 \times 4.18\text{ px/cell} < 5\times 5$) — năng suất bay tăng nhưng chịu **Spot-Size Effect** làm suy giảm $\Delta T_{\text{measured}}$ của `SingleHotSpot` tới **`-6.06%`** (và `AI 2B SingleHotSpot` giảm `-12,23%` từ `94,02%` xuống `81,79%`).
-> - Ở **`87m`**: $\text{GSD}_{\text{thermal}} = 7.733\text{ cm/px}$ (`2,02 px/cell`), `SingleHotSpot` mất tới **`-31.64%`** biên độ $\Delta T$ — hoàn toàn không phù hợp kiểm định nhiệt cấp cell, chỉ dùng lập bản đồ Ortho RGB cho **Module 1 (`AI 1` đạt `99,50% mAP@50`)**.
+> - Ở **`42m`**: $\text{GSD}_{\text{thermal}} = 3.733\text{ cm/px}$ ($\approx 4.18 \times 4.18\text{ px/cell} < 5\times 5$) — năng suất bay tăng nhưng chịu **Spot-Size Effect** làm suy giảm $\Delta T_{\text{measured}}$ của `SingleHotSpot` tới **`-6.99%`** (và `AI 2B SingleHotSpot` giảm `-12,23%` từ `94,02%` xuống `81,79%`).
+> - Ở **`87m`**: $\text{GSD}_{\text{thermal}} = 7.733\text{ cm/px}$ (`2,02 px/cell`), `SingleHotSpot` mất tới **`-37.30%`** biên độ $\Delta T$ — hoàn toàn không phù hợp kiểm định nhiệt cấp cell, chỉ dùng lập bản đồ Ortho RGB cho **Module 1 (`AI 1` đạt `99,50% mAP@50`)**.
 
 ---
 
@@ -29,8 +29,8 @@
 | :---: | ---: | ---: | ---: | :---: | ---: | ---: | ---: | ---: | ---: |
 | **31m** | 5.66 | 19 | **10.64** | 11.72 / 13.93 | **+0.00%** | N/A (`0` mẫu >20°C) | 28 | 4.20 | +0.00% |
 | **35m** | 5.01 | 19 | **9.98** | 11.59 / 13.54 | **-6.22%** | N/A (`0` mẫu >20°C) | 28 | 4.15 | -1.06% |
-| **42m** | 4.18 | 19 | **10.00** | 10.51 / 14.22 | **-6.06%** | N/A (`0` mẫu >20°C) | 28 | 4.15 | -1.12% |
-| **87m** | 2.02 | 19 | **7.27** | 6.85 / 10.78 | **-31.64%** | N/A (`0` mẫu >20°C) | 28 | 4.05 | -3.41% |
+| **42m** | 4.18 | 19 | **9.90** | 10.48 / 14.10 | **-6.99%** | N/A (`0` mẫu >20°C) | 28 | 4.14 | -1.35% |
+| **87m** | 2.02 | 19 | **6.67** | 6.68 / 10.01 | **-37.30%** | N/A (`0` mẫu >20°C) | 28 | 3.99 | -4.83% |
 
 ---
 

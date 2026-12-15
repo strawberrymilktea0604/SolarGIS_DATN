@@ -1014,8 +1014,7 @@ def main() -> None:
     names_2a = {0: "solar_panel"}
     names_2b = {0: "SingleHotSpot", 1: "MultiHotSpot", 2: "Bypass", 3: "ModuleOpenCircuit"}
     syn_val_dir = WORK_DIR / "ai2b_synthetic_val_obb"
-    if not (syn_val_dir / "test" / "images").exists():
-        build_synthetic_val_obb_ai2b(syn_val_dir, n_samples=36, seed=42)
+    syn_meta = build_synthetic_val_obb_ai2b(syn_val_dir, n_samples=36, seed=42)
 
     # 2. Xuất bảng chọn kiến trúc 100% trên tập Valid (bao gồm TorchVision .pth, Oriented Skew-IoU@50 & SWA 4 lớp)
     if not args.skip_ai2a_valid:
@@ -1084,7 +1083,6 @@ def main() -> None:
     # 3. Synthetic Val OBB cho AI 2B (Vá Lỗ hổng #2: Valid có 0 hộp ModuleOpenCircuit)
     if not args.skip_synthetic_val:
         names_2b = {0: "SingleHotSpot", 1: "MultiHotSpot", 2: "Bypass", 3: "ModuleOpenCircuit"}
-        syn_meta = build_synthetic_val_obb_ai2b(WORK_DIR / "ai2b_synthetic_val_obb", n_samples=36, seed=42)
         print(f"[AI 2B] Đang chấm Synthetic Val OBB ({syn_meta['synthetic_val_images']} ảnh, {syn_meta['synthetic_val_module_oc_boxes']} hộp ModuleOpenCircuit)...")
         m_swa = eval_yolo_obb(AI2B_WEIGHTS, syn_meta["yaml_path"], imgsz=640, max_det=300, batch=8, device=args.device, names=names_2b)
         m_val3 = eval_yolo_obb(AI2B_VAL3_WEIGHTS, syn_meta["yaml_path"], imgsz=640, max_det=300, batch=8, device=args.device, names=names_2b)

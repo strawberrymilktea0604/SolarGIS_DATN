@@ -49,11 +49,11 @@
 
 | Phương pháp | Overall Top-1 Acc (%) | `AUTO_VERIFIED` Top-1 Acc (%) | Số ca `AUTO_VERIFIED` | Tỷ lệ `PENDING_QC` (%) | Aliasing trên `AUTO_VERIFIED` (%) | Xung đột gán trùng toàn cục 4 nhà máy (%) |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| **Greedy Nearest Neighbor (Baseline)** | 60,00% | 64,86% | 37 / 40 | 7,50% | 32,50% | **5,706%** |
+| **Greedy Nearest Neighbor (Baseline)** | 60,00% | 64,86% | 37 / 40 | 7,50% | 35,14% | **5,706%** |
 | **Dual-Threshold Pruned Hungarian (`Margin ≥ 0,15`)** | 60,00% | **81,48%** | **27 / 40** | **32,50%** | **18,52%** | **0,000%** |
 
 > **Nhận xét then chốt:**
-> - **Dual-Threshold Hungarian** triệt tiêu **100% xung đột gán trùng** trên toàn bộ `49.945` tấm pin chiếu thực tế của 4 nhà máy (`5,706%` $\rightarrow$ **`0,000%`**), đồng thời chủ động chặn **`13/40` (`32,50%`)** ca biên/trôi sang hàng đợi `PENDING_QC` (bắt gọn **`11/16`** ca lệch khó), nâng độ chính xác tuyệt đối trên nhóm `AUTO_VERIFIED` tăng vọt **`+16,62%`** so với `Greedy` (`64,86%` $\rightarrow$ **`81,48%`**) và giảm gần một nửa tỷ lệ aliasing (`32,50%` $\rightarrow$ `18,52%`).
+> - **Dual-Threshold Hungarian** triệt tiêu **100% xung đột gán trùng** trên toàn bộ `49.945` tấm pin chiếu thực tế của 4 nhà máy (`5,706%` $\rightarrow$ **`0,000%`**), đồng thời chủ động chặn **`13/40` (`32,50%`)** ca biên/trôi sang hàng đợi `PENDING_QC` (bắt gọn **`11/16`** ca lệch khó), nâng độ chính xác tuyệt đối trên nhóm `AUTO_VERIFIED` tăng vọt **`+16,62%`** so với `Greedy` (`64,86%` $\rightarrow$ **`81,48%`**) và giảm gần một nửa tỷ lệ aliasing trên nhóm `AUTO_VERIFIED` (`35,14%` (`13/37`) $\rightarrow$ `18,52%` (`5/27`)).
 > - Phần sai khác còn lại (`5/27` ca) tập trung chủ yếu ở các khung giữa dải đơn khung khác mùa chụp (`TNDL_34M` `stride=3` và `BIM2_30M` không RTK), nơi phép kiểm định đơn khung chưa kích hoạt cổng thứ 5 (`Cross-Frame ID Consensus` trên dải `stride = 1`), qua đó củng cố vai trò của đồng thuận đa khung và hàng đợi `Human-in-the-Loop QC` (`CLO2`) khi triển khai toàn trình ở Tuần 6.
 > - *Lưu ý về biến thiên `Decision Margin` trên tập Golden (`N = 40`):* Trên `40` mẫu đơn khung này, `13/40` ca `PENDING_QC` đều đã bị bắt sớm bởi cổng `IoU < 0,50` hoặc `Aisle-Intrusion > 8%` nên kết quả giữa `margin = 0,05..0,20` giữ ổn định ở `27/40`; tác động mịn của riêng ngưỡng `Decision Margin` được đo đầy đủ trên toàn bộ `49.945` tấm pin ở Bảng 2.2 bên dưới.
 

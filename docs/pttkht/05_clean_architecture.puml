@@ -20,7 +20,7 @@ package "Tầng 1: Presentation & Single-Origin Edge Gateway (.id.vn / Field GCS
 package "Tầng 2: Application & API Gateway Layer (100% Rust Workspace)" as L2 #FFFBEB {
     component "<b>Crate: solar_shared (End-to-End Type Safety)</b>\n- Dùng chung cho cả <i>x86_64</i> & <i>wasm32-unknown-unknown</i>\n- Enum <i>IecCoaClass (1,2,3)</i>, <i>ThermalFaultClass</i>, DTOs & EXIF" as SharedCrate
     component "<b>Crate: solar_backend (Axum + Tokio)</b>\n- <i>GET /api/tiles/{plant}/{z}/{x}/{y}.mvt</i>\n- <i>POST /api/campaigns</i> & <i>POST /api/campaigns/{id}/upload</i>\n- <i>GET /api/campaigns/{id}/fault_states</i>\n- <i>PATCH /api/inspections/{id}/qc</i> & <i>POST .../report.pdf</i>\n- Luồng SSE Realtime & Upload Multipart bất đồng bộ" as AxumAPI
-    component "<b>Typst PDF Engine (tokio::task::spawn_blocking)</b>\n- Biên dịch mẫu <i>iec_62446_3_report.typ</i> (< 150 ms)\n- Tách biệt hoàn toàn khỏi Tokio Async Event Loop" as TypstEngine
+    component "<b>Typst PDF Engine (tokio::task::spawn_blocking)</b>\n- Biên dịch mẫu <i>iec_62446_3_report.typ</i> (227–513 ms CLI / < 550 ms)\n- Tách biệt hoàn toàn khỏi Tokio Async Event Loop" as TypstEngine
     SharedCrate <.right. AxumAPI : Dùng chung
     AxumAPI -right-> TypstEngine : Blocking Threadpool
 }

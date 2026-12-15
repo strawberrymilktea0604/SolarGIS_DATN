@@ -46,7 +46,7 @@
       "iec_5x5_compliant": false,
       "assessment_level": "MODULE_SUBSTRING_ONLY_SPOT_SIZE_EFFECT",
       "survey_speed_ha_per_h": 10.97,
-      "single_delta_t_attenuation_pct": -6.06,
+      "single_delta_t_attenuation_pct": -6.99,
       "ai2a_map50_pct": 98.98,
       "ai2b_overall_map50_pct": 77.01,
       "ai2b_single_hotspot_map50_pct": 81.79,
@@ -65,7 +65,7 @@
       "iec_5x5_compliant": false,
       "assessment_level": "MODULE_SUBSTRING_ONLY_SPOT_SIZE_EFFECT",
       "survey_speed_ha_per_h": 22.72,
-      "single_delta_t_attenuation_pct": -31.64,
+      "single_delta_t_attenuation_pct": -37.3,
       "ai2a_map50_pct": null,
       "ai2b_overall_map50_pct": null,
       "ai2b_single_hotspot_map50_pct": null,
@@ -73,7 +73,7 @@
       "strip_median_2d_cm": null,
       "strip_p95_2d_cm": null,
       "strip_mean_iou": null,
-      "ai1_ortho_map50_pct": 99.5,
+      "ai1_ortho_map50_pct": 98.63,
       "operational_role": "Lập bản đồ Ortho RGB nền & AI 1 (Không dùng kiểm định nhiệt cell)"
     }
   ],
@@ -117,14 +117,14 @@
       "passes_iec_5x5": false,
       "n_single_hotspots": 19,
       "n_coa3_base_single": 0,
-      "single_delta_t_mean_c": 10.0,
-      "single_delta_t_median_c": 10.51,
-      "single_delta_t_p90_c": 14.22,
-      "single_attenuation_vs_31m_pct": -6.06,
+      "single_delta_t_mean_c": 9.9,
+      "single_delta_t_median_c": 10.48,
+      "single_delta_t_p90_c": 14.1,
+      "single_attenuation_vs_31m_pct": -6.99,
       "single_coa3_retention_pct": null,
       "n_bypass_faults": 28,
-      "bypass_delta_t_mean_c": 4.15,
-      "bypass_attenuation_vs_31m_pct": -1.12
+      "bypass_delta_t_mean_c": 4.14,
+      "bypass_attenuation_vs_31m_pct": -1.35
     },
     {
       "altitude_m": 87.0,
@@ -133,14 +133,14 @@
       "passes_iec_5x5": false,
       "n_single_hotspots": 19,
       "n_coa3_base_single": 0,
-      "single_delta_t_mean_c": 7.27,
-      "single_delta_t_median_c": 6.85,
-      "single_delta_t_p90_c": 10.78,
-      "single_attenuation_vs_31m_pct": -31.64,
+      "single_delta_t_mean_c": 6.67,
+      "single_delta_t_median_c": 6.68,
+      "single_delta_t_p90_c": 10.01,
+      "single_attenuation_vs_31m_pct": -37.3,
       "single_coa3_retention_pct": null,
       "n_bypass_faults": 28,
-      "bypass_delta_t_mean_c": 4.05,
-      "bypass_attenuation_vs_31m_pct": -3.41
+      "bypass_delta_t_mean_c": 3.99,
+      "bypass_attenuation_vs_31m_pct": -4.83
     }
   ],
   "cross_sensor_4plants": [
