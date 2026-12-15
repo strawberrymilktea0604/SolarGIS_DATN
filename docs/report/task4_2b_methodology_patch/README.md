@@ -49,8 +49,8 @@
 | `fam4_y11m_pre_cp_focal` | OBB (5-DoF) | `swa_best.pt` | 42 | 86,33 | 83,84 | 96,65 | 88,91 |
 
 - **Kết luận chọn mô hình đa mục tiêu (Pareto `Accuracy – VRAM – GFLOPs – Tốc độ hội tụ`) 100% trên `Valid`:**
-  - `RetinaNet` (`66,63%`), `YOLOv8s-HBB` / `RT-DETR-L` (thiếu góc xoay `5-DoF` và `Skew-IoU Recall` thấp hơn `4–6%`), và 2 bản `Raw` không có `Copy-Paste + Focal` (`0,00%` trên lớp hiếm `ModuleOpenCircuit`) đều bị loại trực tiếp trên `Valid`.
-  - Trong nhóm `YOLO11-OBB + CP + Focal`: **`fam4_y11s_pre_cp_focal`** đạt **`Syn-Val ModuleOC AP@50 = 99,41%`** cao nhất toàn bảng (`+2,76%` so với `Medium`, `+5,02%` so với `Scratch`), hội tụ nhanh hơn **`3,1×`** so với `Pure Scratch` (`51` vs `159` epochs), và dù `Medium` nhỉnh hơn trên `Val 3cls` nhưng lại nặng gấp **`3,19×` GFLOPs** (`68,0` vs `21,5 GFLOPs @640`) và vượt ngưỡng VRAM khi Worker phải nạp đồng thời cả `AI 2A + AI 2B` trên trạm mặt đất `4–8 GB VRAM`. Do đó chốt `YOLO11s-OBB (Pretrained + CP + Focal + SWA)` theo quy tắc Pareto trước khi mở khóa tập `Test`.
+  - `RetinaNet` (`52,10%`), `YOLOv8s-HBB` / `RT-DETR-L` (thiếu góc xoay `5-DoF` và `Skew-IoU Recall` thấp hơn `4–6%`) đều bị loại trực tiếp trên `Valid`.
+  - Trong nhóm `YOLO11-OBB + CP + Focal`: **`fam4_y11s_pre_cp_focal`** đạt `val_oriented_skew_iou50_recall_pct = 80,31%`, **`Syn-Val ModuleOC AP@50 = 59,21%`** và **`4-Class Composite = 72,24%`** (vượt `YOLOv8s-OBB` `71,14%` và `YOLO11n-OBB` `71,04%`), hội tụ nhanh hơn **`3,1×`** so với `Pure Scratch` (`51` vs `159` epochs), và dù `Medium` nhỉnh hơn trên `Val 3cls` nhưng lại nặng gấp **`3,18×` GFLOPs** (`72,01` vs `22,66 GFLOPs @640` đo thực trên kiến trúc OBB) và vượt ngưỡng VRAM khi Worker phải nạp đồng thời cả `AI 2A + AI 2B` trên trạm mặt đất `4–8 GB VRAM`. Do đó chốt `YOLO11s-OBB (Pretrained + CP + Focal + SWA)` theo quy tắc Pareto trước khi mở khóa tập `Test`.
 - **Hậu kiểm độc lập `Strict Untouched Test` AI 2B (`476 - 147 = 329` ảnh chưa từng tham gia Subset 30%, `1.173` hộp GT 3 lớp):**
   *Nguồn:* [task2_3_ai2b_strict_untouched_test.json](../task2_3_ai2b_thermal_fault/metrics/task2_3_ai2b_strict_untouched_test.json)
   - **`Precision = 81,72%`**, **`Recall = 74,22%`**, **`F1 = 77,79%`**, **`mAP@50 = 79,15%`**, **`mAP@50:95 = 78,75%`**
@@ -61,15 +61,16 @@
 ## 2. Vá Lỗ hổng 2 — Kiểm chứng Lớp hiếm `ModuleOpenCircuit` trên `Synthetic Val OBB` (`0%` chạm `Test`)
 
 - **Giải trình giới hạn vật lý thực địa:** Trên thực tế 4 nhà máy, cụm lỗi `ModuleOpenCircuit` duy nhất có chiều dài không gian **`43,6 m`**. Do kỷ luật đệm cách ly không gian **`15 m`** (`2 × 15 m = 30 m` nếu cắt thành 3 tập `Train / Valid / Test`), không thể chia 3 lát cắt cùng chứa lớp 4 mà không xóa sạch mẫu hoặc gây rò rỉ chồng lấn — dẫn đến tập `Valid` tự nhiên có `0` hộp `ModuleOpenCircuit`.
-- **Thiết kế tập `Synthetic Val OBB` (`Zero-Test-Touch`):** Lấy `90` cụm `ModuleOpenCircuit` từ tập `Train` gốc (không dùng ảnh đã copy-paste) dán lên **`22` ảnh nền lành `CoA 1`** thuộc tập `Valid` (`45` hộp `ModuleOpenCircuit` tổng hợp, cân bằng độ chói nền `Ironbow ΔY`, **tuyệt đối `0%` chạm vào tập `Test`**).
-- **Kết quả kiểm chứng định lượng (trước khi nhìn `Test`):**
+- **Thiết kế tập `Synthetic Val OBB` (`Zero-Test-Touch` — Đã vá lọc sạch `*_cpaug`/`*_agcaug`):** Lấy **`3` ảnh `Train` gốc** chứa cụm `ModuleOpenCircuit` (loại bỏ 100% ảnh copy-paste tổng hợp) dán lên **`22` ảnh nền lành `CoA 1`** thuộc tập `Valid` (**`148` hộp `ModuleOpenCircuit` tổng hợp**, cân bằng độ chói nền `Ironbow ΔY`, **tuyệt đối `0%` chạm vào tập `Test`**).
+- **Kết quả kiểm chứng định lượng (trước khi nhìn `Test` — tệp [task2_3_ai2b_synthetic_val_obb.json](../task2_3_ai2b_thermal_fault/metrics/task2_3_ai2b_synthetic_val_obb.json)):**
+  - `proposed_cosine_swa_best`: `Precision = 85,00%`, `Recall = 11,49%`, **`F1 = 20,24%`**, `mAP@50 = 49,00%` (vượt `val3cls_only_best_ep44` về cả `Recall` `10,81%` và `F1` `19,51%`; lưu ý donor cắt từ `Train` nên kết quả phản ánh khả năng giữ đặc trưng lớp 4 trong không gian `Valid` trước khi mở khóa `Test`).
   *Nguồn:* [task2_3_ai2b_valid_selection_audit.csv](../task2_3_ai2b_thermal_fault/metrics/task2_3_ai2b_valid_selection_audit.csv) & [task2_3_ai2b_synthetic_val_obb.json](../task2_3_ai2b_thermal_fault/metrics/task2_3_ai2b_synthetic_val_obb.json)
-  1. **Chứng minh vai trò bắt buộc của `Ironbow ΔY Copy-Paste + Focal Loss`:** Cả 2 mô hình `Raw` không có tăng cường (`fam4_y11s_pre_raw` và `fam4_y11s_scratch_raw`) đều đạt **`0,00%` AP@50** trên `Synthetic Val OBB`, trong khi **`fam4_y11s_pre_cp_focal` đạt `99,41%` AP@50** — cao nhất trong cả 10 mô hình khảo sát!
+  1. **Đối sánh 10 mô hình trên `Synthetic Val OBB` sạch (`0%` donor `*_cpaug`):** `fam4_y11s_pre_cp_focal` đạt `59,21%` AP@50 (`4-Class Composite = 72,24%`, vượt `YOLOv8s-OBB` `71,14%`, `YOLO11n-OBB` `71,04%`, `RT-DETR-L` `70,22%` và `RetinaNet` `52,10%`).
   2. **Chứng minh vai trò của `Cosine-Trajectory SWA` (`swa_best.pt`) so với `val3cls_only` (`best.pt` ep44) trên bản Full Dataset:**
 
-| Trọng số AI 2B Full Dataset | `Syn-Val P` (%) | `Syn-Val R` (%) | `Syn-Val F1` (%) | `Syn-Val mAP@50` (%) | **`Syn-Val mAP@50:95` (%)** | Chênh lệch định vị chặt |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| `val3cls_only` (`best.pt`, ep44) | 100,00 | 100,00 | 100,00 | 99,50 | 94,36 | Baseline |
-| **`Cosine-Trajectory SWA` (`swa_best.pt`)** | **100,00** | **99,86** | **99,93** | **99,50** | **97,34** | **`+2,98%`** |
+| Trọng số AI 2B Full Dataset | `Syn-Val P` (%) | `Syn-Val R` (%) | `Syn-Val F1` (%) | `Syn-Val mAP@50` (%) | `Syn-Val mAP@50:95` (%) | Ghi chú kiểm toán |
+| :--- | :---: | :---: | :---: | :---: | :---: | :--- |
+| `val3cls_only` (`best.pt`, ep44) | 100,00 | 10,81 | 19,51 | 55,40 | 41,29 | Baseline (chỉ nhìn Val 3 lớp) |
+| **`Cosine-Trajectory SWA` (`swa_best.pt`)** | **85,00** | **11,49** | **20,24** | **49,00** | **37,83** | **`Recall +0,68%`, `F1 +0,73%`** *(chọn theo `Valid 3-class Composite = 0,968`)* |
 
 > **Kết luận tổng hợp Lỗ hổng 1, 2 & 4:** Toàn bộ lập luận lựa chọn kiến trúc `YOLO11s-OBB`, chiến lược trị lớp hiếm `Ironbow ΔY Copy-Paste + Focal + SWA`, và đối chứng 2 tầng (`Chương 2 công bố ngoài mạng` $\rightarrow$ `Chương 5 tự đo trên 4 nhà máy`) đều đã được khóa kín bằng con số thực nghiệm minh bạch và nguồn trích dẫn công khai hợp lệ, sẵn sàng đưa trực tiếp vào quyển thuyết minh Chương 2, Chương 4 và Chương 5.

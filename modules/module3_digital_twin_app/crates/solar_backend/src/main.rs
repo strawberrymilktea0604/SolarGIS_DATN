@@ -608,11 +608,7 @@ async fn trigger_mock_run_10pairs(
         .execute(&state.db_pool)
         .await
         {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "error": format!("Failed to insert raw_image_pairs: {}", e) })),
-            )
-                .into_response();
+            return AppError::internal("trigger_mock_run_10pairs:insert_raw_pair", e).into_response();
         }
 
         image_pairs_json.push(json!({
@@ -639,6 +635,7 @@ async fn trigger_mock_run_10pairs(
         "plant_code": plant_code,
         "uav_camera_model": "DJI_ZH20T",
         "strip_id": strip_id,
+        "is_final_strip": true,
         "env_params": {
             "irradiance_wm2": irradiance,
             "wind_speed_ms": 2.8,
@@ -776,7 +773,7 @@ fn build_mvt_tile_response(
     let etag_val = HeaderValue::from_str(etag).unwrap_or_else(|_| HeaderValue::from_static("\"mvt\""));
     let base_headers = [
         (header::CONTENT_TYPE, HeaderValue::from_static("application/vnd.mapbox-vector-tile")),
-        (header::CACHE_CONTROL, HeaderValue::from_static("public, max-age=3600")),
+        (header::CACHE_CONTROL, HeaderValue::from_static("public, max-age=0, must-revalidate")),
         (header::ETAG, etag_val),
         (
             header::HeaderName::from_static("x-tile-cache"),
@@ -797,7 +794,10 @@ async fn get_mvt_tile(
     headers: HeaderMap,
 ) -> impl IntoResponse {
     state.total_mvt_requests.fetch_add(1, Ordering::Relaxed);
-    let y: i32 = y_mvt.trim_end_matches(".mvt").parse().unwrap_or(0);
+    let Ok(y) = y_mvt.trim_end_matches(".mvt").parse::<i32>() else {
+        return AppError::BadRequest(format!("Tọa độ mảnh y không hợp lệ: '{}'", y_mvt))
+            .into_response();
+    };
     let bypass_cache = params.nocache.unwrap_or(false);
     let if_none_match = headers
         .get(header::IF_NONE_MATCH)
@@ -943,7 +943,9 @@ async fn get_campaign_fault_states(
                 })
             })
             .collect(),
-        Err(_) => Vec::new(),
+        Err(e) => {
+            return AppError::internal("get_campaign_fault_states query", e).into_response();
+        }
     };
 
     (
@@ -1100,6 +1102,12 @@ async fn create_campaign(
     };
     let emissivity = payload.emissivity.clamp(0.10, 1.00);
     let humidity = payload.relative_humidity_pct.clamp(20.0, 100.0);
+    if !payload.irradiance_wm2.is_finite() || payload.irradiance_wm2 <= 0.0 {
+        return AppError::BadRequest(
+            "Bức xạ mặt trời irradiance_wm2 phải là số thực dương hợp lệ (> 0).".to_string(),
+        )
+        .into_response();
+    }
     let low_irradiance_warning = payload.irradiance_wm2 < 600.0;
 
     let campaign_id = Uuid::new_v4();
@@ -1388,6 +1396,7 @@ struct ParsedMultipartUpload {
     is_final_strip: bool,
     uploaded_files: usize,
     pair_map: UploadPairMap,
+    written_paths: Vec<std::path::PathBuf>,
 }
 
 async fn fetch_campaign_upload_context(
@@ -1610,6 +1619,7 @@ async fn parse_upload_multipart(
         is_final_strip,
         uploaded_files,
         pair_map,
+        written_paths,
     })
 }
 
@@ -1623,12 +1633,22 @@ async fn persist_image_pairs(
     pair_map: UploadPairMap,
 ) -> Result<(Vec<serde_json::Value>, usize, usize), String> {
     let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
+    // Nối tiếp strip_sequence_idx cho các lô thuộc cùng 01 strip_id duy nhất
+    let seq_offset: i32 = sqlx::query_scalar(
+        "SELECT COALESCE(MAX(strip_sequence_idx), 0) FROM raw_image_pairs WHERE campaign_id = $1 AND strip_id = $2",
+    )
+    .bind(campaign_id)
+    .bind(strip_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|e| format!("Lỗi đọc strip_sequence_idx offset: {}", e))?;
+
     let mut image_pairs_json = Vec::with_capacity(pair_map.len());
     let mut dewarp_applied_count: usize = 0;
     let mut rtk_fixed_count: usize = 0;
 
     for (idx, (_stem, (rgb_opt, thm_opt))) in pair_map.into_iter().enumerate() {
-        let seq_idx = (idx + 1) as i32;
+        let seq_idx = seq_offset + (idx as i32) + 1;
         let pair_id = Uuid::new_v4();
         let ref_meta = rgb_opt
             .as_ref()
@@ -1717,6 +1737,59 @@ async fn persist_image_pairs(
 
     tx.commit().await.map_err(|e| e.to_string())?;
     Ok((image_pairs_json, dewarp_applied_count, rtk_fixed_count))
+}
+
+async fn fetch_all_strip_pairs_json(
+    pool: &PgPool,
+    campaign_id: Uuid,
+    strip_id: &str,
+) -> Result<Vec<serde_json::Value>, sqlx::Error> {
+    let rows = sqlx::query(
+        r#"
+        SELECT
+            id,
+            strip_sequence_idx,
+            rgb_path,
+            thermal_path,
+            ST_X(camera_center_geom) AS gps_x_utm,
+            ST_Y(camera_center_geom) AS gps_y_utm,
+            recorded_agl_m,
+            lrf_target_distance_m,
+            gimbal_yaw,
+            gimbal_pitch,
+            rtk_fix_flag,
+            dewarp_applied_in_camera,
+            dewarp_params
+        FROM raw_image_pairs
+        WHERE campaign_id = $1 AND strip_id = $2
+        ORDER BY strip_sequence_idx ASC
+        "#,
+    )
+    .bind(campaign_id)
+    .bind(strip_id)
+    .fetch_all(pool)
+    .await?;
+
+    Ok(rows
+        .into_iter()
+        .map(|r| {
+            json!({
+                "image_pair_id": r.get::<Uuid, _>("id"),
+                "strip_sequence_idx": r.get::<i32, _>("strip_sequence_idx"),
+                "rgb_path": r.get::<String, _>("rgb_path"),
+                "thermal_path": r.get::<Option<String>, _>("thermal_path"),
+                "gps_x_utm": r.get::<f64, _>("gps_x_utm"),
+                "gps_y_utm": r.get::<f64, _>("gps_y_utm"),
+                "recorded_agl_m": r.get::<Option<f64>, _>("recorded_agl_m"),
+                "lrf_target_distance_m": r.get::<Option<f64>, _>("lrf_target_distance_m"),
+                "gimbal_yaw": r.get::<Option<f64>, _>("gimbal_yaw"),
+                "gimbal_pitch": r.get::<Option<f64>, _>("gimbal_pitch"),
+                "rtk_fix_flag": r.get::<Option<i32>, _>("rtk_fix_flag"),
+                "dewarp_applied_in_camera": r.get::<bool, _>("dewarp_applied_in_camera"),
+                "dewarp_params": r.get::<Option<serde_json::Value>, _>("dewarp_params")
+            })
+        })
+        .collect())
 }
 
 async fn dispatch_strip_job_to_redis(
@@ -1818,17 +1891,11 @@ async fn upload_campaign_images(
             .into_response();
     }
 
-    let new_status = if parsed.dispatch_redis {
-        "PROCESSING"
-    } else {
-        "UPLOADED"
-    };
-
     let (image_pairs_json, dewarp_applied_count, rtk_fixed_count) = match persist_image_pairs(
         &state.db_pool,
         campaign_id,
         &strip_id,
-        new_status,
+        "UPLOADED",
         ctx.center_lon,
         ctx.center_lat,
         parsed.pair_map,
@@ -1837,22 +1904,36 @@ async fn upload_campaign_images(
     {
         Ok(res) => res,
         Err(err_msg) => {
+            cleanup_saved_upload_files(&parsed.written_paths).await;
             return AppError::internal("upload_campaign_images persist_image_pairs", err_msg)
                 .into_response();
         }
     };
 
     let paired_count = image_pairs_json.len();
+    let mut final_status = "UPLOADED";
     let strips_dispatched = if parsed.dispatch_redis {
-        dispatch_strip_job_to_redis(
+        // Truy vấn toàn bộ ảnh đã nạp của strip_id (qua mọi lô upload) để bắn 01 job dải bay hoàn chỉnh
+        let full_strip_pairs = fetch_all_strip_pairs_json(&state.db_pool, campaign_id, &strip_id)
+            .await
+            .unwrap_or(image_pairs_json);
+        let dispatched = dispatch_strip_job_to_redis(
             &state.redis_client,
             campaign_id,
             &ctx,
             &strip_id,
             parsed.is_final_strip,
-            &image_pairs_json,
+            &full_strip_pairs,
         )
-        .await
+        .await;
+        if dispatched > 0 {
+            let _ = sqlx::query("UPDATE flight_campaigns SET status = 'PROCESSING' WHERE id = $1")
+                .bind(campaign_id)
+                .execute(&state.db_pool)
+                .await;
+            final_status = "PROCESSING";
+        }
+        dispatched
     } else {
         0
     };
@@ -1875,7 +1956,7 @@ async fn upload_campaign_images(
             "low_irradiance_warning": ctx.irradiance_wm2 < 600.0,
             "elapsed_ms": elapsed_ms,
             "throughput_pairs_per_sec": throughput_pairs_per_sec,
-            "status": new_status
+            "status": final_status
         })),
     )
         .into_response()
@@ -2031,33 +2112,63 @@ async fn get_module_detail(
     Path(module_id): Path<String>,
     Query(params): Query<ModuleDetailQuery>,
 ) -> impl IntoResponse {
-    let mod_row = sqlx::query(
-        r#"
-        SELECT
-            m.mvt_id,
-            m.module_id,
-            m.plant_id,
-            p.plant_code,
-            b.block_code,
-            s.string_code,
-            m.row_id,
-            m.pin_index,
-            m.is_distorted_recovered,
-            m.current_health_status,
-            m.current_coa_class,
-            ST_X(ST_Transform(m.centroid_geom, 4326)) AS lon,
-            ST_Y(ST_Transform(m.centroid_geom, 4326)) AS lat
-        FROM solar_modules m
-        JOIN solar_plants p ON p.id = m.plant_id
-        JOIN solar_blocks b ON b.id = m.block_id
-        JOIN solar_strings s ON s.id = m.string_id
-        WHERE m.module_id = $1 OR m.mvt_id::TEXT = $1
-        LIMIT 1
-        "#,
-    )
-    .bind(&module_id)
-    .fetch_optional(&state.db_pool)
-    .await;
+    let mod_row = if let Ok(parsed_mvt_id) = module_id.parse::<i64>() {
+        sqlx::query(
+            r#"
+            SELECT
+                m.mvt_id,
+                m.module_id,
+                m.plant_id,
+                p.plant_code,
+                b.block_code,
+                s.string_code,
+                m.row_id,
+                m.pin_index,
+                m.is_distorted_recovered,
+                m.current_health_status,
+                m.current_coa_class,
+                ST_X(ST_Transform(m.centroid_geom, 4326)) AS lon,
+                ST_Y(ST_Transform(m.centroid_geom, 4326)) AS lat
+            FROM solar_modules m
+            JOIN solar_plants p ON p.id = m.plant_id
+            JOIN solar_blocks b ON b.id = m.block_id
+            JOIN solar_strings s ON s.id = m.string_id
+            WHERE m.mvt_id = $1
+            LIMIT 1
+            "#,
+        )
+        .bind(parsed_mvt_id)
+        .fetch_optional(&state.db_pool)
+        .await
+    } else {
+        sqlx::query(
+            r#"
+            SELECT
+                m.mvt_id,
+                m.module_id,
+                m.plant_id,
+                p.plant_code,
+                b.block_code,
+                s.string_code,
+                m.row_id,
+                m.pin_index,
+                m.is_distorted_recovered,
+                m.current_health_status,
+                m.current_coa_class,
+                ST_X(ST_Transform(m.centroid_geom, 4326)) AS lon,
+                ST_Y(ST_Transform(m.centroid_geom, 4326)) AS lat
+            FROM solar_modules m
+            JOIN solar_plants p ON p.id = m.plant_id
+            JOIN solar_blocks b ON b.id = m.block_id
+            JOIN solar_strings s ON s.id = m.string_id
+            WHERE m.module_id = $1
+            LIMIT 1
+            "#,
+        )
+        .bind(&module_id)
+        .fetch_optional(&state.db_pool)
+        .await
+    };
 
     let mod_rec = match mod_row {
         Ok(Some(r)) => r,
@@ -2506,12 +2617,14 @@ async fn load_campaign_report_data(
     let mut human_confirmed_count: i64 = 0;
     let mut human_corrected_count: i64 = 0;
     let mut qc_rejected_count: i64 = 0;
+    let mut active_faulty_modules = std::collections::HashSet::<String>::new();
     let mut faults = Vec::with_capacity(log_rows.len());
 
     for r in log_rows {
         total_logs += 1;
         let coa: i16 = r.get("iec_coa_class");
         let qc: String = r.get("qc_status");
+        let mod_id: String = r.get("module_id");
         match qc.as_str() {
             "PENDING_QC" => pending_qc_count += 1,
             "HUMAN_CONFIRMED" => human_confirmed_count += 1,
@@ -2519,18 +2632,21 @@ async fn load_campaign_report_data(
             "QC_REJECTED" => qc_rejected_count += 1,
             _ => auto_verified_count += 1,
         }
-        if qc != "QC_REJECTED" {
-            if coa == 3 {
-                coa3_count += 1;
-            } else if coa == 2 {
-                coa2_count += 1;
-            }
+        if qc == "QC_REJECTED" {
+            // Không đưa bản ghi lỗi giả đã bị kỹ sư QC bác bỏ vào danh mục bảo trì O&M
+            continue;
+        }
+        active_faulty_modules.insert(mod_id.clone());
+        if coa == 3 {
+            coa3_count += 1;
+        } else if coa == 2 {
+            coa2_count += 1;
         }
 
         faults.push(report::ReportFaultRow {
             log_id: r.get("log_id"),
             mvt_id: r.get("mvt_id"),
-            module_id: r.get("module_id"),
+            module_id: mod_id,
             block_code: r.get("block_code"),
             string_code: r.get("string_code"),
             row_id: r.get("row_id"),
@@ -2564,7 +2680,7 @@ async fn load_campaign_report_data(
     }
 
     let active_faults = coa2_count + coa3_count;
-    let coa1_estimated = (total_modules - active_faults).max(0);
+    let coa1_estimated = (total_modules - active_faulty_modules.len() as i64).max(0);
     let (human_review_ratio_pct, online_precision_pct) = report::compute_qc_ratios(
         total_modules,
         pending_qc_count,

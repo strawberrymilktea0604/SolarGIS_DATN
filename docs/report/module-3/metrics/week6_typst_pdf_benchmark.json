@@ -1,0 +1,52 @@
+{
+  "typst_benchmarks": [
+    {
+      "fault_count": 50,
+      "typst_compile_ms": 513.29,
+      "http_e2e_ms": 525.17,
+      "pdf_size_kb": 51.15,
+      "qc_queue_ms": 23.08,
+      "human_review_ratio_pct": 0.01,
+      "rss_before_mb": 28.79,
+      "rss_after_mb": 28.91,
+      "rss_delta_mb": 0.12,
+      "parallel_mvt_during_pdf": {
+        "requests_ok": 40,
+        "avg_ms": 6.82,
+        "p95_ms": 26.74
+      }
+    },
+    {
+      "fault_count": 200,
+      "typst_compile_ms": 226.86,
+      "http_e2e_ms": 245.25,
+      "pdf_size_kb": 68.07,
+      "qc_queue_ms": 11.85,
+      "human_review_ratio_pct": 0.01,
+      "rss_before_mb": 29.04,
+      "rss_after_mb": 29.04,
+      "rss_delta_mb": 0.0,
+      "parallel_mvt_during_pdf": {
+        "requests_ok": 40,
+        "avg_ms": 6.93,
+        "p95_ms": 23.36
+      }
+    },
+    {
+      "fault_count": 500,
+      "typst_compile_ms": 477.23,
+      "http_e2e_ms": 503.55,
+      "pdf_size_kb": 104.04,
+      "qc_queue_ms": 17.41,
+      "human_review_ratio_pct": 0.01,
+      "rss_before_mb": 29.29,
+      "rss_after_mb": 29.54,
+      "rss_delta_mb": 0.25,
+      "parallel_mvt_during_pdf": {
+        "requests_ok": 40,
+        "avg_ms": 3.58,
+        "p95_ms": 24.3
+      }
+    }
+  ]
+}

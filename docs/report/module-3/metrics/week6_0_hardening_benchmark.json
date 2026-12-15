@@ -1,0 +1,119 @@
+{
+  "timestamp_utc": "2026-12-15T16:02:58.801066+00:00",
+  "backend_url": "http://127.0.0.1:8080",
+  "blocks_summary_and_capacity": {
+    "passed": true,
+    "plants_latency_ms": 281.48,
+    "dynamic_capacity_mwp": {
+      "TN19": 49.0,
+      "BIM2": 250.0,
+      "TNDL": 50.0,
+      "TT12": 100.0
+    },
+    "total_modules_actual": 145979,
+    "total_modules_expected": 145979,
+    "per_plant": {
+      "TN19": {
+        "blocks_count": 6,
+        "string_count_sum": 148,
+        "module_count_sum": 36739,
+        "expected_modules": 36739,
+        "exact_match": true,
+        "latency_ms": 90.89
+      },
+      "BIM2": {
+        "blocks_count": 2,
+        "string_count_sum": 34,
+        "module_count_sum": 21418,
+        "expected_modules": 21418,
+        "exact_match": true,
+        "latency_ms": 13.73
+      },
+      "TNDL": {
+        "blocks_count": 7,
+        "string_count_sum": 124,
+        "module_count_sum": 50825,
+        "expected_modules": 50825,
+        "exact_match": true,
+        "latency_ms": 36.66
+      },
+      "TT12": {
+        "blocks_count": 8,
+        "string_count_sum": 149,
+        "module_count_sum": 36997,
+        "expected_modules": 36997,
+        "exact_match": true,
+        "latency_ms": 35.62
+      }
+    }
+  },
+  "postgis_geom3857_and_pg_trgm": {
+    "passed": true,
+    "total_modules": 145979,
+    "geom_3857_populated": 145979,
+    "pg_trgm_enabled": true,
+    "hardening_indexes_present": 4,
+    "mvt_db_exec_ms": 165.892,
+    "trgm_search_db_exec_ms": 0.207,
+    "mvt_http_nocache_p50_ms": 125.65,
+    "mvt_http_nocache_mean_ms": 132.31,
+    "mvt_payload_bytes": 1036578,
+    "search_http_p50_ms": 71.91,
+    "search_http_mean_ms": 68.25,
+    "search_hits": 25
+  },
+  "etag_and_selective_tile_cache": {
+    "passed": true,
+    "etag": "\"mvt-f2c1d6fd6a7d07b8-1036949\"",
+    "first_fetch_ms": 112.56,
+    "cached_hit_ms": 7.77,
+    "etag_304_ms": 2.99,
+    "qc_patch_ms": 33.19,
+    "tn19_after_qc_cache": "MISS",
+    "bim2_after_qc_cache": "HIT"
+  },
+  "trigger_pending_and_cascade_ghost_state": {
+    "passed": true,
+    "modules_coa3_after_insert": 3,
+    "real_is_latest_despite_newer_pending": true,
+    "modules_restored_coa1_after_cascade_delete": 3,
+    "cascade_reconcile_ms": 392.72
+  },
+  "streaming_upload_jpeg_magic_and_ram": {
+    "passed": true,
+    "invalid_jpeg_rejected_http_status": 400,
+    "invalid_jpeg_reject_ms": 14.32,
+    "invalid_jpeg_error_msg": "{\"error\":\"Tệp 'FAKE_0001_W.JPG' không hợp lệ: Không đúng chữ ký JPEG (yêu cầu 0xFF 0xD8 0xFF)\"}",
+    "batches": 3,
+    "total_files": 36,
+    "total_pairs": 18,
+    "dewarp_applied_count": 18,
+    "rtk_fixed_count": 18,
+    "total_server_ms": 295.33,
+    "total_http_ms": 304.78,
+    "throughput_pairs_per_sec": 59.1,
+    "backend_mem_before": "9.191MiB / 7.646GiB",
+    "backend_mem_after": "13.56MiB / 7.646GiB",
+    "batch_details": [
+      {
+        "batch": 1,
+        "pairs": 6,
+        "server_ms": 85.41,
+        "http_ms": 87.95
+      },
+      {
+        "batch": 2,
+        "pairs": 6,
+        "server_ms": 128.66,
+        "http_ms": 132.4
+      },
+      {
+        "batch": 3,
+        "pairs": 6,
+        "server_ms": 81.26,
+        "http_ms": 84.43
+      }
+    ]
+  },
+  "all_passed": true
+}

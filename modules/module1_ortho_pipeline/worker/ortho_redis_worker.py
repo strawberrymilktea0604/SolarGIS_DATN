@@ -46,6 +46,25 @@ DEFAULT_DEVICE = os.environ.get("AI1_ONNX_DEVICE", "cuda")
 _running = True
 
 
+def _get_allowed_roots() -> list[Path]:
+    env_roots = os.environ.get("SOLARGIS_ALLOWED_DATA_ROOTS", "").strip()
+    if env_roots:
+        return [Path(p).resolve() for p in env_roots.split(os.pathsep) if p.strip()]
+    return [(ROOT / "data").resolve()]
+
+
+def _validate_path_jail(raw_path: str | Path, field_name: str, allowed_roots: list[Path] | None = None) -> Path:
+    raw_str = str(raw_path)
+    if "\x00" in raw_str:
+        raise ValueError(f"Path traversal / null byte blocked in {field_name}")
+    p = Path(raw_str)
+    resolved = p.resolve() if p.is_absolute() else (ROOT / p).resolve()
+    roots = allowed_roots if allowed_roots is not None else _get_allowed_roots()
+    if not any(resolved.is_relative_to(r) for r in roots):
+        raise ValueError(f"Path Jail blocked {field_name} outside allowed data roots: {resolved}")
+    return resolved
+
+
 def _handle_signal(signum, _frame) -> None:
     global _running
     logger.info("Nhận tín hiệu dừng (%s), đang tắt Ortho ONNX Worker an toàn...", signum)
@@ -54,13 +73,18 @@ def _handle_signal(signum, _frame) -> None:
 
 def process_ortho_job(pipeline: OrthoAutoCompletePipeline, job: Dict[str, Any]) -> Dict[str, Any]:
     plant_code = str(job["plant_code"]).upper()
-    ortho_tif = Path(job["ortho_tif_path"])
-    input_gpkg = Path(job["input_gpkg_path"])
-    output_gpkg = Path(
-        job.get("output_gpkg_path", f"data/artifacts/ai1_onnx_completed/{plant_code.lower()}_onnx_completed.gpkg")
+    allowed_roots = _get_allowed_roots()
+    ortho_tif = _validate_path_jail(job["ortho_tif_path"], "ortho_tif_path", allowed_roots)
+    input_gpkg = _validate_path_jail(job["input_gpkg_path"], "input_gpkg_path", allowed_roots)
+    output_gpkg = _validate_path_jail(
+        job.get("output_gpkg_path", f"data/artifacts/ai1_onnx_completed/{plant_code.lower()}_onnx_completed.gpkg"),
+        "output_gpkg_path",
+        allowed_roots,
     )
-    pred_cache = Path(
-        job.get("pred_gpkg_cache", f"data/artifacts/ai1_onnx_predictions/{plant_code.lower()}_ai1_onnx_preds.gpkg")
+    pred_cache = _validate_path_jail(
+        job.get("pred_gpkg_cache", f"data/artifacts/ai1_onnx_predictions/{plant_code.lower()}_ai1_onnx_preds.gpkg"),
+        "pred_gpkg_cache",
+        allowed_roots,
     )
     use_cached = bool(job.get("use_cached_preds", False))
     replace_existing = bool(job.get("replace_existing", False))

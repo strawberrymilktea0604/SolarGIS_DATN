@@ -403,7 +403,7 @@ class _OnnxObbRunner:
         imgsz: int,
         conf: float,
         iou_thres: float = 0.45,
-        max_det: int = 800,
+        max_det: int = 1000,
     ) -> None:
         import onnxruntime as ort
 
@@ -467,9 +467,11 @@ class _OnnxObbRunner:
         xywh = preds[:, :4]
         angles_rad = preds[:, -1]
         angles_deg = angles_rad * (180.0 / np.pi)
+        # Class-aware NMS (cộng offset cls_id * max_wh để không xóa mất lỗi lớp thứ 2 trên cùng 1 tấm pin)
+        max_wh = 7680.0 if num_classes > 1 else 0.0
         rotated_boxes = [
-            ((float(cx), float(cy)), (float(w), float(h)), float(ang))
-            for (cx, cy, w, h), ang in zip(xywh, angles_deg)
+            ((float(cx) + float(cid) * max_wh, float(cy) + float(cid) * max_wh), (float(w), float(h)), float(ang))
+            for (cx, cy, w, h), ang, cid in zip(xywh, angles_deg, cls_ids_all)
         ]
         keep = cv2.dnn.NMSBoxesRotated(rotated_boxes, scores.tolist(), self.conf, self.iou_thres)
         if len(keep) == 0:
@@ -570,6 +572,7 @@ class RealAIPipelineConfig:
     ai2a_imgsz: int = 1024
     ai2b_imgsz: int = 640
     use_dynamic_ironbow_for_agc: bool = False
+    auto_dynamic_ironbow_on_saturated_agc: bool = True
     crop_output_dir: Optional[str | Path] = None
     min_observations_for_auto_verify: int = 1
     max_cached_fault_frames: int = 16
@@ -604,6 +607,7 @@ class RealAIStripPipeline:
         self.ai2a_imgsz = int(cfg.ai2a_imgsz)
         self.ai2b_imgsz = int(cfg.ai2b_imgsz)
         self.use_dynamic_ironbow_for_agc = bool(cfg.use_dynamic_ironbow_for_agc)
+        self.auto_dynamic_ironbow_on_saturated_agc = bool(cfg.auto_dynamic_ironbow_on_saturated_agc)
         self.crop_output_dir = cfg.crop_output_dir
         self.max_cached_fault_frames = int(max(0, cfg.max_cached_fault_frames))
         self.allowed_data_roots = (
@@ -684,8 +688,12 @@ class RealAIStripPipeline:
         temp_map_c: Optional[np.ndarray] = None
         if has_thermal and thermal_path:
             temp_map_c = self._decode_thermal_temp_map(thermal_path, pair, env_params)
-            if self.use_dynamic_ironbow_for_agc and temp_map_c is not None:
-                thermal_img = render_dynamic_ironbow_from_celsius(temp_map_c)
+            is_agc_saturated = False
+            if thermal_img is not None and self.auto_dynamic_ironbow_on_saturated_agc:
+                y_luma = cv2.cvtColor(thermal_img, cv2.COLOR_BGR2GRAY)
+                is_agc_saturated = float(np.median(y_luma)) > 155.0
+            if (self.use_dynamic_ironbow_for_agc or is_agc_saturated) and temp_map_c is not None:
+                thermal_img = render_dynamic_ironbow_from_celsius(temp_map_c, low_pct=20.0, high_pct=99.7)
 
         d_along_m = self._extract_intershutter_displacement(rgb_path, thermal_path)
 
@@ -745,7 +753,9 @@ class RealAIStripPipeline:
                     temp_map_c=pkt.temp_map_c,
                     d_along_m=pkt.d_along_m,
                     infer_ms=per_item_ms,
-                    rgb_img=pkt.rgb_img if has_faults else None,
+                    # Không giữ ảnh full-frame RGB 4056x3040 (~37 MB/ảnh) trên RAM qua Stage 2;
+                    # Stage 3 multiview_agg chỉ đọc 1 lần đúng ảnh best_image_pair_id thắng cuộc.
+                    rgb_img=None,
                     thermal_img=pkt.thermal_img if has_faults else None,
                 )
             )
@@ -1255,9 +1265,19 @@ def process_strip_job(conn: psycopg.Connection, job: Dict[str, Any]) -> Dict[str
     )
 
     is_latest = True
-    if WORKER_MODE == "REAL_AI":
+    if WORKER_MODE in ("REAL_AI", "REAL"):
         pipeline = _get_or_init_real_ai_pipeline()
         agg_summary, diag = pipeline.run_strip_pipelined(job)
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE flight_campaigns
+                SET status = 'PROCESSING_AI'
+                WHERE id = %s AND status IN ('PENDING', 'UPLOADED', 'PROCESSING')
+                """,
+                (campaign_id,),
+            )
+        conn.commit()
         updated_modules, is_latest = upsert_aggregated_faults_to_postgis(
             conn=conn,
             records=agg_summary.records,
@@ -1289,7 +1309,20 @@ def process_strip_job(conn: psycopg.Connection, job: Dict[str, Any]) -> Dict[str
         with conn.cursor() as cur:
             cur.execute(
                 """
-                SELECT (c.flight_date = (SELECT MAX(flight_date) FROM flight_campaigns WHERE plant_id = c.plant_id))
+                SELECT (
+                    c.status NOT IN ('PENDING', 'FAILED')
+                    AND c.id = (
+                        SELECT fc.id
+                        FROM flight_campaigns fc
+                        WHERE fc.plant_id = c.plant_id
+                          AND fc.status NOT IN ('PENDING', 'FAILED')
+                          AND EXISTS (
+                              SELECT 1 FROM module_inspection_logs l2 WHERE l2.campaign_id = fc.id
+                          )
+                        ORDER BY fc.flight_date DESC, fc.created_at DESC
+                        LIMIT 1
+                    )
+                )
                 FROM flight_campaigns c
                 WHERE c.id = %s
                 """,

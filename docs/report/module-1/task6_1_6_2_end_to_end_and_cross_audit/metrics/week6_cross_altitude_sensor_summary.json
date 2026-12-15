@@ -9,7 +9,7 @@
       "passes_iec_5x5": true,
       "iec_max_cell_altitude_m": 35.1,
       "swath_width_m": 17.64,
-      "survey_rate_ha_per_hr": 9.52,
+      "survey_rate_ha_per_hr": 8.09,
       "spot_size_risk": "LOW (Đạt chuẩn cấp Cell >= 5x5)"
     },
     "ZH20T_35m": {
@@ -20,7 +20,7 @@
       "passes_iec_5x5": true,
       "iec_max_cell_altitude_m": 35.1,
       "swath_width_m": 19.91,
-      "survey_rate_ha_per_hr": 10.75,
+      "survey_rate_ha_per_hr": 9.14,
       "spot_size_risk": "LOW (Đạt chuẩn cấp Cell >= 5x5)"
     },
     "ZH20T_42m": {
@@ -31,7 +31,7 @@
       "passes_iec_5x5": false,
       "iec_max_cell_altitude_m": 35.1,
       "swath_width_m": 23.89,
-      "survey_rate_ha_per_hr": 12.9,
+      "survey_rate_ha_per_hr": 10.97,
       "spot_size_risk": "MEDIUM (Spot-Size Effect nhẹ, chỉ cấp Module/Sub-string)"
     },
     "ZH20T_87m_ortho": {
@@ -42,7 +42,7 @@
       "passes_iec_5x5": false,
       "iec_max_cell_altitude_m": 35.1,
       "swath_width_m": 49.49,
-      "survey_rate_ha_per_hr": 26.73,
+      "survey_rate_ha_per_hr": 22.72,
       "spot_size_risk": "HIGH (Vi phạm nặng Spot-Size Effect)"
     },
     "M2EA_20m": {
@@ -53,7 +53,7 @@
       "passes_iec_5x5": true,
       "iec_max_cell_altitude_m": 23.4,
       "swath_width_m": 17.07,
-      "survey_rate_ha_per_hr": 8.29,
+      "survey_rate_ha_per_hr": 7.05,
       "spot_size_risk": "LOW (Đạt chuẩn cấp Cell >= 5x5)"
     },
     "M2EA_30m": {
@@ -64,7 +64,7 @@
       "passes_iec_5x5": false,
       "iec_max_cell_altitude_m": 23.4,
       "swath_width_m": 25.6,
-      "survey_rate_ha_per_hr": 12.44,
+      "survey_rate_ha_per_hr": 10.58,
       "spot_size_risk": "HIGH (Vi phạm nặng Spot-Size Effect)"
     }
   },

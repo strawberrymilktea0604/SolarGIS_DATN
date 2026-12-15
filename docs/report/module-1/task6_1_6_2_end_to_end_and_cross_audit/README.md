@@ -5,7 +5,7 @@
    - Nạp và xác thực đồng bộ 100% **`145,979` tấm pin chuẩn V3** (trong đó **`5,955` tấm khôi phục vùng méo đường ghép**) cùng **`77.82 MB`** bản đồ nền `.pmtiles` trên cả 4 nhà máy (`TN19`, `BIM2`, `TNDL`, `TT12`) qua PostGIS 16-3.4, Redis 7, Rust Axum Backend và Leptos WASM WebGL (`60 FPS`).
    - Tầng cache RAM của Rust Axum rút ngắn thời gian trả toàn bộ khung Vector Tile `z=16` (`581 – 3.701 KB`) xuống chỉ còn **`15.70 – 26.71 ms`** (`15× – 47×` nhanh hơn truy vấn trực tiếp toàn trạm trên SQL).
 2. **Chứng minh Cơ sở Vật lý Kiến trúc Bay 2 Tầng (`Đầu việc 6.2A`):**
-   - **Tầng 1 (Module 1 — Lập Bản sao số Ortho RGB):** `DJI_ZH20T @ 87m` (`30.66 ha/giờ`) và `DJI_P1 @ 100m` (`92.16 ha/giờ`) cho phép bao phủ nhanh gấp **`3.2× – 9.7×`** tầng bay nhiệt và giữ `AI 1 mAP@50 = 98.63%`, nhưng ở `87m` kênh nhiệt `ZH20T` chỉ đạt `2.02 px/cell << 5×5` (không thể chẩn đoán lỗi nhiệt).
+   - **Tầng 1 (Module 1 — Lập Bản sao số Ortho RGB):** `DJI_ZH20T @ 87m` (`26.06 ha/giờ`, $\eta=0.85$) và `DJI_P1 @ 100m` (`78.34 ha/giờ`, $\eta=0.85$) cho phép bao phủ nhanh gấp **`3.2× – 9.7×`** tầng bay nhiệt (`31m: 8.10 ha/giờ`) và giữ `AI 1 mAP@50 = 98.63%`, nhưng ở `87m` kênh nhiệt `ZH20T` chỉ đạt `2.02 px/cell << 5×5` (không thể chẩn đoán lỗi nhiệt).
    - **Tầng 2 (Module 2 — Chẩn đoán Nhiệt chuẩn Phụ lục A.1 IEC TS 62446-3):** Dải khuyến nghị **`31m – 35m`** cho `ZH20T` (`5.66 → 5.02 px/cell ≥ 5×5`) và **`≤ 23.4m`** (`20m` thực địa: `5.81 px/cell`) cho `M2EA`, tránh suy giảm *Spot-Size Effect* ở `39m – 42m`.
 3. **Tổng quát hóa Đa Cảm biến & Phân tích Ca lỗi (`Đầu việc 6.2B`):**
    - Xuyên qua 4 nhà máy (`DJI_ZH20T 87m` vs `DJI_P1 100m`), độ phủ khớp `module_id` toàn trạm đạt trung bình **`99.64%`** (`BIM2` cảm biến `DJI_P1` đạt **`99.89%`**).
@@ -18,16 +18,16 @@
 ### 2.1. Ma trận Tương quan Độ cao – `GSD` – `px/cell` – Năng suất (`ha/giờ`) – Độ chính xác & `ΔT`
 | Dải bay / Tầng | Cảm biến | AGL TB | `GSD_T` (cm/px) | `px/cell` (`15.6cm`) | Chuẩn `5×5` IEC | Năng suất (`ha/giờ`) | `RGB OBB mAP@50` | `AI 2B mAP@50` | `ΔT IEC (°C)` |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| `BIM2_20M` | `DJI_M2EA` | `20.14 m` | `2.685` | `5.81` | **ĐẠT (≥ 5×5)** | `8.35` | `—%` | `54.26%` | `14.59` |
-| `BIM2_GSD3_T1_30M` | `DJI_M2EA` | `29.96 m` | `3.995` | `3.91` | Không đạt / Tầng RGB | `12.43` | `98.99%` | `54.26%` | `6.01` |
-| `TNDL_GSD3_T1_30M` | `DJI_ZH20T` | `30.96 m` | `2.752` | `5.67` | **ĐẠT (≥ 5×5)** | `9.51` | `98.99%` | `84.33%` | `14.60` |
-| `TN19_31M_T1` | `DJI_ZH20T` | `30.99 m` | `2.755` | `5.66` | **ĐẠT (≥ 5×5)** | `9.52` | `98.99%` | `84.33%` | `8.46` |
-| `TNDL_GSD3_T2_35M` | `DJI_ZH20T` | `34.99 m` | `3.110` | `5.02` | **ĐẠT (≥ 5×5)** | `10.75` | `98.93%` | `63.54%` | `14.23` |
-| `TN19_35M_T1` | `DJI_ZH20T` | `36.60 m` | `3.253` | `4.80` | Không đạt / Tầng RGB | `11.24` | `98.93%` | `63.54%` | `13.11` |
-| `TT12_GSD1_T1` | `DJI_ZH20T` | `39.00 m` | `3.467` | `4.50` | Không đạt / Tầng RGB | `11.98` | `—%` | `6.40%` | `14.27` |
-| `TN19_42M_T1` | `DJI_ZH20T` | `43.22 m` | `3.842` | `4.06` | Không đạt / Tầng RGB | `13.28` | `98.98%` | `77.01%` | `16.70` |
-| `ORTHO_87M_ZH20T` | `DJI_ZH20T` | `87.00 m` | `7.733` | `2.02` | Không đạt / Tầng RGB | `30.66` | `98.63%` | `—%` | `—` |
-| `ORTHO_100M_DJI_P1` | `DJI_P1` | `100.00 m` | `—` | `—` | Không đạt / Tầng RGB | `92.16` | `98.63%` | `—%` | `—` |
+| `BIM2_20M` | `DJI_M2EA` | `20.14 m` | `2.685` | `5.81` | **ĐẠT (≥ 5×5)** | `7.10` | `—%` | `54.26%` | `14.59` |
+| `BIM2_GSD3_T1_30M` | `DJI_M2EA` | `29.96 m` | `3.995` | `3.91` | Không đạt / Tầng RGB | `10.56` | `98.99%` | `54.26%` | `6.01` |
+| `TNDL_GSD3_T1_30M` | `DJI_ZH20T` | `30.96 m` | `2.752` | `5.67` | **ĐẠT (≥ 5×5)** | `8.08` | `98.99%` | `84.33%` | `14.60` |
+| `TN19_31M_T1` | `DJI_ZH20T` | `30.99 m` | `2.755` | `5.66` | **ĐẠT (≥ 5×5)** | `8.09` | `98.99%` | `84.33%` | `8.46` |
+| `TNDL_GSD3_T2_35M` | `DJI_ZH20T` | `34.99 m` | `3.110` | `5.02` | **ĐẠT (≥ 5×5)** | `9.14` | `98.93%` | `63.54%` | `14.23` |
+| `TN19_35M_T1` | `DJI_ZH20T` | `36.60 m` | `3.253` | `4.80` | Không đạt / Tầng RGB | `9.56` | `98.93%` | `63.54%` | `13.11` |
+| `TT12_GSD1_T1` | `DJI_ZH20T` | `39.00 m` | `3.467` | `4.50` | Không đạt / Tầng RGB | `10.18` | `—%` | `6.40%` | `14.27` |
+| `TN19_42M_T1` | `DJI_ZH20T` | `43.22 m` | `3.842` | `4.06` | Không đạt / Tầng RGB | `11.29` | `98.98%` | `77.01%` | `16.70` |
+| `ORTHO_87M_ZH20T` | `DJI_ZH20T` | `87.00 m` | `7.733` | `2.02` | Không đạt / Tầng RGB | `26.06` | `98.63%` | `—%` | `—` |
+| `ORTHO_100M_DJI_P1` | `DJI_P1` | `100.00 m` | `—` | `—` | Không đạt / Tầng RGB | `78.34` | `98.63%` | `—%` | `—` |
 
 ![Phân tích quang học đa độ cao IEC 5x5 và kiến trúc bay 2 tầng](figures/fig1_iec_5x5_cross_altitude_optics.png)
 
@@ -68,12 +68,12 @@
 ### 4.1. Bảng Tổng hợp Thông lượng & SLA Toàn trình (`PostGIS 16-3.4` + `Rust Axum` + `Pipeline 1 & 2`)
 | Nhà máy | Tổng tấm DB V3 | Khôi phục PCA | `.pmtiles` | Ô `MVT z=16` (Size) | PostGIS `ST_AsMVT` | Axum Cache HIT | Pipeline 1 (Cached+Sync) | Kịch bản Pipeline 2 (Lỗi duy nhất) |
 | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
-| **TN19** | `36,739` | `+195` | `12.72 MB` | `16/52583/30674` (`2075.6 KB`) | `235.02 ms` | **`15.75 ms`** | `9.10 s` | `TN19_31M_STRIDE1` (`119` lỗi) |
-| **BIM2** | `21,418` | `+282` | `24.85 MB` | `16/52587/30668` (`581.2 KB`) | `111.90 ms` | **`24.06 ms`** | `6.01 s` | `BIM2_30M` (`12` lỗi) |
-| **TNDL** | `50,825` | `+259` | `19.04 MB` | `16/52584/30676` (`3700.8 KB`) | `738.99 ms` | **`15.70 ms`** | `12.25 s` | `TNDL_34M_STRIDE1` (`6` lỗi) |
-| **TT12** | `36,997` | `+5,219` | `21.21 MB` | `16/52570/30670` (`2829.4 KB`) | `600.65 ms` | **`26.71 ms`** | `14.75 s` | `TT12_39M` (`1` lỗi) |
+| **TN19** | `36,739` | `+195` | `12.72 MB` | `16/52583/30674` (`2075.6 KB`) | `235.02 ms` | **`15.75 ms`** | `80.40 s` | `TN19_31M_STRIDE1` (`115` lỗi) |
+| **BIM2** | `21,418` | `+282` | `24.85 MB` | `16/52587/30668` (`581.2 KB`) | `111.90 ms` | **`24.06 ms`** | `319.47 s` | `BIM2_30M` (`11` lỗi) |
+| **TNDL** | `50,825` | `+259` | `19.04 MB` | `16/52584/30676` (`3700.8 KB`) | `738.99 ms` | **`15.70 ms`** | `136.30 s` | `TNDL_34M_STRIDE1` (`5` lỗi) |
+| **TT12** | `36,997` | `+5,219` | `21.21 MB` | `16/52570/30670` (`2829.4 KB`) | `600.65 ms` | **`26.71 ms`** | `162.66 s` | `TT12_39M` (`0` lỗi) |
 
-*(Ghi chú: Thời gian Pipeline 1 ở cột trên đo chế độ tái chạy nhanh với bộ đệm dự đoán `--use-cached-preds` + nắn lưới + đồng bộ PostGIS cho cả 4 nhà máy = `42.11 s`; chế độ suy luận đầy đủ từ ảnh gốc `.tif` trên GPU `CUDA ONNX FP32` đo ở Đầu việc 5.1 tốn `613,17 s` cho `2.711` mảnh `1024×1024` của cả 4 trạm.)*
+*(Ghi chú: Thời gian Pipeline 1 ở cột trên đo chế độ tái chạy nhanh với bộ đệm dự đoán `--use-cached-preds` + nắn lưới + đồng bộ PostGIS cho cả 4 nhà máy = `698.83 s`; chế độ suy luận đầy đủ từ ảnh gốc `.tif` trên GPU `CUDA ONNX FP32` đo ở Đầu việc 5.1 tốn `613,17 s` cho `2.711` mảnh `1024×1024` của cả 4 trạm.)*
 
 ![Kết quả thực nghiệm toàn trình 4 nhà máy Mốc M2](figures/fig5_e2e_4plants_throughput_and_sla.png)
 

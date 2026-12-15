@@ -87,7 +87,7 @@
 - **Luồng sự kiện chính:**
   1. Kỹ sư bấm nút *"Xuất Biên bản Bảo trì PDF"* (`POST /api/campaigns/{campaign_id}/report.pdf`).
   2. Backend Rust `Axum` truy vấn thông tin chiến dịch bay, thông số môi trường ($G_{\text{POA}}, \varepsilon = 0,85$, độ ẩm, nhiệt độ phản xạ) và danh sách các tấm pin lỗi (`CoA 2 / CoA 3`, `om_priority`, $\Delta T_{\text{measured}}, \Delta T_{\text{norm}}$).
-  3. Backend gọi trình biên dịch `Typst` bên trong `tokio::task::spawn_blocking` (tránh chặn luồng async Tokio) để kết xuất tệp PDF chuẩn in ấn tiếng Việt trong `< 150 ms` và trả về trình duyệt.
+  3. Backend gọi trình biên dịch `Typst v0.12.0` CLI bên trong `tokio::task::spawn_blocking` (tránh chặn luồng async Tokio) để kết xuất tệp PDF chuẩn in ấn tiếng Việt trong `227–513 ms` (`< 550 ms` CLI; `< 150 ms` khi nhúng crate nội tiến trình) và trả về trình duyệt.
 
 ---
 
@@ -140,7 +140,7 @@
 | :--- | :--- | :--- | :--- |
 | `id` | `SERIAL` | `PRIMARY KEY` | Khóa chính tự tăng của Block Inverter. |
 | `plant_id` | `INT` | `NOT NULL FK -> solar_plants(id) ON DELETE CASCADE` | Tham chiếu nhà máy chủ quản. |
-| `block_code` | `VARCHAR(32)` | `NOT NULL`, `UNIQUE(plant_id, block_code)` | Mã Block Inverter đã chuẩn hóa chữ thường (`.lower()`). |
+| `block_code` | `VARCHAR(32)` | `NOT NULL`, `UNIQUE(plant_id, block_code)`, `GIN Index (pg_trgm)` | Mã Block Inverter đã chuẩn hóa chữ thường (`.lower()`), lập chỉ mục `idx_solar_blocks_code_trgm`. |
 | `geom` | `GEOMETRY(MultiPolygon, 32649)` | `NOT NULL`, `GIST Index` | Đa giác bao khu vực Block Inverter. |
 
 #### Bảng 3: `solar_strings` — Dãy Bàn pin & Hệ trục Nội tại PCA
@@ -148,7 +148,7 @@
 | :--- | :--- | :--- | :--- |
 | `id` | `SERIAL` | `PRIMARY KEY` | Khóa chính tự tăng của dãy bàn pin. |
 | `block_id` | `INT` | `NOT NULL FK -> solar_blocks(id) ON DELETE CASCADE` | Tham chiếu Block Inverter chứa dãy pin. |
-| `string_code` | `VARCHAR(32)` | `NOT NULL`, `UNIQUE(block_id, string_code)` | Mã dãy bàn pin chuẩn hóa đồng nhất giữa `.gpkg` và PostGIS. |
+| `string_code` | `VARCHAR(32)` | `NOT NULL`, `UNIQUE(block_id, string_code)`, `GIN Index (pg_trgm)` | Mã dãy bàn pin chuẩn hóa đồng nhất giữa `.gpkg` và PostGIS (`idx_solar_strings_code_trgm`). |
 | `tilt_deg` | `DOUBLE PRECISION` | `NOT NULL DEFAULT 12.0` | Góc nghiêng mặt giàn pin (độ). |
 | `azimuth_deg` | `DOUBLE PRECISION` | `NOT NULL DEFAULT 180.0` | Góc phương vị hướng đón nắng của giàn pin (độ). |
 | `pca_axis_u_x`, `pca_axis_u_y` | `DOUBLE PRECISION` | `NULL` | Thành phần vector đơn vị trục dọc $\vec{u}$ (đã khóa hướng theo hiệp phương sai từng hàng `Row_ID`). |
@@ -160,7 +160,7 @@
 | Tên cột | Kiểu dữ liệu | Ràng buộc & Mặc định | Mô tả nghiệp vụ |
 | :--- | :--- | :--- | :--- |
 | `mvt_id` | `BIGSERIAL` | `UNIQUE NOT NULL`, `BTREE(plant_id, mvt_id)` | Khóa nguyên dương dùng làm Feature ID gốc cho `ST_AsMVT` và `map.setFeatureState`. |
-| `module_id` | `VARCHAR(64)` | `PRIMARY KEY` | Mã định danh toàn cục từng tấm pin (VD: `tn19_b01_s02_r1_p003`). |
+| `module_id` | `VARCHAR(64)` | `PRIMARY KEY`, `GIN Index (pg_trgm)` | Mã định danh toàn cục từng tấm pin (VD: `tn19_b01_s02_r1_p003`), lập chỉ mục `idx_solar_modules_id_trgm` phục vụ `ILIKE`. |
 | `plant_id`, `block_id`, `string_id` | `INT` | `NOT NULL FK -> solar_plants/blocks/strings` | Liên kết phân cấp hành chính & không gian của tấm pin. |
 | `row_id` | `SMALLINT` | `NOT NULL CHECK (row_id BETWEEN 1 AND 6)` | Chỉ số hàng trên bàn giàn (hỗ trợ cả cấu hình 2, 4, 6 hàng). |
 | `pin_index` | `INT` | `NOT NULL CHECK (pin_index > 0)` | Số thứ tự vị trí tấm pin dọc theo trục PCA $\vec{u}$. |
@@ -169,6 +169,7 @@
 | `current_coa_class` | `SMALLINT` | `NOT NULL DEFAULT 1 CHECK (IN (1,2,3))` | Cấp độ bất thường IEC TS 62446-3 hiện hành (`1`=Bình thường, `2`=Bất thường, `3`=Nguy hiểm). |
 | `centroid_geom` | `GEOMETRY(Point, 32649)` | `NOT NULL`, `GIST Index` | Tọa độ tâm hình học tấm pin (dùng cho truy vấn bán kính Hungarian `0,524 m`). |
 | `geom` | `GEOMETRY(Polygon, 32649)` | `NOT NULL`, `GIST Index` | Đa giác 4 đỉnh tấm pin trên hệ tọa độ UTM Zone 49N. |
+| `geom_3857` | `GEOMETRY(Polygon, 3857)` | `NULL`, `GIST Index (idx_solar_modules_geom_3857)` | Đa giác chiếu sẵn sang Web Mercator (`EPSG:3857`) bởi trigger `trg_sync_solar_module_geom_3857` (Tuần 6 — `6.0`) để tăng tốc `get_solar_modules_mvt`. |
 
 #### Bảng 5: `flight_campaigns` — Chiến dịch Bay Khảo sát UAV (Chuẩn IEC TS 62446-3)
 | Tên cột | Kiểu dữ liệu | Ràng buộc & Mặc định | Mô tả nghiệp vụ |

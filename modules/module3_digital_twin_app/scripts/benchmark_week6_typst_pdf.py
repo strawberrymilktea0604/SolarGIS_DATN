@@ -17,7 +17,7 @@ import subprocess
 import time
 import urllib.parse
 from pathlib import Path
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 
 def http_req(
@@ -61,6 +61,43 @@ def run_psql(sql: str) -> str:
     ).strip()
 
 
+def parse_mem_mib(raw: str) -> Optional[float]:
+    first = raw.split("/")[0].strip()
+    if not first:
+        return None
+    for unit, scale in (("GiB", 1024.0), ("MiB", 1.0), ("KiB", 1.0 / 1024.0), ("GB", 953.674), ("MB", 0.953674), ("kB", 1.0 / 1024.0)):
+        if first.endswith(unit):
+            try:
+                return round(float(first[: -len(unit)].strip()) * scale, 2)
+            except ValueError:
+                return None
+    return None
+
+
+def read_backend_rss_mb(container_name: str) -> Optional[float]:
+    """Đọc chính xác VmRSS (MB) của tiến trình PID 1 trong container backend (fallback docker stats)."""
+    try:
+        out = subprocess.check_output(
+            ["docker", "exec", container_name, "grep", "-m1", "VmRSS:", "/proc/1/status"],
+            text=True,
+            stderr=subprocess.DEVNULL,
+        ).strip()
+        parts = out.split()
+        if len(parts) >= 2 and parts[1].isdigit():
+            return round(int(parts[1]) / 1024.0, 2)
+    except Exception:
+        pass
+    try:
+        out = subprocess.check_output(
+            ["docker", "stats", "--no-stream", "--format", "{{.MemUsage}}", container_name],
+            text=True,
+            stderr=subprocess.DEVNULL,
+        ).strip()
+        return parse_mem_mib(out)
+    except Exception:
+        return None
+
+
 def mvt_spammer(base_url: str, count: int) -> Dict[str, float]:
     latencies: List[float] = []
     for _ in range(count):
@@ -76,6 +113,7 @@ def mvt_spammer(base_url: str, count: int) -> Dict[str, float]:
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--url", default="http://127.0.0.1:8080")
+    parser.add_argument("--backend-container", default="solargis_backend")
     args = parser.parse_args()
 
     results = []
@@ -141,6 +179,9 @@ def main() -> None:
             assert q_st == 200, f"qc_queue failed: {q_st}"
             q_json = json.loads(q_raw)
 
+            # Đo RSS RAM trước và ngay sau khi Typst biên dịch song song với .mvt
+            rss_before_mb = read_backend_rss_mb(args.backend_container)
+
             # Đo Typst PDF đồng thời với luồng MVT (.mvt) chạy song song
             with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
                 fut_mvt = pool.submit(mvt_spammer, args.url, 40)
@@ -148,6 +189,13 @@ def main() -> None:
                     args.url, "POST", f"/api/campaigns/{cid}/report.pdf"
                 )
                 mvt_stats = fut_mvt.result()
+
+            rss_after_mb = read_backend_rss_mb(args.backend_container)
+            rss_delta_mb = (
+                round(rss_after_mb - rss_before_mb, 2)
+                if (rss_before_mb is not None and rss_after_mb is not None)
+                else None
+            )
 
             assert pdf_st == 200, f"PDF compile failed ({pdf_st}): {pdf_bytes.decode(errors='replace')}"
             assert pdf_bytes.startswith(b"%PDF-"), "Invalid PDF header!"
@@ -161,6 +209,9 @@ def main() -> None:
                     "pdf_size_kb": round(len(pdf_bytes) / 1024.0, 2),
                     "qc_queue_ms": q_ms,
                     "human_review_ratio_pct": q_json["summary"]["human_review_ratio_pct"],
+                    "rss_before_mb": rss_before_mb,
+                    "rss_after_mb": rss_after_mb,
+                    "rss_delta_mb": rss_delta_mb,
                     "parallel_mvt_during_pdf": mvt_stats,
                 }
             )

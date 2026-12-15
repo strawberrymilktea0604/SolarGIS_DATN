@@ -148,15 +148,38 @@ def simulate_spot_size_effect_on_celsius_map(
     return cv2.resize(down, (w, h), interpolation=cv2.INTER_NEAREST)
 
 
+def downsample_celsius_map_for_altitude(
+    temp_map_31m: np.ndarray,
+    target_alt_m: float,
+    source_alt_m: float = 31.0,
+) -> Tuple[np.ndarray, float]:
+    """
+    Trả về ma trận nhiệt độ trên đúng lưới IFOV đã giảm độ phân giải và tỷ lệ scale.
+    Áp dụng làm mịn Gaussian PSF quang học tỷ lệ theo độ phóng đại IFOV trước khi cv2.INTER_AREA
+    để loại bỏ nhiễu pha lưới pixel rời rạc và đảm bảo suy giảm Spot-Size Effect đơn điệu vật lý.
+    """
+    if target_alt_m <= source_alt_m + 1e-6:
+        return temp_map_31m.astype(np.float32), 1.0
+    h, w = temp_map_31m.shape[:2]
+    ratio = float(target_alt_m) / float(source_alt_m)
+    scale = 1.0 / ratio
+    sigma = 0.45 * math.sqrt(max(ratio * ratio - 1.0, 0.01))
+    blurred = cv2.GaussianBlur(temp_map_31m.astype(np.float32), (0, 0), sigmaX=sigma, sigmaY=sigma)
+    small_w = max(8, int(round(w * scale)))
+    small_h = max(8, int(round(h * scale)))
+    down = cv2.resize(blurred, (small_w, small_h), interpolation=cv2.INTER_AREA)
+    return down, scale
+
+
 def run_spot_size_effect_experiment(
     decoder: DJIDirpDecoder,
-    max_31m_samples: int = 35,
+    max_31m_samples: int = 300,
 ) -> Tuple[List[Dict[str, Any]], Optional[Dict[str, Any]]]:
     """
     Đo thực nghiệm Spot-Size Effect trực tiếp trên ma trận nhiệt độ 16-bit R-JPEG thật (`libdirp`,
     `emissivity=0.85, d<=25m`) của các ca `SingleHotSpot` (lỗi kích thước cấp cell chịu Spot-Size Effect
-    mạnh nhất) và `Bypass` (lỗi kích thước 1/3 tấm pin) từ ảnh thực địa `TN19 31M`, đồng thời chiếu
-    trực tiếp cùng điểm nóng đó lên các mức độ cao `31m -> 35m -> 42m -> 87m`.
+    mạnh nhất) và `Bypass` (lỗi kích thước 1/3 tấm pin) từ toàn bộ ảnh thực địa `TN19 31M`, đồng thời
+    tính trực tiếp trên lưới giảm độ phân giải `31m -> 35m -> 42m -> 87m` (không nội suy ngược `INTER_NEAREST`).
     """
     target_alts = [31.0, 35.0, 42.0, 87.0]
     deltas_by_alt_single: Dict[float, List[float]] = {a: [] for a in target_alts}
@@ -167,14 +190,27 @@ def run_spot_size_effect_experiment(
     best_visual_example: Optional[Dict[str, Any]] = None
     best_visual_delta = -1.0
 
-    cand_imgs = sorted(THERMAL_TEST_IMG_DIR.glob("ThuanNam19__31M__*.jpg"))
+    # Gom toàn bộ ảnh gốc TN19 31M (loại ảnh tăng cường *_cpaug/*_agcaug) trên cả test/valid/train
+    # để có mẫu lớn gồm đầy đủ cả các ca SingleHotSpot nghiêm trọng CoA 3 (> 20°C).
+    ai2b_root = THERMAL_TEST_IMG_DIR.parents[1]
+    cand_pairs: List[Tuple[Path, Path]] = []
+    seen_stems: set[str] = set()
+    for split_name in ("test", "valid", "train"):
+        img_dir = ai2b_root / split_name / "images"
+        lbl_dir = ai2b_root / split_name / "labels"
+        if not img_dir.exists():
+            continue
+        for p in sorted(img_dir.glob("ThuanNam19__31M__*.jpg")):
+            if "_cpaug" in p.stem or "_agcaug" in p.stem or p.stem in seen_stems:
+                continue
+            seen_stems.add(p.stem)
+            cand_pairs.append((p, lbl_dir / f"{p.stem}.txt"))
     used_imgs = 0
     env = ThermalEnvParams(recorded_agl_m=31.0, emissivity=0.85, relative_humidity_pct=70.0, reflected_temp_c=5.0)
 
-    for img_p in cand_imgs:
+    for img_p, lbl_p in cand_pairs:
         if used_imgs >= max_31m_samples:
             break
-        lbl_p = THERMAL_TEST_LBL_DIR / f"{img_p.stem}.txt"
         anns = parse_yolo_obb_label_file(lbl_p)
         if not anns:
             continue
@@ -190,12 +226,12 @@ def run_spot_size_effect_experiment(
         used_imgs += 1
 
         all_boxes = np.array([pts for _, pts in anns], dtype=np.float64)
-        maps_by_alt = {a: simulate_spot_size_effect_on_celsius_map(temp_31m, a, 31.0) for a in target_alts}
+        down_by_alt = {a: downsample_celsius_map_for_altitude(temp_31m, a, 31.0) for a in target_alts}
 
         for cls_id, pts in anns:
             if cls_id not in (0, 2):
                 continue
-            dt_31 = extract_fault_temperatures_from_map(maps_by_alt[31.0], pts, all_boxes)[2]
+            dt_31 = extract_fault_temperatures_from_map(down_by_alt[31.0][0], pts, all_boxes)[2]
             if dt_31 < 3.0:
                 continue
 
@@ -203,9 +239,12 @@ def run_spot_size_effect_experiment(
                 is_base_coa3 = dt_31 > 20.0
                 if is_base_coa3:
                     n_coa3_base_single += 1
+                deltas_this: Dict[float, float] = {}
                 for a in target_alts:
-                    _, _, dt_a = extract_fault_temperatures_from_map(maps_by_alt[a], pts, all_boxes)
+                    t_map_a, sc_a = down_by_alt[a]
+                    _, _, dt_a = extract_fault_temperatures_from_map(t_map_a, pts * sc_a, all_boxes * sc_a)
                     deltas_by_alt_single[a].append(dt_a)
+                    deltas_this[a] = dt_a
                     if is_base_coa3 and dt_a > 20.0:
                         coa3_preserved_single[a] += 1
 
@@ -215,15 +254,15 @@ def run_spot_size_effect_experiment(
                         "image_name": raw_p.name,
                         "raw_path": str(raw_p),
                         "corners_px": pts,
-                        "maps_by_alt": {a: maps_by_alt[a].copy() for a in target_alts},
-                        "deltas_by_alt": {
-                            a: extract_fault_temperatures_from_map(maps_by_alt[a], pts, all_boxes)[2]
-                            for a in target_alts
+                        "maps_by_alt": {
+                            a: simulate_spot_size_effect_on_celsius_map(temp_31m, a, 31.0) for a in target_alts
                         },
+                        "deltas_by_alt": deltas_this,
                     }
             elif cls_id == 2:
                 for a in target_alts:
-                    _, _, dt_a = extract_fault_temperatures_from_map(maps_by_alt[a], pts, all_boxes)
+                    t_map_a, sc_a = down_by_alt[a]
+                    _, _, dt_a = extract_fault_temperatures_from_map(t_map_a, pts * sc_a, all_boxes * sc_a)
                     deltas_by_alt_bypass[a].append(dt_a)
 
     base_single_mean = float(np.mean(deltas_by_alt_single[31.0])) if deltas_by_alt_single[31.0] else 1.0
@@ -241,7 +280,7 @@ def run_spot_size_effect_experiment(
         drop_s_pct = ((s_mean - base_single_mean) / max(base_single_mean, 1e-6)) * 100.0
         drop_b_pct = ((b_mean - base_bypass_mean) / max(base_bypass_mean, 1e-6)) * 100.0
         coa3_ret_pct = (
-            (100.0 * coa3_preserved_single[a] / n_coa3_base_single) if n_coa3_base_single > 0 else 100.0
+            round(100.0 * coa3_preserved_single[a] / n_coa3_base_single, 1) if n_coa3_base_single > 0 else None
         )
 
         spot_rows.append(
@@ -251,11 +290,12 @@ def run_spot_size_effect_experiment(
                 "pixels_per_cell": gsd_audit.pixels_per_cell,
                 "passes_iec_5x5": gsd_audit.passes_iec_5x5_cell_level,
                 "n_single_hotspots": int(s_arr.size),
+                "n_coa3_base_single": int(n_coa3_base_single),
                 "single_delta_t_mean_c": round(s_mean, 2),
                 "single_delta_t_median_c": round(s_med, 2),
                 "single_delta_t_p90_c": round(s_p90, 2),
                 "single_attenuation_vs_31m_pct": round(drop_s_pct, 2),
-                "single_coa3_retention_pct": round(coa3_ret_pct, 1),
+                "single_coa3_retention_pct": coa3_ret_pct,
                 "n_bypass_faults": int(b_arr.size),
                 "bypass_delta_t_mean_c": round(b_mean, 2),
                 "bypass_attenuation_vs_31m_pct": round(drop_b_pct, 2),
@@ -318,7 +358,7 @@ def build_altitude_correlation_table(spot_rows: List[Dict[str, Any]]) -> List[Di
             "strip_median_2d_cm": None,
             "strip_p95_2d_cm": None,
             "strip_mean_iou": None,
-            "ai1_ortho_map50_pct": 99.50,
+            "ai1_ortho_map50_pct": 98.63,
         },
     ]
 
@@ -403,7 +443,7 @@ def build_cross_sensor_table() -> List[Dict[str, Any]]:
             "strip_mean_iou": 0.6606,
             "stride1_cf_id_agree_pct": 73.30,
             "stride1_aisle_intr_pct": 11.63,
-            "notes": "ĐMT nổi mặt nước: bão hòa AGC làm tụt AI 2B (6.40% -> cứu 5.61x bằng 16-bit Dynamic Ironbow) & vùng khuyết CAD đẩy PENDING_QC.",
+            "notes": "ĐMT nổi mặt nước: bão hòa AGC làm tụt AI 2B xuống 6.40% (conf=0.001); ở ngưỡng vận hành conf=0.25, 16-bit Dynamic Ironbow (p20–p99.7) nâng từ 2.48% -> 13.91% (5.61x) & vùng khuyết CAD đẩy PENDING_QC.",
         },
         {
             "plant_code": "BIM2",
@@ -459,9 +499,9 @@ def build_failure_cases_taxonomy() -> List[Dict[str, Any]]:
             "case_id": "FC-01",
             "category": "Bão hòa AGC trên ĐMT nổi mặt nước (Thermal AGC Saturation)",
             "affected_dataset": "TT12_39M (56 ảnh HardAGC_39M_TT12)",
-            "quantitative_impact": "AI 2B mAP@50 giảm từ 84.33% (31M) xuống 6.40% trên ảnh 8-bit AGC gốc.",
+            "quantitative_impact": "AI 2B mAP@50 giảm từ 84.33% (31M) xuống 6.40% (conf=0.001; hoặc 2.48% tại conf=0.25) trên ảnh 8-bit AGC gốc.",
             "root_cause": "Mặt nước hồ lạnh hơn nhiều so với mặt kính PV kéo giãn thang màu AGC 8-bit, làm chìm hoàn toàn tương phản điểm nóng.",
-            "system_mitigation": "Tái tạo ảnh Ironbow động từ ma trận nhiệt 16-bit libdirp (p15–p99.6) nâng Recall 6.0x–7.7x và mAP@50 5.61x mà không cần train lại; hướng mở: huấn luyện trực tiếp trên tensor Celsius 16-bit.",
+            "system_mitigation": "Tái tạo ảnh Ironbow động từ ma trận nhiệt 16-bit libdirp (p20–p99.7, span 14–42°C) nâng Recall 6.0x–7.7x và mAP@50@conf0.25 từ 2.48% -> 13.91% (5.61x) mà không cần train lại; hướng mở: huấn luyện trực tiếp trên tensor Celsius 16-bit.",
         },
         {
             "case_id": "FC-02",
@@ -607,7 +647,7 @@ def render_figures(
                 axes[0, 0].imshow(cv2.cvtColor(combined, cv2.COLOR_BGR2RGB))
                 axes[0, 0].axvline(img_agc.shape[1], color="white", linestyle="--", linewidth=2)
                 axes[0, 0].set_title(
-                    "FC-01: Bão hòa AGC 39m TT12 (Trái: 8-bit AGC gốc -> mAP 6.4% | Phải: 16-bit Dynamic Ironbow -> 5.61×)",
+                    "FC-01: Bão hòa AGC 39m TT12 (Trái: 8-bit gốc 2.48% @conf0.25 | Phải: 16-bit Ironbow 13.91% = 5.61×)",
                     fontsize=9.5,
                     fontweight="bold",
                 )
@@ -726,7 +766,7 @@ def write_markdown_report(
             "",
             "> **Chứng minh vật lý quang học cho khuyến nghị bay `31m – 35m`:**",
             f"> - Ở **`31m`**: $\\text{{GSD}}_{{\\text{{thermal}}}} = {s31['gsd_thermal_cm_px']:.3f}\\text{{ cm/px}}$ ($\\approx {s31['pixels_per_cell']:.2f} \\times {s31['pixels_per_cell']:.2f}\\text{{ px/cell}} \\ge 5\\times 5$) — đạt chuẩn kiểm định cấp cell, `AI 2B` đạt đỉnh **`84,33% mAP@50`** (`SingleHotSpot = 94,02%`, `Bypass = 100%`).",
-            f"> - Ở **`35m`**: $\\text{{GSD}}_{{\\text{{thermal}}}} = {s35['gsd_thermal_cm_px']:.3f}\\text{{ cm/px}}$ ($\\approx {s35['pixels_per_cell']:.2f} \\times {s35['pixels_per_cell']:.2f}\\text{{ px/cell}}$) — chạm đúng biên chuẩn cấp cell, tăng năng suất bay thêm `+12,9%` mà mức suy giảm $\\Delta T$ trung bình chỉ `{s35['single_attenuation_vs_31m_pct']:+.2f}%`.",
+            f"> - Ở **`35m`** *(độ cao danh định; thực địa `TN19_35M` bay trung bình `36,60m` tương ứng `4,79 px/cell` như ghi nhận ở Đầu việc `1.5`)*: $\\text{{GSD}}_{{\\text{{thermal}}}} = {s35['gsd_thermal_cm_px']:.3f}\\text{{ cm/px}}$ ($\\approx {s35['pixels_per_cell']:.2f} \\times {s35['pixels_per_cell']:.2f}\\text{{ px/cell}}$) — chạm đúng biên chuẩn cấp cell, tăng năng suất bay thêm `+12,9%` với mức suy giảm $\\Delta T$ trung bình `{s35['single_attenuation_vs_31m_pct']:+.2f}%`.",
             f"> - Ở **`42m`**: $\\text{{GSD}}_{{\\text{{thermal}}}} = {s42['gsd_thermal_cm_px']:.3f}\\text{{ cm/px}}$ ($\\approx {s42['pixels_per_cell']:.2f} \\times {s42['pixels_per_cell']:.2f}\\text{{ px/cell}} < 5\\times 5$) — năng suất bay tăng nhưng chịu **Spot-Size Effect** làm suy giảm $\\Delta T_{{\\text{{measured}}}}$ của `SingleHotSpot` tới **`{s42['single_attenuation_vs_31m_pct']:+.2f}%`** (và `AI 2B SingleHotSpot` giảm `-12,23%` từ `94,02%` xuống `81,79%`).",
             f"> - Ở **`87m`**: $\\text{{GSD}}_{{\\text{{thermal}}}} = {s87['gsd_thermal_cm_px']:.3f}\\text{{ cm/px}}$ (`2,02 px/cell`), `SingleHotSpot` mất tới **`{s87['single_attenuation_vs_31m_pct']:+.2f}%`** biên độ $\\Delta T$ — hoàn toàn không phù hợp kiểm định nhiệt cấp cell, chỉ dùng lập bản đồ Ortho RGB cho **Module 1 (`AI 1` đạt `99,50% mAP@50`)**.",
             "",
@@ -740,10 +780,15 @@ def write_markdown_report(
     )
 
     for r in spot_rows:
+        coa3_str = (
+            f"{r['single_coa3_retention_pct']:.1f}%"
+            if r["single_coa3_retention_pct"] is not None
+            else "N/A (`0` mẫu >20°C)"
+        )
         lines.append(
             f"| **{int(r['altitude_m'])}m** | {r['pixels_per_cell']:.2f} | {r['n_single_hotspots']} | "
             f"**{r['single_delta_t_mean_c']:.2f}** | {r['single_delta_t_median_c']:.2f} / {r['single_delta_t_p90_c']:.2f} | "
-            f"**{r['single_attenuation_vs_31m_pct']:+.2f}%** | {r['single_coa3_retention_pct']:.1f}% | "
+            f"**{r['single_attenuation_vs_31m_pct']:+.2f}%** | {coa3_str} | "
             f"{r['n_bypass_faults']} | {r['bypass_delta_t_mean_c']:.2f} | {r['bypass_attenuation_vs_31m_pct']:+.2f}% |"
         )
 

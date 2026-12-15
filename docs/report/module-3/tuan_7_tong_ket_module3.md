@@ -1,0 +1,93 @@
+# BÁO CÁO TỔNG KẾT KỸ THUẬT TUẦN 7 — MODULE 3 (`28/12/2026` – `03/01/2027`)
+## ĐỀ TÀI: HỆ THỐNG BẢN SAO SỐ (DIGITAL TWIN) VÀ TRÍ TUỆ NHÂN TẠO ĐA LUỒNG TRONG GIÁM SÁT, ĐỊNH VỊ KHUYẾT TẬT NHÀ MÁY ĐIỆN MẶT TRỜI TỪ DỮ LIỆU UAV
+
+- **Trường / Khoa / Bộ môn:** Trường Đại học Xây dựng Hà Nội (HUCE) — Khoa Công nghệ Thông tin — Bộ môn Khoa học Máy tính
+- **Học phần:** Đồ án tốt nghiệp Khoa học Máy tính (`7724162` – `14` tín chỉ)
+- **Phân hệ phụ trách:** **Module 3 (Tỷ trọng `34%` — Thành viên 3)**
+- **Phạm vi báo cáo Tuần 7 (Hoàn thành phần Hạ tầng chung `7.0`):** Triển khai đầy đủ **Đầu việc 7.0 (`7.0.1` – `7.0.3` và `7.0.5` cho Module 3 & Hạ tầng Lai)** gồm: Đóng gói `Field GCS Docker Compose 5 dịch vụ 1 lệnh`, `NGINX Single-Origin` + khóa `CORS_ALLOWED_ORIGINS`, đường ống `CI/CD Test Gate -> ghcr.io`, và cấu hình Production `VPS .id.vn` (`SSL Full Strict` + `Cloudflare Origin CA`), sẵn sàng cho **Đầu việc `7.3`** (Soạn thảo Chương 1–5 Quyển riêng Module 3).
+
+---
+
+## 1. TỔNG QUAN TIẾN ĐỘ HẠNG MỤC ĐẦU VIỆC 7.0
+
+| Mã việc nhỏ | Hạng mục công việc | Tệp cấu hình / Mã nguồn trong Repo | Trạng thái |
+| :---: | :--- | :--- | :---: |
+| **`7.0.1`** | **Tài sản Học thuật Chung:** Khóa `Hình 1.1` ranh giới cá nhân 3 thành viên (`fig1_1_scope_tv3.png`), bảng ký hiệu toán học & bộ số liệu chuẩn V3 (`145.979` tấm pin, `77,82 MB` `.pmtiles`). | - [QUY_CHUAN_KY_HIEU_VA_SO_LIEU_V3.md](../../thesis_shared/QUY_CHUAN_KY_HIEU_VA_SO_LIEU_V3.md)<br>- [fig1_1_system_architecture.puml](../../thesis_shared/fig1_1_system_architecture.puml) | **Đã hoàn thành** |
+| **`7.0.2`** | **Đóng gói Frontend `NGINX Single-Origin` & Khóa CORS Backend:** Tạo `.dockerignore`, multi-stage `infra/Dockerfile.frontend` (`rust:1-bookworm` + `trunk v0.22.2` build `--release` $\rightarrow$ `nginx:1.27-alpine`), cấu hình `infra/nginx/default.conf` (`gzip` cho `.wasm`/`.mvt`, `client_max_body_size 100M`, tắt buffering cho SSE `/api/events/stream`, proxy `/api/`, `/tiles/`, `/data/crops/`), và khôi phục `build_cors_layer()` trong `solar_backend/src/main.rs` đọc danh sách từ `CORS_ALLOWED_ORIGINS`. | - [.dockerignore](../../../.dockerignore)<br>- [Dockerfile.frontend](../../../infra/Dockerfile.frontend)<br>- [default.conf](../../../infra/nginx/default.conf)<br>- [solar_backend/src/main.rs](../../../modules/module3_digital_twin_app/crates/solar_backend/src/main.rs) | **Hoàn thành `100%`** |
+| **`7.0.3`** | **Hoàn thiện `infra/docker-compose.yml` Chạy 5 Dịch vụ Bằng 1 Lệnh (`Field GCS Mode`):** Tích hợp service thứ 5 `frontend`, khóa toàn bộ cổng nội bộ về loopback `127.0.0.1`, bật xác thực `--requirepass` cho Redis, thiết lập `healthcheck` cho cả `backend` & `frontend`, giới hạn `mem_limit` và xoay vòng log `json-file (10m × 3)` cho cả 5 container; đồng bộ `.env.example` và `Makefile`. | - [docker-compose.yml](../../../infra/docker-compose.yml)<br>- [.env.example](../../../.env.example)<br>- [Makefile](../../../Makefile) | **Hoàn thành `100%`** |
+| **`7.0.5`** | **CI/CD `Test Gate -> ghcr.io` & Production VPS `.id.vn` (`SSL Full Strict`):** Mở rộng `.github/workflows/ci.yml` với 3 job (`check-and-test-rust` chạy `cargo test --workspace` + `wasm32`, `test-python-modules` chạy `pytest`, `publish-ghcr-images` chỉ push 3 image lên `ghcr.io` khi merge vào `main` kèm tag `sha-<7>` & `latest`); tạo `infra/docker-compose.prod.yml` và `infra/nginx/prod_ssl.conf` dùng chứng chỉ `Cloudflare Origin CA` (`/etc/solargis/certs/origin.{pem,key}`); cập nhật tài liệu vận hành. | - [ci.yml](../../../.github/workflows/ci.yml)<br>- [docker-compose.prod.yml](../../../infra/docker-compose.prod.yml)<br>- [prod_ssl.conf](../../../infra/nginx/prod_ssl.conf)<br>- [HUONG_DAN_CHAY_BACKEND_FRONTEND.md](../../HUONG_DAN_CHAY_BACKEND_FRONTEND.md)<br>- [CauTrucThuMuc.md](../../CauTrucThuMuc.md) | **Hoàn thành `100%`** |
+
+---
+
+## 2. CHI TIẾT KỸ THUẬT VIỆC `7.0.2` & `7.0.3`: KIẾN TRÚC FIELD GCS 5 DỊCH VỤ
+
+### 2.1. Mô hình `NGINX Single-Origin` (`Dockerfile.frontend` + `infra/nginx/default.conf`)
+Để xóa bỏ tình trạng phải chạy thủ công `trunk serve` khi vận hành thực tế ngoài công trường hoặc trên VPS, giao diện WebAssembly được đóng gói theo quy trình **Multi-stage Docker**:
+1. **Stage 1 (`builder` — `rust:1-bookworm`):** Cài target `wasm32-unknown-unknown` và `trunk v0.22.2`, chạy `trunk build --release` biên dịch `solar_frontend` thành bộ tệp tĩnh trong `dist/`.
+2. **Stage 2 (`nginx:1.27-alpine`):** Chỉ mang `dist/` sang image NGINX siêu nhẹ và phục vụ qua mô hình **Single-Origin** trên cùng cổng `80`:
+   - `location = /api/events/stream`: Bắt buộc cấu hình `proxy_http_version 1.1`, `proxy_set_header Connection ""`, `proxy_buffering off`, `proxy_cache off`, `gzip off`, `proxy_read_timeout 3600s` để giữ nguyên độ trễ đẩy màu lỗi `SSE` thời gian thực (`< 100 ms`).
+   - `location /api/`: Chuyển tiếp tới `http://backend:8080`, nâng `client_max_body_size 100M` khớp với cơ chế chia lô upload `< 48 MB/request` đã gia cố ở Tuần 6 và trần `100 MB` của Cloudflare Proxy.
+   - `location /tiles/` & `location /data/crops/`: Proxy tới `http://backend:8080`, giữ nguyên header `Range` / `If-Range` và tắt buffering để `PMTiles HTTP 206 Partial Content` đọc từng byte trực tiếp.
+   - `location /`: Fallback SPA về `/index.html`, bật nén `gzip` cấp độ `6` cho `application/wasm`, `application/vnd.mapbox-vector-tile`, JS/CSS/JSON.
+
+### 2.2. Topology 5 Container & Gia cố An toàn Mạng/Tài nguyên (`infra/docker-compose.yml`)
+
+Toàn bộ cụm **Field GCS Mode** khởi động bằng 1 lệnh (`make up-build` hoặc `docker compose --env-file .env -f infra/docker-compose.yml up -d --build`) với cấu hình phân bổ tài nguyên và khóa mạng như sau:
+
+| Dịch vụ | Tên Container | Cổng mở ra Host | Giới hạn RAM (`mem_limit`) | Cơ chế Bảo mật & Kiểm tra Sức khỏe |
+| :--- | :--- | :---: | :---: | :--- |
+| **`postgis`** (`postgis/postgis:16-3.4`) | `solargis_postgis` | `127.0.0.1:${POSTGRES_PORT:-5433}:5432` | `1536m` (`shm_size: 256m`) | Khóa loopback; `pg_isready` mỗi `5s`; xoay vòng log `10m × 3`. |
+| **`redis`** (`redis:7-alpine`) | `solargis_redis` | `127.0.0.1:6379:6379` | `256m` | Khóa loopback; bắt buộc `--requirepass "${REDIS_PASSWORD}"` + `--appendonly yes`; healthcheck bằng `redis-cli -a "$REDIS_PASSWORD" ping`. |
+| **`backend`** (`Dockerfile.backend`) | `solargis_backend` | `127.0.0.1:8080:8080` | `512m` | Khóa loopback; kết nối Redis có mật khẩu (`redis://:${REDIS_PASSWORD}@redis:6379`); chờ `postgis` & `redis` healthy; healthcheck `curl -fsS /api/health`. |
+| **`frontend`** (`Dockerfile.frontend`) | `solargis_frontend` | `${FRONTEND_PORT:-80}:80` | `128m` | Cổng vào duy nhất cho trình duyệt (`Single-Origin`); chờ `backend` `service_healthy`; healthcheck `wget -qO- http://127.0.0.1/`. |
+| **`worker`** (`Dockerfile.worker`) | `solargis_ai_worker` | Không mở cổng | `3072m` | Kết nối nội bộ `postgis` & `redis` có mật khẩu (`LD_LIBRARY_PATH=/opt/dji_tsdk`), bảo vệ bộ nhớ máy trạm không bị phình OOM. |
+
+Tổng ngưỡng trần `mem_limit` của nhóm **4 dịch vụ Web/DB cốt lõi** (`postgis + redis + backend + frontend`) chỉ là **`2,43 GB`** (và khi bật kèm `worker` AI là `5,43 GB`), phù hợp triển khai cả trên laptop trạm mặt đất lẫn Cloud VPS `4 GB RAM + 4 GB Swap`.
+
+---
+
+## 3. KIỂM TRA CẤU HÌNH & HƯỚNG DẪN NGHIỆM THU VIỆC `7.0.3`
+
+### 3.1. Điều kiện Tiên quyết trên `.env` Cục bộ
+Trước khi chạy lệnh dựng 5 container, bổ sung 3 biến mới từ [.env.example](../../../.env.example) vào tệp `.env` riêng trên máy (tuyệt đối không đưa `.env` lên Git):
+
+```ini
+REDIS_PASSWORD=mat_khau_redis_manh_cua_ban
+REDIS_URL=redis://:mat_khau_redis_manh_cua_ban@localhost:6379
+FRONTEND_PORT=80
+CORS_ALLOWED_ORIGINS=
+```
+*(Khi chỉ chạy dev riêng với `trunk serve` ở cổng `3000`, đặt `CORS_ALLOWED_ORIGINS=http://localhost:3000,http://127.0.0.1:3000`; khi chạy qua NGINX cổng `80`, để trống).*
+
+### 3.2. Bộ Lệnh Khởi chạy & Nghiệm thu Trực tiếp (PowerShell)
+```powershell
+# 1. Dựng và khởi chạy trọn bộ 5 dịch vụ bằng 1 lệnh duy nhất
+docker compose --env-file .env -f infra/docker-compose.yml up -d --build
+# Hoặc chỉ bật 4 dịch vụ Web/DB nếu không chạy AI Worker trên máy này:
+docker compose --env-file .env -f infra/docker-compose.yml up -d --build postgis redis backend frontend
+
+# 2. Xác nhận trạng thái healthy của các container và cổng bind 127.0.0.1
+docker ps
+
+# 3. Kiểm tra luồng Single-Origin đi qua NGINX cổng 80 -> backend -> PostGIS/Redis
+curl.exe -s http://localhost/api/health
+```
+Mở trình duyệt tại **`http://localhost`** để xác nhận giao diện `Leptos WASM` + `MapLibre WebGL 60 FPS` tải được đầy đủ `4` nhà máy (`145.979` tấm pin), không phát sinh lỗi CORS và luồng SSE `/api/events/stream` kết nối `CONNECTED`.
+
+---
+
+## 4. CHI TIẾT KỸ THUẬT VIỆC `7.0.5`: CI/CD `GHCR.IO` & TRIỂN KHAI VPS `.ID.VN` (`SSL FULL STRICT`)
+
+1. **Đường ống CI/CD 3 Tầng (*Build Once, Deploy Anywhere* — [.github/workflows/ci.yml](../../../.github/workflows/ci.yml)):**
+   - **Cổng kiểm thử Rust (`check-and-test-rust`):** Bắt buộc vượt qua `cargo test --workspace --locked` (`8` unit test `solar_backend`) và `cargo check -p solar_frontend --target wasm32-unknown-unknown --locked`.
+   - **Cổng kiểm thử Python (`test-python-modules`):** Chạy `pytest packages/spatial_grid_index/tests modules/module1_ortho_pipeline/tests -v`.
+   - **Đóng gói & Xuất bản (`publish-ghcr-images`):** Chỉ chạy khi push/merge vào `main` và cả 2 cổng test đều xanh; build & đẩy 3 image `solargis-frontend`, `solargis-backend`, `solargis-worker` lên `ghcr.io/strawberrymilktea0604/` với 2 nhãn `:latest` và `:sha-<7_ky_tu>` (cho phép rollback tức thì).
+2. **Production Compose & HTTPS `Full (Strict)` ([docker-compose.prod.yml](../../../infra/docker-compose.prod.yml) & [prod_ssl.conf](../../../infra/nginx/prod_ssl.conf)):**
+   - VPS chạy hoàn toàn bằng image dựng sẵn (`IMAGE_TAG`), tiêu tốn **`0 MB` RAM** biên dịch Rust/WASM.
+   - NGINX Production chuyển hướng `80 -> 443`, bật `TLSv1.2 / TLSv1.3` với cặp chứng chỉ **Cloudflare Origin CA (15 năm)** mount từ `/etc/solargis/certs/origin.{pem,key}`, giữ nguyên `proxy_buffering off` cho SSE và `client_max_body_size 100M` cho upload.
+
+---
+
+## 5. VIỆC CẦN LÀM TIẾP TRONG TUẦN 7 (`7.0.4` CỦA TV1 & `7.3` CỦA TV3)
+1. **Phối hợp cùng TV1 (T.) hoàn tất `7.0.4` (`Cloudflare R2`)** và mở Pull Request gộp nhánh `feat/week7-hybrid-deploy-and-shared` $\rightarrow$ `main` để kích hoạt GitHub Actions build & đẩy 3 image đầu tiên lên `ghcr.io`.
+2. **Thực hiện Đầu việc `7.3`:** Viết bản thảo Chương 1 $\rightarrow$ Chương 5 quyển thuyết minh riêng của TV3 (Module 3) trên nhánh `feature/module-3` sau khi kéo `main` mới nhất về.

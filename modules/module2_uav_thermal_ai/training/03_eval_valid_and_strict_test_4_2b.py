@@ -854,7 +854,7 @@ def _collect_oc_donors_from_train() -> List[Dict[str, Any]]:
     train_lbl_dir = AI2B_FULL / "train" / "labels"
     train_img_dir = AI2B_FULL / "train" / "images"
     for lp in sorted(train_lbl_dir.glob("*.txt")):
-        if "_cp_" in lp.stem or "_agc_" in lp.stem:
+        if any(tok in lp.stem for tok in ("_cpaug", "_agcaug", "_cp_", "_agc_")):
             continue
         lines = [ln.strip() for ln in lp.read_text(encoding="utf-8").splitlines() if ln.strip()]
         oc_boxes = [
@@ -1014,8 +1014,7 @@ def main() -> None:
     names_2a = {0: "solar_panel"}
     names_2b = {0: "SingleHotSpot", 1: "MultiHotSpot", 2: "Bypass", 3: "ModuleOpenCircuit"}
     syn_val_dir = WORK_DIR / "ai2b_synthetic_val_obb"
-    if not (syn_val_dir / "test" / "images").exists():
-        build_synthetic_val_obb_ai2b(syn_val_dir, n_samples=36, seed=42)
+    syn_meta = build_synthetic_val_obb_ai2b(syn_val_dir, n_samples=36, seed=42)
 
     # 2. Xuất bảng chọn kiến trúc 100% trên tập Valid (bao gồm TorchVision .pth, Oriented Skew-IoU@50 & SWA 4 lớp)
     if not args.skip_ai2a_valid:
@@ -1084,13 +1083,12 @@ def main() -> None:
     # 3. Synthetic Val OBB cho AI 2B (Vá Lỗ hổng #2: Valid có 0 hộp ModuleOpenCircuit)
     if not args.skip_synthetic_val:
         names_2b = {0: "SingleHotSpot", 1: "MultiHotSpot", 2: "Bypass", 3: "ModuleOpenCircuit"}
-        syn_meta = build_synthetic_val_obb_ai2b(WORK_DIR / "ai2b_synthetic_val_obb", n_samples=36, seed=42)
         print(f"[AI 2B] Đang chấm Synthetic Val OBB ({syn_meta['synthetic_val_images']} ảnh, {syn_meta['synthetic_val_module_oc_boxes']} hộp ModuleOpenCircuit)...")
         m_swa = eval_yolo_obb(AI2B_WEIGHTS, syn_meta["yaml_path"], imgsz=640, max_det=300, batch=8, device=args.device, names=names_2b)
         m_val3 = eval_yolo_obb(AI2B_VAL3_WEIGHTS, syn_meta["yaml_path"], imgsz=640, max_det=300, batch=8, device=args.device, names=names_2b)
         syn_out = {
             "task": "4.2B_ai2b_synthetic_val_obb_module_open_circuit",
-            "protocol": "Zero-Test-Touch: Dán cụm ModuleOpenCircuit từ train (không có ảnh copy-paste) lên 36 ảnh nền lành CoA 1 của tập valid.",
+            "protocol": f"Zero-Test-Touch: Dán cụm ModuleOpenCircuit từ train gốc (loại 100% ảnh *_cpaug/*_agcaug) lên {syn_meta['synthetic_val_images']} ảnh nền lành CoA 1 của tập valid.",
             "donor_train_images": syn_meta["donor_train_images"],
             "synthetic_val_images": syn_meta["synthetic_val_images"],
             "synthetic_val_module_oc_boxes": syn_meta["synthetic_val_module_oc_boxes"],
