@@ -62,7 +62,9 @@ solargis-digital-twin-rust/
 
 ├── infra/                       # Hạ tầng Docker, NGINX Reverse Proxy & CSDL (TV3 chủ trì, TV1 hỗ trợ)
 
-│   ├── docker-compose.yml       # Chạy trọn bộ NGINX + Leptos WASM, Rust Backend, PostGIS 16-3.4, Redis 7, AI Worker
+│   ├── docker-compose.yml       # Chạy trọn bộ 5 dịch vụ Field GCS (NGINX + Leptos WASM, Rust Backend, PostGIS, Redis, Worker)
+
+│   ├── docker-compose.prod.yml  # (Tuần 7) Triển khai VPS dùng image dựng sẵn từ ghcr.io + SSL Origin CA
 
 │   ├── Dockerfile.frontend      # (Tuần 7) Multi-stage Trunk WASM -> NGINX Single-Origin Reverse Proxy
 
@@ -70,11 +72,19 @@ solargis-digital-twin-rust/
 
 │   ├── Dockerfile.worker        # Build Python AI Worker (--platform=linux/amd64 + DJI SDK, non-root worker)
 
+│   ├── nginx/
+
+│   │   ├── default.conf         # Cấu hình NGINX Single-Origin cổng 80 (SSE proxy_buffering off, gzip WASM/MVT)
+
+│   │   └── prod_ssl.conf        # Cấu hình NGINX Production HTTPS 443 + Cloudflare Origin CA (Full Strict)
+
 │   ├── dji_tsdk/                # Thư viện gốc DJI Thermal SDK (linux/ *.so & windows/ *.dll + libv_list.ini)
 
 │   └── postgres/
 
 │       ├── ingest_gpkg_to_postgis.py # Nạp siêu tốc bộ .gpkg 4 trang trại vào PostGIS
+
+│       ├── migrations/          # Migration SQL idempotent (20261214_task6_0_hardening.sql)
 
 │       └── init/
 
