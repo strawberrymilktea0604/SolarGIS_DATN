@@ -195,8 +195,8 @@ def evaluate_thermal_gsd(
       GSD_thermal (cm/px) = AGL (m) * pitch_um / (focal_mm * 10.0)
       pixels_per_cell = (cell_size_mm / 10.0) / GSD_thermal_cm_px
     """
-    if not math.isfinite(recorded_agl_m):
-        raise ValueError(f"Độ cao bay recorded_agl_m không hợp lệ (NaN/Inf): {recorded_agl_m}")
+    if not math.isfinite(recorded_agl_m) or recorded_agl_m <= 0.0:
+        raise ValueError(f"Độ cao bay recorded_agl_m phải hữu hạn và > 0, nhận được: {recorded_agl_m}")
     if not math.isfinite(cell_size_mm) or cell_size_mm <= 0.0:
         raise ValueError(f"Kích thước tế bào pin cell_size_mm phải hữu hạn và > 0, nhận được: {cell_size_mm}")
 

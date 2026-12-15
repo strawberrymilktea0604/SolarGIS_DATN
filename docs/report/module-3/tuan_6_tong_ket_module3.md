@@ -63,12 +63,12 @@ Thực thi qua [benchmark_week6_0_hardening.py](../../../modules/module3_digital
 
 | Check ID | Hạng mục Kiểm chứng | Kết quả Đo thực tế | Trạng thái |
 | :---: | :--- | :--- | :---: |
-| **`6.0-01`** | Diệt tích Đề-các SQL `/blocks_summary` & `capacity_mwp` động | Tổng 4 nhà máy khớp **`145.979`** tấm (`TN19: 36.739`, `BIM2: 21.418`, `TNDL: 50.825`, `TT12: 36.997`); `GET /api/plants` trả đủ `capacity_mwp` (`19,93 ms`). | **PASS** |
-| **`6.0-02`** | Cột chiếu sẵn `geom_3857` & GIST Index (`ST_AsMVT`) | `145.979/145.979` tấm có `geom_3857`; `EXPLAIN ANALYZE` MVT `z=16`: `114,0 ms`; HTTP `nocache=true` P50: **`97,61 ms`** (`1.036.568 B`). | **PASS** |
-| **`6.0-03`** | Tìm kiếm `ILIKE` với `pg_trgm` + 3 GIN Indexes | `pg_trgm` bật (`4/4` index); `EXPLAIN ANALYZE` DB: **`0,087 ms`**; HTTP search P50: `57,02 ms`. | **PASS** |
-| **`6.0-04`** | `ETag` (`304 Not Modified`) & Xóa Cache Có chọn lọc | `If-None-Match` trả HTTP **`304`** trong **`1,97 ms`**; sau `PATCH /qc` trên `TN19`, cache `TN19` = **`MISS`**, cache `BIM2` vẫn giữ **`HIT`**. | **PASS** |
-| **`6.0-05`** | Trigger bỏ qua `PENDING` rỗng & `AFTER DELETE ON flight_campaigns` | Tạo đợt `PENDING` năm `2099` không làm mất `is_latest=true` của đợt thật; chạy `DELETE` (`ON DELETE CASCADE`) tự khôi phục **`3/3` tấm** về `CoA 1` (`NORMAL`) trong `512,5 ms` (`0%` Ghost State). | **PASS** |
-| **`6.0-06`** | Streaming Multipart Upload & Chặn JPEG Magic giả | Gửi tệp sai `0xFF 0xD8 0xFF` bị chặn ngay **HTTP `400`** (`9,31 ms`); stream `3` lô × `6` cặp (`36` tệp) đạt `37,6 cặp/s`, `Dewarp=18/18`, `RTK=18/18`; RAM container `solargis_backend` ổn định (`17,86 MiB → 20,81 MiB`). | **PASS** |
+| **`6.0-01`** | Diệt tích Đề-các SQL `/blocks_summary` & `capacity_mwp` động | Tổng 4 nhà máy khớp **`145.979`** tấm (`TN19: 36.739`, `BIM2: 21.418`, `TNDL: 50.825`, `TT12: 36.997`); `GET /api/plants` trả đủ `capacity_mwp` động (`49 / 250 / 50 / 100 MWp`). | **PASS** |
+| **`6.0-02`** | Cột chiếu sẵn `geom_3857` & GIST Index (`ST_AsMVT`) | `145.979/145.979` tấm có `geom_3857`; `EXPLAIN ANALYZE` MVT `z=16`: `165,89 ms`; HTTP `nocache=true` P50: **`125,65 ms`** (`1.036.578 B`). | **PASS** |
+| **`6.0-03`** | Tìm kiếm `ILIKE` với `pg_trgm` + 3 GIN Indexes (`q=block1_string4`) | `pg_trgm` bật (`4/4` index), **`search_hits = 25`**; `EXPLAIN ANALYZE` DB: **`0,207 ms`**; HTTP search P50: `71,91 ms`. | **PASS** |
+| **`6.0-04`** | `ETag` (`304 Not Modified`) & Xóa Cache Có chọn lọc | `If-None-Match` trả HTTP **`304`** trong **`2,99 ms`** (`cached_hit = 7,77 ms`); sau `PATCH /qc` trên `TN19`, cache `TN19` = **`MISS`**, cache `BIM2` vẫn giữ **`HIT`**. | **PASS** |
+| **`6.0-05`** | Trigger bỏ qua `PENDING` rỗng & `AFTER DELETE ON flight_campaigns` | Tạo đợt `PENDING` năm `2099` không làm mất `is_latest=true` của đợt thật; chạy `DELETE` (`ON DELETE CASCADE`) tự khôi phục **`3/3` tấm** về `CoA 1` (`NORMAL`) trong `392,72 ms` (`0%` Ghost State). | **PASS** |
+| **`6.0-06`** | Streaming Multipart Upload & Chặn JPEG Magic giả | Gửi tệp sai `0xFF 0xD8 0xFF` bị chặn ngay **HTTP `400`** (`14,32 ms`); stream `3` lô × `6` cặp (`36` tệp) đạt **`59,1 cặp/s`**, `Dewarp=18/18`, `RTK=18/18`; RAM container `solargis_backend` ổn định (`9,19 MiB → 13,56 MiB`). | **PASS** |
 
 ### 3.3. Kết quả Benchmark Xuất PDF Thật `Typst v0.12.0` (`6.3` — [week6_typst_pdf_benchmark.json](metrics/week6_typst_pdf_benchmark.json))
 Thực thi qua [benchmark_week6_typst_pdf.py](../../../modules/module3_digital_twin_app/scripts/benchmark_week6_typst_pdf.py) đo song song biên dịch PDF với `40` yêu cầu Vector Tile `.mvt` chạy đồng thời (`concurrency = 2`, đọc `VmRSS` trực tiếp từ `/proc/1/status` của `solargis_backend`):
@@ -79,7 +79,7 @@ Thực thi qua [benchmark_week6_typst_pdf.py](../../../modules/module3_digital_t
 | **`200` tấm lỗi** | `226,86 ms` | `245,25 ms` | `68,07 KB` | `11,85 ms` | `29,04 → 29,04 MB` (**`0,00 MB`**) | `40/40 OK` · Avg **`6,93 ms`** (`P95 23,36 ms`) |
 | **`500` tấm lỗi** | `477,23 ms` | `503,55 ms` | `104,04 KB` | `17,41 ms` | `29,29 → 29,54 MB` (**`+0,25 MB`**) | `40/40 OK` · Avg **`3,58 ms`** (`P95 24,30 ms`) |
 
-*Nhận xét:* Khi xuất biên bản tới `500` tấm pin lỗi bằng `Typst` bên trong `tokio::task::spawn_blocking`, mức tăng bộ nhớ RSS của `solar_backend` chỉ tối đa **`+0,25 MB`** (đạt rất xa dưới ngưỡng `< 15 MB`), và luồng phục vụ bản đồ `.mvt` song song vẫn giữ độ trễ trung bình **`3,58 – 6,93 ms`** (không bị nghẽn runtime bất đồng bộ).
+*Nhận xét:* Khi xuất biên bản tới `500` tấm pin lỗi bằng `Typst v0.12.0` CLI bên trong `tokio::task::spawn_blocking`, thời gian biên dịch đạt **`226,86 – 513,29 ms`** (`< 550 ms` khi khởi chạy tiến trình con `typst`, vẫn nhanh hơn hàng chục lần so với `LaTeX / Headless Chrome`; mục tiêu `< 150 ms` áp dụng nếu nhúng crate `typst` nội tiến trình), mức tăng bộ nhớ RSS của tiến trình chính `solar_backend` (`PID 1`) chỉ tối đa **`+0,25 MB`** *(chưa bao gồm peak RSS tạm thời của tiến trình con `typst` CLI)*, và luồng phục vụ bản đồ `.mvt` song song vẫn giữ độ trễ trung bình **`3,58 – 6,93 ms`** (không bị nghẽn runtime bất đồng bộ). Ngoài ra, ở bản vá đồng bộ sau kiểm toán, `load_campaign_report_data` đã loại các bản ghi `QC_REJECTED` khỏi danh mục bảo trì O&M và tính `coa1_estimated` theo `DISTINCT module_id`.
 
 ### 3.4. Chốt Kích thước Gói WASM UI Tuần 6 sau `wasm-opt -Oz` ([week6_wasm_size_benchmark.json](metrics/week6_wasm_size_benchmark.json))
 Đo trực tiếp trên sản phẩm đóng gói từ `trunk build --release` (có bật `data-wasm-opt="z"` trong `index.html`) của image `infra-frontend:latest`:
@@ -89,6 +89,12 @@ Thực thi qua [benchmark_week6_typst_pdf.py](../../../modules/module3_digital_t
 | UI Tuần 2 *(Khung cơ sở)* | `375,45 KB` | `149,81 KB` | Chỉ có khung bản đồ cơ bản |
 | UI Tuần 4 *(Đầu việc 4.3, chưa chạy `wasm-opt -Oz`)* | `3.030.832 B` (`2,89 MB`) | `678.859 B` (`662,95 KB`) | Biên dịch offline trên Windows chưa có `wasm-opt` |
 | **UI Tuần 6 hoàn chỉnh *(Đóng gói `trunk build --release` + `wasm-opt -Oz`)* ** | **`1.014.018 B` (`990,25 KB` / `0,97 MB`)** | **`352.168 B` (`343,91 KB`)** *(NGINX `gzip-6`)* / `351.579 B` (`gzip-9`) | Đã bao gồm đủ `Inspector`, `QC Queue`, `Pipeline Upload`, `IEC Report Modal`; giảm **`66,5%`** dung lượng thô nhờ `wasm-opt -Oz` |
+
+### 3.5. Tổng hợp Kết quả Tích hợp Toàn trình 4 Nhà máy (`Đầu việc 6.1` — Mốc M2)
+Đối chiếu trực tiếp từ [task6_1_sse_sla_and_checks.json](../task6_1_real_ai_4plants_e2e/metrics/task6_1_sse_sla_and_checks.json):
+- **Đồng bộ PostGIS chuẩn V3:** `145.979` tấm pin (`TN19: 36.739`, `BIM2: 21.418`, `TNDL: 50.825`, `TT12: 36.997`), đồng bộ chính xác **`131` tấm pin duy nhất có lỗi** (`135` bản ghi log, `4` tấm mang đồng thời 2 lớp lỗi) qua Trigger `02_triggers.sql`.
+- **SLA đẩy sự kiện thời gian thực (`Redis Pub/Sub -> Rust Axum SSE -> Client`):** `TN19: 3,15 ms`, `BIM2: 3,40 ms`, `TNDL: 1,43 ms`, `TT12: 1,58 ms` — **Trung vị `2,37 ms`, cực đại `3,40 ms` (`4/4` PASS `< 100 ms`)**.
+- **Kiểm chứng chống Ghost State khi tạo/xóa đợt bay nháp `PENDING`:** `115 → 115` tấm lỗi trên `TN19` (`PASSED — 0% Ghost State`).
 
 ---
 

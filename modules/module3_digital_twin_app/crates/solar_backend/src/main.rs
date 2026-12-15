@@ -560,11 +560,7 @@ async fn trigger_mock_run_10pairs(
         .execute(&state.db_pool)
         .await
         {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "error": format!("Failed to insert raw_image_pairs: {}", e) })),
-            )
-                .into_response();
+            return AppError::internal("trigger_mock_run_10pairs:insert_raw_pair", e).into_response();
         }
 
         image_pairs_json.push(json!({
@@ -728,7 +724,7 @@ fn build_mvt_tile_response(
     let etag_val = HeaderValue::from_str(etag).unwrap_or_else(|_| HeaderValue::from_static("\"mvt\""));
     let base_headers = [
         (header::CONTENT_TYPE, HeaderValue::from_static("application/vnd.mapbox-vector-tile")),
-        (header::CACHE_CONTROL, HeaderValue::from_static("public, max-age=3600")),
+        (header::CACHE_CONTROL, HeaderValue::from_static("public, max-age=0, must-revalidate")),
         (header::ETAG, etag_val),
         (
             header::HeaderName::from_static("x-tile-cache"),
@@ -1983,33 +1979,63 @@ async fn get_module_detail(
     Path(module_id): Path<String>,
     Query(params): Query<ModuleDetailQuery>,
 ) -> impl IntoResponse {
-    let mod_row = sqlx::query(
-        r#"
-        SELECT
-            m.mvt_id,
-            m.module_id,
-            m.plant_id,
-            p.plant_code,
-            b.block_code,
-            s.string_code,
-            m.row_id,
-            m.pin_index,
-            m.is_distorted_recovered,
-            m.current_health_status,
-            m.current_coa_class,
-            ST_X(ST_Transform(m.centroid_geom, 4326)) AS lon,
-            ST_Y(ST_Transform(m.centroid_geom, 4326)) AS lat
-        FROM solar_modules m
-        JOIN solar_plants p ON p.id = m.plant_id
-        JOIN solar_blocks b ON b.id = m.block_id
-        JOIN solar_strings s ON s.id = m.string_id
-        WHERE m.module_id = $1 OR m.mvt_id::TEXT = $1
-        LIMIT 1
-        "#,
-    )
-    .bind(&module_id)
-    .fetch_optional(&state.db_pool)
-    .await;
+    let mod_row = if let Ok(parsed_mvt_id) = module_id.parse::<i64>() {
+        sqlx::query(
+            r#"
+            SELECT
+                m.mvt_id,
+                m.module_id,
+                m.plant_id,
+                p.plant_code,
+                b.block_code,
+                s.string_code,
+                m.row_id,
+                m.pin_index,
+                m.is_distorted_recovered,
+                m.current_health_status,
+                m.current_coa_class,
+                ST_X(ST_Transform(m.centroid_geom, 4326)) AS lon,
+                ST_Y(ST_Transform(m.centroid_geom, 4326)) AS lat
+            FROM solar_modules m
+            JOIN solar_plants p ON p.id = m.plant_id
+            JOIN solar_blocks b ON b.id = m.block_id
+            JOIN solar_strings s ON s.id = m.string_id
+            WHERE m.mvt_id = $1
+            LIMIT 1
+            "#,
+        )
+        .bind(parsed_mvt_id)
+        .fetch_optional(&state.db_pool)
+        .await
+    } else {
+        sqlx::query(
+            r#"
+            SELECT
+                m.mvt_id,
+                m.module_id,
+                m.plant_id,
+                p.plant_code,
+                b.block_code,
+                s.string_code,
+                m.row_id,
+                m.pin_index,
+                m.is_distorted_recovered,
+                m.current_health_status,
+                m.current_coa_class,
+                ST_X(ST_Transform(m.centroid_geom, 4326)) AS lon,
+                ST_Y(ST_Transform(m.centroid_geom, 4326)) AS lat
+            FROM solar_modules m
+            JOIN solar_plants p ON p.id = m.plant_id
+            JOIN solar_blocks b ON b.id = m.block_id
+            JOIN solar_strings s ON s.id = m.string_id
+            WHERE m.module_id = $1
+            LIMIT 1
+            "#,
+        )
+        .bind(&module_id)
+        .fetch_optional(&state.db_pool)
+        .await
+    };
 
     let mod_rec = match mod_row {
         Ok(Some(r)) => r,
@@ -2458,12 +2484,14 @@ async fn load_campaign_report_data(
     let mut human_confirmed_count: i64 = 0;
     let mut human_corrected_count: i64 = 0;
     let mut qc_rejected_count: i64 = 0;
+    let mut active_faulty_modules = std::collections::HashSet::<String>::new();
     let mut faults = Vec::with_capacity(log_rows.len());
 
     for r in log_rows {
         total_logs += 1;
         let coa: i16 = r.get("iec_coa_class");
         let qc: String = r.get("qc_status");
+        let mod_id: String = r.get("module_id");
         match qc.as_str() {
             "PENDING_QC" => pending_qc_count += 1,
             "HUMAN_CONFIRMED" => human_confirmed_count += 1,
@@ -2471,18 +2499,21 @@ async fn load_campaign_report_data(
             "QC_REJECTED" => qc_rejected_count += 1,
             _ => auto_verified_count += 1,
         }
-        if qc != "QC_REJECTED" {
-            if coa == 3 {
-                coa3_count += 1;
-            } else if coa == 2 {
-                coa2_count += 1;
-            }
+        if qc == "QC_REJECTED" {
+            // Không đưa bản ghi lỗi giả đã bị kỹ sư QC bác bỏ vào danh mục bảo trì O&M
+            continue;
+        }
+        active_faulty_modules.insert(mod_id.clone());
+        if coa == 3 {
+            coa3_count += 1;
+        } else if coa == 2 {
+            coa2_count += 1;
         }
 
         faults.push(report::ReportFaultRow {
             log_id: r.get("log_id"),
             mvt_id: r.get("mvt_id"),
-            module_id: r.get("module_id"),
+            module_id: mod_id,
             block_code: r.get("block_code"),
             string_code: r.get("string_code"),
             row_id: r.get("row_id"),
@@ -2516,7 +2547,7 @@ async fn load_campaign_report_data(
     }
 
     let active_faults = coa2_count + coa3_count;
-    let coa1_estimated = (total_modules - active_faults).max(0);
+    let coa1_estimated = (total_modules - active_faulty_modules.len() as i64).max(0);
     let (human_review_ratio_pct, online_precision_pct) = report::compute_qc_ratios(
         total_modules,
         pending_qc_count,

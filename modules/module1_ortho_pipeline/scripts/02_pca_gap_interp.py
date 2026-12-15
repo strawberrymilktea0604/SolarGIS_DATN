@@ -173,7 +173,7 @@ def is_valid_solar_panel(
         if not aoi_union.contains(Point(c.x, c.y)):
             return False
 
-    # 2. Xác thực tỷ lệ pixel thực sự mang màu tấm pin (>= 68%)
+    # 2. Xác thực tỷ lệ pixel thực sự mang màu tấm pin (>= 45%, MIN_PANEL_PIXEL_RATIO)
     if src is not None and thresholds is not None:
         rgb = read_patch_rgb(src, geom)
         if rgb is None:

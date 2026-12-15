@@ -295,7 +295,7 @@ def check_postgis_geom3857_and_pg_trgm(base_url: str, pg_container: str) -> Dict
     )
     trgm_explain = run_psql(
         pg_container,
-        "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) SELECT module_id FROM solar_modules WHERE module_id ILIKE '%B01%' LIMIT 25;",
+        "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) SELECT module_id FROM solar_modules WHERE module_id ILIKE '%block1_string4%' LIMIT 25;",
     )
 
     mvt_latencies: List[float] = []
@@ -309,7 +309,7 @@ def check_postgis_geom3857_and_pg_trgm(base_url: str, pg_container: str) -> Dict
     search_latencies: List[float] = []
     search_hits = 0
     for _ in range(10):
-        st, _, s_json, ms = http_json(base_url, "GET", "/api/modules/search?plant_key=TN19&q=B01")
+        st, _, s_json, ms = http_json(base_url, "GET", "/api/modules/search?plant_key=TN19&q=block1_string4")
         assert st == 200, f"Search failed ({st})"
         search_latencies.append(ms)
         search_hits = len(s_json.get("items", []))

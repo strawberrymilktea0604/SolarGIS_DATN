@@ -21,8 +21,8 @@ jobs:
       - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
         with:
           workspaces: "modules/module3_digital_twin_app -> target"
-      - name: Cargo Check Workspace
-        run: cargo check --workspace
+      - name: Cargo Test Workspace
+        run: cargo test --workspace
       - name: Cargo Check Leptos WASM Frontend
         run: cargo check -p solar_frontend --target wasm32-unknown-unknown
 

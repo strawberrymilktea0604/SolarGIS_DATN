@@ -553,12 +553,15 @@ def main() -> None:
     df_top12.to_csv(top12_csv, index=False, encoding="utf-8-sig")
 
     all_row = df_tax[df_tax["plant_code"] == "ALL_4PLANTS"].iloc[0].to_dict()
+    df_all_audits = pd.DataFrame([a.to_row() for a in audits]).sort_values(
+        by=["fn_total", "fp_total"], ascending=[False, False]
+    )
     summary_payload = {
         "eval_split": "dataset_ai1_full/test (137 independent tiles)",
         "onnx_weights": str(args.onnx_weights.relative_to(ROOT)),
         "overall_taxonomy": all_row,
         "worst_tile_per_plant": {
-            r["plant_code"]: r for r in df_top12.drop_duplicates(subset=["plant_code"]).to_dict(orient="records")
+            r["plant_code"]: r for r in df_all_audits.drop_duplicates(subset=["plant_code"]).to_dict(orient="records")
         },
     }
     summary_json.write_text(json.dumps(summary_payload, indent=2, ensure_ascii=False), encoding="utf-8")

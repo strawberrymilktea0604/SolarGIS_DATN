@@ -272,6 +272,7 @@ Sau khi Python Worker UPSERT kết quả vào `module_inspection_logs` (kích ho
 
 CREATE EXTENSION IF NOT EXISTS postgis;
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
+CREATE EXTENSION IF NOT EXISTS pg_trgm;
 
 -- -----------------------------------------------------------------------------
 -- Bảng 1: Nhà máy điện mặt trời (solar_plants)
@@ -342,12 +343,15 @@ CREATE TABLE IF NOT EXISTS solar_modules (
     current_coa_class SMALLINT NOT NULL DEFAULT 1
         CHECK (current_coa_class IN (1, 2, 3)),
     centroid_geom GEOMETRY(Point, 32649) NOT NULL,
-    geom GEOMETRY(Polygon, 32649) NOT NULL
+    geom GEOMETRY(Polygon, 32649) NOT NULL,
+    geom_3857 GEOMETRY(Polygon, 3857)
 );
 
 CREATE INDEX IF NOT EXISTS idx_solar_modules_geom ON solar_modules USING GIST (geom);
+CREATE INDEX IF NOT EXISTS idx_solar_modules_geom_3857 ON solar_modules USING GIST (geom_3857);
 CREATE INDEX IF NOT EXISTS idx_solar_modules_centroid ON solar_modules USING GIST (centroid_geom);
 CREATE INDEX IF NOT EXISTS idx_solar_modules_plant_mvt ON solar_modules (plant_id, mvt_id);
+CREATE INDEX IF NOT EXISTS idx_solar_modules_id_trgm ON solar_modules USING GIN (module_id gin_trgm_ops);
 
 -- -----------------------------------------------------------------------------
 -- Bảng 5: Chiến dịch / Đợt bay kiểm tra UAV (flight_campaigns)
@@ -529,7 +533,7 @@ FOR EACH ROW EXECUTE FUNCTION fn_sync_module_health_after_inspection();
 *(Toàn bộ Request/Response DTO được định nghĩa duy nhất 1 lần tại `crates/solar_shared` và import trực tiếp vào cả `solar_backend` lẫn `solar_frontend` biên dịch `wasm32-unknown-unknown`).*
 
 1. **`GET /api/tiles/{plant_id}/{z}/{x}/{y}.mvt`** *(Gọi hàm PostGIS `get_solar_modules_mvt(z, x, y, plant_id)` tại `03_mvt_funcs.sql`)*
-   - Header trả về: `Content-Type: application/vnd.mapbox-vector-tile`, `Cache-Control: public, max-age=3600`.
+   - Header trả về: `Content-Type: application/vnd.mapbox-vector-tile`, `Cache-Control: public, max-age=0, must-revalidate`, `ETag`.
    - Layer name bên trong MVT: `solar_modules_layer`.
    - Top-level Feature ID: `mvt_id` (`uint64`); thuộc tính đi kèm: `mvt_id_prop`, `module_id`, `row_id`, `pin_index`, `is_distorted_recovered`, `current_health_status`, `current_coa_class`.
 2. **`POST /api/campaigns` & `POST /api/campaigns/{campaign_id}/upload`**

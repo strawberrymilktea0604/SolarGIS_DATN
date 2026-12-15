@@ -820,10 +820,23 @@ def upsert_aggregated_faults_to_postgis(
     with conn.cursor() as cur:
         cur.executemany(_UPSERT_INSPECTION_LOG_SQL, params_batch)
 
-        # Kiểm tra đợt bay có phải mới nhất của nhà máy không (khớp logic Trigger 02_triggers.sql)
+        # Kiểm tra đợt bay có phải mới nhất có hiệu lực của nhà máy không (khớp logic Trigger 02_triggers.sql)
         cur.execute(
             """
-            SELECT (c.flight_date = (SELECT MAX(flight_date) FROM flight_campaigns WHERE plant_id = c.plant_id))
+            SELECT (
+                c.status NOT IN ('PENDING', 'FAILED')
+                AND c.id = (
+                    SELECT fc.id
+                    FROM flight_campaigns fc
+                    WHERE fc.plant_id = c.plant_id
+                      AND fc.status NOT IN ('PENDING', 'FAILED')
+                      AND EXISTS (
+                          SELECT 1 FROM module_inspection_logs l2 WHERE l2.campaign_id = fc.id
+                      )
+                    ORDER BY fc.flight_date DESC, fc.created_at DESC
+                    LIMIT 1
+                )
+            )
             FROM flight_campaigns c
             WHERE c.id = %s
             """,
@@ -890,7 +903,23 @@ def reconcile_latest_campaign_solar_modules(
         cur.execute(
             """
             SELECT c.plant_id,
-                   (c.flight_date = (SELECT MAX(flight_date) FROM flight_campaigns WHERE plant_id = c.plant_id))
+                   (
+                       c.status NOT IN ('PENDING', 'FAILED')
+                       AND c.id = (
+                           SELECT fc.id
+                           FROM flight_campaigns fc
+                           WHERE fc.plant_id = c.plant_id
+                             AND fc.status NOT IN ('PENDING', 'FAILED')
+                             AND (
+                                 fc.id = c.id
+                                 OR EXISTS (
+                                     SELECT 1 FROM module_inspection_logs l2 WHERE l2.campaign_id = fc.id
+                                 )
+                             )
+                           ORDER BY fc.flight_date DESC, fc.created_at DESC
+                           LIMIT 1
+                       )
+                   )
             FROM flight_campaigns c
             WHERE c.id = %s
             """,

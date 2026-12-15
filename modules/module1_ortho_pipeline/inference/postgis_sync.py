@@ -462,6 +462,16 @@ def sync_gpkg_to_postgis(
                     JOIN solar_strings s ON s.block_id = b.id AND s.string_code = t.string_code
                     WHERE NOT EXISTS (
                         SELECT 1 FROM solar_modules m WHERE m.module_id = t.module_id
+                    )
+                    AND NOT EXISTS (
+                        SELECT 1
+                        FROM solar_modules m2
+                        WHERE m2.plant_id = p.id
+                          AND ST_DWithin(
+                              m2.centroid_geom,
+                              ST_Centroid(ST_GeometryN(ST_Multi(ST_SetSRID(ST_GeomFromWKB(decode(t.wkb_hex, 'hex')), 32649)), 1)),
+                              0.35
+                          )
                     );
                     """,
                     (code,),

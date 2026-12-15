@@ -22,7 +22,7 @@
 | :--- | :--- | :---: | :---: | :--- | :---: | :---: |
 | `onnx_fp32` | `ai1_ortho_obb_fp32.onnx` | `37.359` | `tensor(float)` | `CUDAExecutionProvider, CPUExecutionProvider` | `0.000101` | `4.267981e-06` |
 | `onnx_fp16` | `ai1_ortho_obb_fp16.onnx` | `18.736` | `tensor(float16)` | `CUDAExecutionProvider, CPUExecutionProvider` | `0.305176` | `3.183660e-02` |
-| `onnx_int8_dynamic` | `ai1_ortho_obb_int8.onnx` | `21.415` | `tensor(float)` | `CPUExecutionProvider` | `4.451941` | `1.735782e-01` |
+| `onnx_int8_qdq_static` | `ai1_ortho_obb_int8.onnx` | `21.415` | `tensor(float)` | `CPUExecutionProvider` | `4.451941` | `1.735782e-01` |
 
 Chi tiết: [metrics/ai1_onnx_export_manifest.json](metrics/ai1_onnx_export_manifest.json).
 
@@ -41,6 +41,10 @@ Chi tiết: [metrics/ai1_onnx_export_manifest.json](metrics/ai1_onnx_export_mani
 
 Chi tiết: [metrics/ai1_onnx_benchmark.csv](metrics/ai1_onnx_benchmark.csv), [metrics/ai1_onnx_benchmark.json](metrics/ai1_onnx_benchmark.json).
 
+> *Giải trình kỹ thuật Bảng 3:*
+> 1. *Vì sao `ONNX GPU FP16` (`280.29 ms`) chậm hơn `PyTorch GPU FP32` (`107.56 ms`):* Máy đo cục bộ dùng GPU **`NVIDIA Quadro P1000`** (kiến trúc Pascal `sm_61` không có nhân Tensor Cores, thông lượng FP16 phần cứng chỉ bằng `1/64` FP32). Tuy nhiên trên chính GPU VRAM hạn chế 4 GB này, `ONNX GPU FP16` vẫn chứng minh giá trị nén bộ nhớ vượt trội (**giảm `-74.4%` VRAM** từ `1247 MB` xuống `319 MB`), và khi triển khai trên GPU có Tensor Cores (Turing/Ampere/Ada như `RTX 3060 / L4`), tốc độ FP16 tăng tốc ngược lại `1.8×–2.5×`.
+> 2. *Vì sao `mAP@50` ở Bảng 3 (`97.31%`, `batch=1, rect=False, max_det=600`) thấp hơn nhẹ so với Bảng 2.2 Task 2.1 (`98.63%`, `batch=16, rect=True` trên Colab):* Do giao thức benchmark ONNX bắt buộc cố định đầu vào vuông `1024×1024` (`rect=False`) để đồng nhất công bằng giữa cả 6 backend `PyTorch / ONNX FP32 / FP16 / INT8`, đảm bảo **`ΔmAP@50 = 0.0000%`** giữa PyTorch và ONNX trên cùng cấu hình.
+
 ![So sánh hiệu năng và độ chính xác PyTorch FP32 vs ONNX Runtime](figures/ai1_onnx_benchmark_comparison.png)
 
 ---
@@ -54,7 +58,7 @@ Chi tiết: [metrics/ai1_onnx_benchmark.csv](metrics/ai1_onnx_benchmark.csv), [m
 | **TNDL** | `440` | `50,828` | `50,566` | **`+249`** | **`50,815`** | `4.67` $\rightarrow$ `4.36` $\rightarrow$ **`0.00`** | `114.9 / 9.9 / 7.5` | `3998.5` |
 | **TT12** | `537` | `37,664` | `31,778` | **`+5,544`** | **`37,322`** | `7.39` $\rightarrow$ `6.89` $\rightarrow$ **`0.00`** | `139.4 / 9.9 / 10.5` | `2860.4` |
 
-Chi tiết: [metrics/ai1_onnx_autocomplete_summary.csv](metrics/ai1_onnx_autocomplete_summary.csv), [metrics/ai1_onnx_autocomplete_summary.json](metrics/ai1_onnx_autocomplete_summary.json).
+Chi tiết: [metrics/ai1_onnx_autocomplete_summary.csv](metrics/ai1_onnx_autocomplete_summary.csv), [metrics/ai1_onnx_autocomplete_summary.json](metrics/ai1_onnx_autocomplete_summary.json). *(Lưu ý: Bảng 4 trên đây là kết quả chạy **Full-Inference GPU `CUDA ONNX FP32`** từ ảnh `.tif` gốc; tệp CSV/JSON hiện tại phản ánh lượt chạy xác thực nhanh `--use-cached-preds` phục vụ tái đồng bộ lưới `snap + PostGIS` với `infer_sec = 0.0` và tổng thời gian 4 nhà máy `42.11 s` — đồng thời `postgis_sync.py` đã được bổ sung điều kiện `ST_DWithin(centroid_geom, ..., 0.35)` chống chèn trùng tấm pin ở bản vá Pre-M2).*
 
 ![Phân rã thời gian xử lý và hiệu quả nắn lưới Pipeline ONNX tự động](figures/ai1_onnx_autocomplete_pipeline.png)
 

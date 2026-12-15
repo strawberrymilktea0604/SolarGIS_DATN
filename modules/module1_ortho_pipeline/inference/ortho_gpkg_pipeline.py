@@ -390,11 +390,19 @@ def _overlaps_existing(
 
 def _build_meta_lookup(gdf_in: gpd.GeoDataFrame) -> Dict[Tuple[str, str], Tuple[str, str]]:
     meta_lookup: Dict[Tuple[str, str], Tuple[str, str]] = {}
-    for _, row in gdf_in.iterrows():
-        b_key = normalize_block_code(str(row["layer"]), str(row["module_id"]))
-        s_key = normalize_string_code(str(row["String_ID"]), str(row["module_id"]))
+    layers = gdf_in["layer"].astype(str).tolist()
+    strings = gdf_in["String_ID"].astype(str).tolist()
+    mod_ids = gdf_in["module_id"].astype(str).tolist()
+    paths = (
+        gdf_in["path"].fillna("").astype(str).tolist()
+        if "path" in gdf_in.columns
+        else [""] * len(gdf_in)
+    )
+    for layer_val, str_val, mod_id, path_val in zip(layers, strings, mod_ids, paths):
+        b_key = normalize_block_code(layer_val, mod_id)
+        s_key = normalize_string_code(str_val, mod_id)
         if (b_key, s_key) not in meta_lookup:
-            meta_lookup[(b_key, s_key)] = (str(row["layer"]), str(row.get("path", "")))
+            meta_lookup[(b_key, s_key)] = (layer_val, path_val)
     return meta_lookup
 
 
