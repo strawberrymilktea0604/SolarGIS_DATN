@@ -4,12 +4,12 @@ use leptos::{
     component, create_rw_signal, event_target_value, expect_context, view, CollectView, IntoView,
     Show, SignalGet, SignalGetUntracked, SignalSet,
 };
-use wasm_bindgen_futures::spawn_local;
+use wasm_bindgen_futures::{spawn_local, JsFuture};
 
 use crate::api;
 use crate::components::icons::{IconFileText, IconPlus, IconSearch, IconSun, IconX};
 use crate::components::primitives::format_vn_int;
-use crate::map_bridge::{fly_to_lng_lat, highlight_module_mvt, SelectedModuleInfo};
+use crate::map_bridge::{fly_to_lng_lat, highlight_module_mvt, sleep_ms, SelectedModuleInfo};
 use crate::state::{AppSignals, ModuleSearchItem, PLANTS_CATALOG};
 
 #[component]
@@ -19,21 +19,34 @@ pub fn TopCommandBar() -> impl IntoView {
     let search_results = create_rw_signal::<Vec<ModuleSearchItem>>(Vec::new());
     let search_loading = create_rw_signal(false);
     let search_open = create_rw_signal(false);
+    let search_epoch = create_rw_signal(0u64);
 
     let on_search_input = move |ev: web_sys::Event| {
         let val = event_target_value(&ev);
         search_query.set(val.clone());
+        let my_epoch = search_epoch.get_untracked().wrapping_add(1);
+        search_epoch.set(my_epoch);
+
         let trimmed = val.trim().to_string();
         if trimmed.len() < 2 {
             search_results.set(Vec::new());
             search_open.set(false);
+            search_loading.set(false);
             return;
         }
         search_open.set(true);
         search_loading.set(true);
         let plant = signals.selected_plant_code.get_untracked();
         spawn_local(async move {
-            match api::search_modules(&plant, &trimmed).await {
+            let _ = JsFuture::from(sleep_ms(250)).await;
+            if search_epoch.get_untracked() != my_epoch {
+                return;
+            }
+            let res = api::search_modules(&plant, &trimmed).await;
+            if search_epoch.get_untracked() != my_epoch {
+                return;
+            }
+            match res {
                 Ok(items) => search_results.set(items),
                 Err(_) => search_results.set(Vec::new()),
             }

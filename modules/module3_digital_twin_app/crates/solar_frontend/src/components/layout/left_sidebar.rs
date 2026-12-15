@@ -17,8 +17,8 @@ use crate::components::primitives::{
     fault_class_vi, format_vn_int, DataRow, EmptyState, KpiCell, SectionHeader, SkeletonPanel,
 };
 use crate::map_bridge::{
-    filter_modules_on_webgl, fly_to_lng_lat, set_module_layers_visibility, set_ortho_layer_opacity,
-    sync_fault_list_to_webgl, SelectedModuleInfo,
+    filter_modules_on_webgl, fly_to_lng_lat, highlight_module_mvt, set_module_layers_visibility,
+    set_ortho_layer_opacity, sync_fault_list_to_webgl, SelectedModuleInfo,
 };
 use crate::state::{find_plant_preset, now_hhmmss, AppSignals, ExplorerTab, SidebarMode, UiAsyncMode};
 
@@ -284,7 +284,15 @@ fn ExplorerPanelBody() -> impl IntoView {
 
         {move || match signals.explorer_tab.get() {
             ExplorerTab::Overview => {
-                let preset = find_plant_preset(&signals.selected_plant_code.get());
+                let plant_code_now = signals.selected_plant_code.get();
+                let preset = find_plant_preset(&plant_code_now);
+                let live_capacity_mwp = signals
+                    .plant_capacity_map
+                    .get()
+                    .into_iter()
+                    .find(|(code, _)| code == &plant_code_now)
+                    .map(|(_, cap)| cap)
+                    .unwrap_or(preset.capacity_mwp);
                 let faults = signals.fault_cache.get();
                 let coa3 = faults.iter().filter(|f| f.iec_coa_class == 3).count();
                 let coa2 = faults.iter().filter(|f| f.iec_coa_class == 2).count();
@@ -304,7 +312,7 @@ fn ExplorerPanelBody() -> impl IntoView {
                     <div class="panel-section">
                         <SectionHeader title="Hồ sơ trạm & Chuẩn hình học" />
                         <DataRow label="Tên nhà máy" value=preset.name />
-                        <DataRow label="Công suất lắp đặt" value=format!("{:.1} MWp", preset.capacity_mwp) />
+                        <DataRow label="Công suất lắp đặt" value=format!("{:.1} MWp", live_capacity_mwp) />
                         <DataRow label="Khóa đồng bộ WebGL" value="mvt_id (int64)" />
                         <DataRow label="Độ trễ sync WebGL" value=format!("{:.2} ms", signals.sync_latency_ms.get()) />
                     </div>
@@ -552,6 +560,60 @@ fn ExplorerPanelBody() -> impl IntoView {
     }
 }
 
+fn file_pair_stem_upper(filename: &str) -> String {
+    let base = filename.rsplit(['/', '\\']).next().unwrap_or(filename);
+    let stem = base
+        .rsplit_once('.')
+        .map(|(s, _)| s)
+        .unwrap_or(base)
+        .to_uppercase();
+    for suffix in ["_W", "_V", "_T", "_IR"] {
+        if let Some(prefix) = stem.strip_suffix(suffix) {
+            return prefix.to_string();
+        }
+    }
+    stem
+}
+
+fn group_files_into_upload_chunks(
+    files: &web_sys::FileList,
+    max_pairs: usize,
+    max_batch_bytes: f64,
+) -> Vec<Vec<web_sys::File>> {
+    let mut pairs_by_stem: std::collections::BTreeMap<String, Vec<web_sys::File>> =
+        std::collections::BTreeMap::new();
+    for i in 0..files.length() {
+        if let Some(f) = files.get(i) {
+            let key = file_pair_stem_upper(&f.name());
+            pairs_by_stem.entry(key).or_default().push(f);
+        }
+    }
+
+    let mut chunks: Vec<Vec<web_sys::File>> = Vec::new();
+    let mut cur_files: Vec<web_sys::File> = Vec::new();
+    let mut cur_pairs: usize = 0;
+    let mut cur_bytes: f64 = 0.0;
+
+    for (_stem, group) in pairs_by_stem {
+        let group_bytes: f64 = group.iter().map(|f| f.size()).sum();
+        let would_exceed = !cur_files.is_empty()
+            && (cur_pairs >= max_pairs || cur_bytes + group_bytes > max_batch_bytes);
+        if would_exceed {
+            chunks.push(std::mem::take(&mut cur_files));
+            cur_pairs = 0;
+            cur_bytes = 0.0;
+        }
+        cur_files.extend(group);
+        cur_pairs += 1;
+        cur_bytes += group_bytes;
+    }
+
+    if !cur_files.is_empty() {
+        chunks.push(cur_files);
+    }
+    chunks
+}
+
 #[component]
 fn PipelinePanelBody() -> impl IntoView {
     let signals = expect_context::<AppSignals>();
@@ -560,7 +622,7 @@ fn PipelinePanelBody() -> impl IntoView {
     let dispatching = create_rw_signal(false);
     let cleaning = create_rw_signal(false);
 
-    // Upload đa luồng cặp ảnh _W.JPG & _T.JPG vào đợt bay đã chọn
+    // Upload đa luồng cặp ảnh _W.JPG & _T.JPG vào đợt bay đã chọn (tự động chia lô 6 cặp / < 48 MB)
     let file_input_ref = create_node_ref::<leptos::html::Input>();
     let strip_id_input = create_rw_signal(String::new());
     let dispatch_after_upload = create_rw_signal(true);
@@ -588,37 +650,90 @@ fn PipelinePanelBody() -> impl IntoView {
             return;
         }
 
+        let chunks = group_files_into_upload_chunks(&files, 6, 48.0 * 1024.0 * 1024.0);
+        if chunks.is_empty() {
+            upload_summary.set(Some("Chưa chọn tệp ảnh hợp lệ nào.".to_string()));
+            return;
+        }
+
         uploading_files.set(true);
         upload_summary.set(None);
         let strip_s = strip_id_input.get_untracked();
         let do_dispatch = dispatch_after_upload.get_untracked();
         let final_strip = is_final_strip.get_untracked();
         let plant = signals.selected_plant_code.get_untracked();
+        let total_chunks = chunks.len();
 
         spawn_local(async move {
-            match api::upload_campaign_images(cid, &strip_s, do_dispatch, final_strip, files).await {
-                Ok(res) => {
-                    if let Ok(list) = api::fetch_campaigns(&plant).await {
-                        signals.campaigns.set(list);
+            let mut total_uploaded = 0usize;
+            let mut total_paired = 0usize;
+            let mut total_elapsed_ms = 0.0f64;
+            let mut total_dewarp = 0usize;
+            let mut total_rtk = 0usize;
+            let mut failed_err: Option<String> = None;
+
+            for (idx, chunk) in chunks.into_iter().enumerate() {
+                upload_summary.set(Some(format!(
+                    "Đang tải lô {}/{} ({} tệp)...",
+                    idx + 1,
+                    total_chunks,
+                    chunk.len()
+                )));
+                let chunk_is_final = final_strip && (idx + 1 == total_chunks);
+                let chunk_strip_id = if total_chunks == 1 {
+                    strip_s.clone()
+                } else if strip_s.trim().is_empty() {
+                    format!("{}_BATCH_{:02}", plant, idx + 1)
+                } else {
+                    format!("{}_{:02}", strip_s.trim(), idx + 1)
+                };
+
+                match api::upload_campaign_images_batch(
+                    cid,
+                    &chunk_strip_id,
+                    do_dispatch,
+                    chunk_is_final,
+                    &chunk,
+                )
+                .await
+                {
+                    Ok(res) => {
+                        total_uploaded += res.uploaded_files;
+                        total_paired += res.paired_count;
+                        total_elapsed_ms += res.elapsed_ms;
+                        total_dewarp += res.dewarp_applied_count;
+                        total_rtk += res.rtk_fixed_count;
                     }
-                    signals.pipeline_processed_pairs.set(0);
-                    signals.pipeline_total_pairs.set(res.paired_count as i32);
-                    let msg = format!(
-                        "Upload {} tệp ({} cặp) trong {:.1}ms ({:.1} cặp/s) · Dewarp={} · RTK Fix={}",
-                        res.uploaded_files,
-                        res.paired_count,
-                        res.elapsed_ms,
-                        res.throughput_pairs_per_sec,
-                        res.dewarp_applied_count,
-                        res.rtk_fixed_count
-                    );
-                    upload_summary.set(Some(msg.clone()));
-                    signals.status_notice.set(Some(msg));
+                    Err(e) => {
+                        failed_err = Some(format!("Lỗi tại lô {}/{}: {}", idx + 1, total_chunks, e));
+                        break;
+                    }
                 }
-                Err(e) => {
-                    upload_summary.set(Some(e.clone()));
-                    signals.status_notice.set(Some(e));
+            }
+
+            if let Some(err_msg) = failed_err {
+                upload_summary.set(Some(err_msg.clone()));
+                signals.status_notice.set(Some(err_msg));
+            } else {
+                if let Ok(list) = api::fetch_campaigns(&plant).await {
+                    signals.campaigns.set(list);
                 }
+                signals.pipeline_processed_pairs.set(0);
+                signals.pipeline_total_pairs.set(total_paired as i32);
+                let secs = (total_elapsed_ms / 1000.0).max(0.001);
+                let throughput = total_paired as f64 / secs;
+                let msg = format!(
+                    "Upload {} tệp ({} cặp, {} lô) trong {:.1}ms ({:.1} cặp/s) · Dewarp={} · RTK Fix={}",
+                    total_uploaded,
+                    total_paired,
+                    total_chunks,
+                    total_elapsed_ms,
+                    throughput,
+                    total_dewarp,
+                    total_rtk
+                );
+                upload_summary.set(Some(msg.clone()));
+                signals.status_notice.set(Some(msg));
             }
             uploading_files.set(false);
         });
@@ -873,44 +988,160 @@ fn PipelinePanelBody() -> impl IntoView {
 fn QcQueuePanelBody() -> impl IntoView {
     let signals = expect_context::<AppSignals>();
 
-    let sorted_items = move || {
-        let mut list = signals.fault_cache.get();
-        // Ưu tiên PENDING_QC lên đầu, sau đó CoA 3 -> CoA 2
-        list.sort_by(|a, b| {
-            let a_p = matches!(a.qc_status, QcStatus::PendingQc) as u8;
-            let b_p = matches!(b.qc_status, QcStatus::PendingQc) as u8;
-            b_p.cmp(&a_p).then_with(|| b.iec_coa_class.cmp(&a.iec_coa_class))
-        });
-        list.truncate(40);
-        list
-    };
-
     view! {
         <div class="panel-section">
-            <SectionHeader title="Đánh giá AI Thực địa (Online QC)" meta="HITL" />
+            <SectionHeader title="Đánh giá AI & Chỉ tiêu CLO2" meta="Mục tiêu < 1,5%" />
             {move || {
-                let all = signals.fault_cache.get();
-                let confirmed = all.iter().filter(|f| matches!(f.qc_status, QcStatus::HumanConfirmed)).count();
-                let corrected = all.iter().filter(|f| matches!(f.qc_status, QcStatus::HumanCorrected)).count();
-                let rejected = all.iter().filter(|f| matches!(f.qc_status, QcStatus::QcRejected)).count();
-                let auto_v = all.iter().filter(|f| matches!(f.qc_status, QcStatus::AutoVerified)).count();
-                let tp = confirmed + auto_v;
-                let denom = tp + rejected;
-                let prec = if denom > 0 { (tp as f64 / denom as f64) * 100.0 } else { 100.0 };
-                view! {
-                    <div class="kpi-grid-2">
-                        <KpiCell label="Đã duyệt / Auto" value=tp.to_string() accent="var(--coa-1)" />
-                        <KpiCell label="Precision thực địa" value=format!("{:.1}%", prec) accent="var(--accent-info)" />
-                        <KpiCell label="Gán lại vị trí" value=corrected.to_string() accent="var(--coa-2)" />
-                        <KpiCell label="Bác bỏ (False Pos)" value=rejected.to_string() accent="var(--coa-3)" />
-                    </div>
+                if let Some(s) = signals.qc_summary.get() {
+                    let ratio_color = if s.human_review_ratio_pct <= 1.5 {
+                        "var(--coa-1)"
+                    } else {
+                        "var(--coa-2)"
+                    };
+                    view! {
+                        <div class="kpi-grid-2">
+                            <KpiCell label="Chờ duyệt (PENDING)" value=s.pending_qc_count.to_string() accent="var(--qc-pending)" />
+                            <KpiCell label="Tỷ lệ cần QC (CLO2)" value=format!("{:.2}%", s.human_review_ratio_pct) accent=ratio_color />
+                            <KpiCell label="Precision thực địa" value=format!("{:.1}%", s.online_precision_pct) accent="var(--accent-info)" />
+                            <KpiCell label="Gán lại / Bác bỏ" value=format!("{} / {}", s.human_corrected_count, s.qc_rejected_count) accent="var(--coa-2)" />
+                        </div>
+                    }.into_view()
+                } else {
+                    let all = signals.fault_cache.get();
+                    let confirmed = all.iter().filter(|f| matches!(f.qc_status, QcStatus::HumanConfirmed)).count();
+                    let corrected = all.iter().filter(|f| matches!(f.qc_status, QcStatus::HumanCorrected)).count();
+                    let rejected = all.iter().filter(|f| matches!(f.qc_status, QcStatus::QcRejected)).count();
+                    let auto_v = all.iter().filter(|f| matches!(f.qc_status, QcStatus::AutoVerified)).count();
+                    let tp = confirmed + auto_v;
+                    let denom = tp + rejected;
+                    let prec = if denom > 0 { (tp as f64 / denom as f64) * 100.0 } else { 100.0 };
+                    view! {
+                        <div class="kpi-grid-2">
+                            <KpiCell label="Đã duyệt / Auto" value=tp.to_string() accent="var(--coa-1)" />
+                            <KpiCell label="Precision thực địa" value=format!("{:.1}%", prec) accent="var(--accent-info)" />
+                            <KpiCell label="Gán lại vị trí" value=corrected.to_string() accent="var(--coa-2)" />
+                            <KpiCell label="Bác bỏ (False Pos)" value=rejected.to_string() accent="var(--coa-3)" />
+                        </div>
+                    }.into_view()
                 }
             }}
+
+            <div style="margin-top: 8px; display: flex; flex-direction: column; gap: 4px;">
+                <label class="kv-row" style="cursor: pointer;">
+                    <span class="kv-key">"Chỉ hiện ca chờ duyệt (PENDING_QC)"</span>
+                    <input
+                        type="checkbox"
+                        prop:checked=move || signals.qc_only_pending.get()
+                        on:change=move |ev| signals.qc_only_pending.set(event_target_checked(&ev))
+                    />
+                </label>
+                <label class="kv-row" style="cursor: pointer;">
+                    <span class="kv-key">"Tự nhảy sang ca PENDING_QC kế tiếp"</span>
+                    <input
+                        type="checkbox"
+                        prop:checked=move || signals.qc_auto_advance.get()
+                        on:change=move |ev| signals.qc_auto_advance.set(event_target_checked(&ev))
+                    />
+                </label>
+            </div>
         </div>
 
         <div class="panel-section">
             {move || {
-                let rows = sorted_items();
+                let only_pending = signals.qc_only_pending.get();
+                let queue_items = signals.qc_queue.get();
+                if !queue_items.is_empty() {
+                    let filtered: Vec<_> = queue_items
+                        .into_iter()
+                        .filter(|x| !only_pending || x.qc_status == "PENDING_QC")
+                        .take(50)
+                        .collect();
+                    let count_meta = format!("{} mục", filtered.len());
+                    if filtered.is_empty() {
+                        return view! {
+                            <SectionHeader title="Danh sách kiểm duyệt QC" meta=count_meta />
+                            <EmptyState
+                                title="Không còn ca PENDING_QC"
+                                description="Toàn bộ các ca bất định đã được kiểm duyệt xong."
+                            />
+                        }.into_view();
+                    }
+                    return view! {
+                        <SectionHeader title="Danh sách kiểm duyệt QC" meta=count_meta />
+                        {filtered.into_iter().map(|item| {
+                            let is_pending = item.qc_status == "PENDING_QC";
+                            let f_label = fault_class_vi(&item.fault_class);
+                            let mod_id = item.module_id.clone();
+                            let block_str = format!("{} · {} · +{:.1}C", item.block_code, item.string_code, item.temp_delta_norm_1000wm2_c);
+                            let coa = item.iec_coa_class;
+                            let qc_short = match item.qc_status.as_str() {
+                                "PENDING_QC" => Some(("qc-badge pending", "QC")),
+                                "HUMAN_CONFIRMED" => Some(("qc-badge verified", "OK")),
+                                "HUMAN_CORRECTED" => Some(("qc-badge corrected", "FIX")),
+                                "QC_REJECTED" => Some(("qc-badge rejected", "REJ")),
+                                _ => None,
+                            };
+                            view! {
+                                <button
+                                    class="filter-row"
+                                    on:click=move |_| {
+                                        fly_to_lng_lat(item.lon, item.lat, 20.0);
+                                        highlight_module_mvt(item.mvt_id as f64);
+                                        signals.selected_module.set(Some(SelectedModuleInfo {
+                                            mvt_id: item.mvt_id,
+                                            module_id: item.module_id.clone(),
+                                            block_code: item.block_code.clone(),
+                                            string_code: item.string_code.clone(),
+                                            row_id: item.row_id,
+                                            pin_index: item.pin_index,
+                                            coa_class: item.iec_coa_class,
+                                            fault_class: item.fault_class.clone(),
+                                            om_priority: item.om_priority.clone(),
+                                            qc_status: item.qc_status.clone(),
+                                            lng: item.lon,
+                                            lat: item.lat,
+                                        }));
+                                    }
+                                >
+                                    <div style="text-align: left; min-width: 0;">
+                                        <div class="text-mono-sm" style="color: var(--text-primary); overflow: hidden; text-overflow: ellipsis;">
+                                            {mod_id}
+                                        </div>
+                                        <div style="font-size: 11px; color: var(--text-muted);">
+                                            {format!("{} · {}", f_label, block_str)}
+                                        </div>
+                                    </div>
+                                    <div style="display: flex; align-items: center; gap: 5px; flex-shrink: 0;">
+                                        {qc_short.map(|(cls, lbl)| view! {
+                                            <span class=cls>{lbl}</span>
+                                        })}
+                                        {(!is_pending && coa >= 2).then(|| view! {
+                                            <span></span>
+                                        })}
+                                        <span
+                                            class="text-mono-sm"
+                                            style=if coa == 3 { "color: var(--coa-3);" } else { "color: var(--coa-2);" }
+                                        >
+                                            {format!("CoA {}", coa)}
+                                        </span>
+                                    </div>
+                                </button>
+                            }
+                        }).collect_view()}
+                    }.into_view();
+                }
+
+                // Fallback sang fault_cache nếu đang xem mẫu nhanh chưa chọn campaign PostGIS
+                let mut rows = signals.fault_cache.get();
+                if only_pending {
+                    rows.retain(|x| matches!(x.qc_status, QcStatus::PendingQc));
+                }
+                rows.sort_by(|a, b| {
+                    let a_p = matches!(a.qc_status, QcStatus::PendingQc) as u8;
+                    let b_p = matches!(b.qc_status, QcStatus::PendingQc) as u8;
+                    b_p.cmp(&a_p).then_with(|| b.iec_coa_class.cmp(&a.iec_coa_class))
+                });
+                rows.truncate(40);
                 let count_meta = format!("{} mục", rows.len());
                 if rows.is_empty() {
                     view! {
@@ -944,6 +1175,7 @@ fn QcQueuePanelBody() -> impl IntoView {
                             <button
                                 class="filter-row"
                                 on:click=move |_| {
+                                    highlight_module_mvt(mvt_id as f64);
                                     signals.selected_module.set(Some(SelectedModuleInfo {
                                         mvt_id,
                                         module_id: format!("{}", mvt_id),

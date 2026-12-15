@@ -1,0 +1,178 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+benchmark_week6_typst_pdf.py — Kiểm thử Đầu việc 6.3 (Tuần 6 - Module 3)
+Đo hiệu năng kết xuất PDF thật bằng Typst (tokio::task::spawn_blocking) tại 50 / 200 / 500 tấm lỗi
+đồng thời kiểm chứng không làm nghẽn luồng phục vụ Vector Tiles (.mvt) chạy song song.
+
+Cách chạy (khi Docker `solargis_backend` và `solargis_postgis` đang bật):
+  python modules/module3_digital_twin_app/scripts/benchmark_week6_typst_pdf.py --url http://127.0.0.1:8080
+"""
+
+import argparse
+import concurrent.futures
+import http.client
+import json
+import subprocess
+import time
+import urllib.parse
+from pathlib import Path
+from typing import Any, Dict, List, Tuple
+
+
+def http_req(
+    base_url: str, method: str, path: str, body: Dict[str, Any] = None
+) -> Tuple[int, Dict[str, str], bytes, float]:
+    parsed = urllib.parse.urlparse(base_url)
+    conn = http.client.HTTPConnection(parsed.hostname, parsed.port or 80, timeout=60)
+    headers = {}
+    payload = None
+    if body is not None:
+        payload = json.dumps(body).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    t0 = time.perf_counter()
+    conn.request(method, path, body=payload, headers=headers)
+    resp = conn.getresponse()
+    raw = resp.read()
+    elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+    resp_headers = {k.lower(): v for k, v in resp.getheaders()}
+    status = resp.status
+    conn.close()
+    return status, resp_headers, raw, elapsed_ms
+
+
+def run_psql(sql: str) -> str:
+    return subprocess.check_output(
+        [
+            "docker",
+            "exec",
+            "solargis_postgis",
+            "psql",
+            "-U",
+            "solargis",
+            "-d",
+            "solargis_db",
+            "-t",
+            "-A",
+            "-c",
+            sql,
+        ],
+        text=True,
+    ).strip()
+
+
+def mvt_spammer(base_url: str, count: int) -> Dict[str, float]:
+    latencies: List[float] = []
+    for _ in range(count):
+        st, _, _, ms = http_req(base_url, "GET", "/api/tiles/TN19/18/210337/122697.mvt")
+        if st == 200:
+            latencies.append(ms)
+    latencies.sort()
+    p95 = latencies[int(len(latencies) * 0.95)] if latencies else 0.0
+    avg = round(sum(latencies) / len(latencies), 2) if latencies else 0.0
+    return {"requests_ok": len(latencies), "avg_ms": avg, "p95_ms": round(p95, 2)}
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--url", default="http://127.0.0.1:8080")
+    args = parser.parse_args()
+
+    results = []
+    for fault_count in (50, 200, 500):
+        st, _, raw, _ = http_req(
+            args.url,
+            "POST",
+            "/api/campaigns",
+            {
+                "plant_code": "TN19",
+                "campaign_name": f"BENCH_TYPST_{fault_count}",
+                "flight_date": "2026-03-01T08:00:00Z",
+                "uav_camera_model": "DJI_ZH20T",
+                "planned_altitude_m": 31.0,
+                "irradiance_wm2": 860.0,
+                "ambient_temp_c": 32.0,
+                "wind_speed_ms": 2.4,
+                "relative_humidity_pct": 68.0,
+                "reflected_temp_c": 5.0,
+                "emissivity": 0.85,
+            },
+        )
+        assert st == 201, f"Create campaign failed: {st} {raw.decode(errors='replace')}"
+        cid = json.loads(raw)["campaign_id"]
+
+        try:
+            run_psql(
+                f"""
+                INSERT INTO module_inspection_logs (
+                    campaign_id, module_id, fault_class, iec_coa_class, om_priority,
+                    confidence, temp_max_c, temp_median_ref_c, temp_delta_measured_c,
+                    temp_delta_norm_1000wm2_c, spatial_iou, centroid_error_cm,
+                    hungarian_margin, qc_status, bbox_thermal_px
+                )
+                SELECT
+                    '{cid}',
+                    m.module_id,
+                    CASE WHEN row_number() OVER (ORDER BY m.mvt_id) % 4 = 0 THEN 'Bypass'
+                         WHEN row_number() OVER (ORDER BY m.mvt_id) % 4 = 1 THEN 'SingleHotSpot'
+                         WHEN row_number() OVER (ORDER BY m.mvt_id) % 4 = 2 THEN 'MultiHotSpot'
+                         ELSE 'ModuleOpenCircuit' END,
+                    CASE WHEN row_number() OVER (ORDER BY m.mvt_id) % 3 = 0 THEN 3 ELSE 2 END,
+                    CASE WHEN row_number() OVER (ORDER BY m.mvt_id) % 3 = 0 THEN 'HIGH' ELSE 'MEDIUM' END,
+                    0.93,
+                    68.5,
+                    45.0,
+                    23.5,
+                    27.3,
+                    0.82,
+                    11.5,
+                    CASE WHEN row_number() OVER (ORDER BY m.mvt_id) <= 3 THEN 0.09 ELSE 0.28 END,
+                    CASE WHEN row_number() OVER (ORDER BY m.mvt_id) <= 3 THEN 'PENDING_QC' ELSE 'AUTO_VERIFIED' END,
+                    '[20, 20, 30, 30]'::jsonb
+                FROM solar_modules m
+                WHERE m.plant_id = 1
+                ORDER BY m.mvt_id ASC
+                LIMIT {fault_count};
+                """
+            )
+
+            # Kiểm tra QC Queue API
+            q_st, _, q_raw, q_ms = http_req(args.url, "GET", f"/api/campaigns/{cid}/qc_queue")
+            assert q_st == 200, f"qc_queue failed: {q_st}"
+            q_json = json.loads(q_raw)
+
+            # Đo Typst PDF đồng thời với luồng MVT (.mvt) chạy song song
+            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+                fut_mvt = pool.submit(mvt_spammer, args.url, 40)
+                pdf_st, pdf_hdr, pdf_bytes, pdf_e2e_ms = http_req(
+                    args.url, "POST", f"/api/campaigns/{cid}/report.pdf"
+                )
+                mvt_stats = fut_mvt.result()
+
+            assert pdf_st == 200, f"PDF compile failed ({pdf_st}): {pdf_bytes.decode(errors='replace')}"
+            assert pdf_bytes.startswith(b"%PDF-"), "Invalid PDF header!"
+
+            compile_ms = float(pdf_hdr.get("x-report-compile-ms", "0") or "0")
+            results.append(
+                {
+                    "fault_count": fault_count,
+                    "typst_compile_ms": compile_ms,
+                    "http_e2e_ms": pdf_e2e_ms,
+                    "pdf_size_kb": round(len(pdf_bytes) / 1024.0, 2),
+                    "qc_queue_ms": q_ms,
+                    "human_review_ratio_pct": q_json["summary"]["human_review_ratio_pct"],
+                    "parallel_mvt_during_pdf": mvt_stats,
+                }
+            )
+        finally:
+            run_psql(f"DELETE FROM module_inspection_logs WHERE campaign_id = '{cid}';")
+            run_psql(f"DELETE FROM flight_campaigns WHERE id = '{cid}';")
+
+    out_path = Path("docs/report/module-3/metrics/week6_typst_pdf_benchmark.json")
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(json.dumps({"typst_benchmarks": results}, indent=2, ensure_ascii=False), encoding="utf-8")
+    print(json.dumps({"typst_benchmarks": results}, indent=2, ensure_ascii=False))
+
+
+if __name__ == "__main__":
+    main()
