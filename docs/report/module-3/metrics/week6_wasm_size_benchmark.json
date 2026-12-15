@@ -1,0 +1,14 @@
+{
+  "measured_at_utc": "2026-12-15T13:52:20+00:00",
+  "source_image": "infra-frontend:latest",
+  "build_command": "trunk build --release (data-wasm-opt=\"z\" in index.html)",
+  "wasm_file": "/usr/share/nginx/html/solar_frontend-e8878fbdb77ce3f3_bg.wasm",
+  "raw_bytes": 1014018,
+  "raw_kb": 990.25,
+  "raw_mb": 0.97,
+  "gzip_level6_bytes": 352168,
+  "gzip_level6_kb": 343.91,
+  "gzip_level9_bytes": 351579,
+  "gzip_level9_kb": 343.34,
+  "note": "NGINX default.conf uses gzip_comp_level 6; Tuần 4 trước wasm-opt -Oz là 3,030,832 B raw / 678,859 B gzip."
+}

@@ -1,4 +1,4 @@
-# BÁO CÁO TỔNG KẾT KỸ THUẬT TUẦN 6 — MODULE 3 (`14/12/2026` – `20/12/2026`)
+# BÁO CÁO TỔNG KẾT KỸ THUẬT TUẦN 6 — MODULE 3 (`21/12/2026` – `27/12/2026`)
 ## ĐỀ TÀI: HỆ THỐNG BẢN SAO SỐ (DIGITAL TWIN) VÀ TRÍ TUỆ NHÂN TẠO ĐA LUỒNG TRONG GIÁM SÁT, ĐỊNH VỊ KHUYẾT TẬT NHÀ MÁY ĐIỆN MẶT TRỜI TỪ DỮ LIỆU UAV
 
 - **Trường / Khoa / Bộ môn:** Trường Đại học Xây dựng Hà Nội (HUCE) — Khoa Công nghệ Thông tin — Bộ môn Khoa học Máy tính
@@ -48,14 +48,47 @@
 
 ---
 
-## 3. KẾT QUẢ KIỂM THỬ BIÊN DỊCH & UNIT TESTS OFFLINE (`14/12/2026`)
+## 3. KẾT QUẢ KIỂM THỬ OFFLINE & ĐO THỰC NGHIỆM LIVE TRÊN DOCKER (`14/12/2026` – `15/12/2026`)
 
-Do cụm container Docker đang trong quá trình dựng lại image Python AI Worker (`Dockerfile.worker`), toàn bộ phần kiểm thử tĩnh, kiểm thử đơn vị (Unit Test) và biên dịch chéo WASM đã được xác minh trực tiếp offline bằng `cargo --offline` với bộ biên dịch MSVC `14.29.30133`:
+### 3.1. Kiểm thử Biên dịch & Unit Tests Offline (`cargo test --offline`)
+Toàn bộ kiểm thử đơn vị (Unit Test) và biên dịch chéo WASM đã được xác minh trực tiếp offline bằng `cargo --offline` với bộ biên dịch MSVC `14.29.30133`:
 
 | Lệnh kiểm thử đã thực thi | Phạm vi xác minh | Kết quả quan sát thực tế | Trạng thái |
 | :--- | :--- | :--- | :---: |
 | `cargo test -p solar_backend --offline` | - 4 unit test Đầu việc `6.3` (`test_compute_qc_ratios_clo2_target`, `test_sanitize_crop_subpath_blocks_traversal`, `test_build_campaign_csv_has_bom_and_escaping`, `test_temp_dir_guard_cleans_up`)<br>- 4 unit test Đầu việc `6.0` (`jpeg_magic_validation_rejects_non_jpeg_headers`, `mvt_etag_is_deterministic_and_matches_if_none_match`, `selective_tile_cache_invalidation_preserves_other_plants`, `app_error_internal_never_leaks_sql_details`) | `running 8 tests`<br>`8 passed; 0 failed; 0 ignored`<br>Exit code: **`0`** (`0.00s` thực thi test) | **PASS `8/8`** |
 | `cargo check -p solar_frontend --target wasm32-unknown-unknown --offline` | Kiểm tra kiểu, an toàn bất biến FFI `wasm-bindgen`, Leptos `0.6` signals & toàn bộ chỉnh sửa `state.rs`, `api.rs`, `main.rs`, `left_sidebar.rs`, `inspector_drawer.rs`, `top_command_bar.rs`, `map_bridge.rs` | `Finished dev profile [unoptimized + debuginfo] target(s) in 5.63s`<br>Exit code: **`0`** (Không có lỗi biên dịch) | **PASS `0` lỗi** |
+
+### 3.2. Kết quả Benchmark Đầu việc `6.0` (`week6_0_hardening_benchmark.json` — `6/6` Checks PASS)
+Thực thi qua [benchmark_week6_0_hardening.py](../../../modules/module3_digital_twin_app/scripts/benchmark_week6_0_hardening.py) trên cụm container `solargis_postgis`, `solargis_redis`, `solargis_backend` (lưu tại [week6_0_hardening_benchmark.json](metrics/week6_0_hardening_benchmark.json) và [week6_0_hardening_benchmark.csv](metrics/week6_0_hardening_benchmark.csv)):
+
+| Check ID | Hạng mục Kiểm chứng | Kết quả Đo thực tế | Trạng thái |
+| :---: | :--- | :--- | :---: |
+| **`6.0-01`** | Diệt tích Đề-các SQL `/blocks_summary` & `capacity_mwp` động | Tổng 4 nhà máy khớp **`145.979`** tấm (`TN19: 36.739`, `BIM2: 21.418`, `TNDL: 50.825`, `TT12: 36.997`); `GET /api/plants` trả đủ `capacity_mwp` (`19,93 ms`). | **PASS** |
+| **`6.0-02`** | Cột chiếu sẵn `geom_3857` & GIST Index (`ST_AsMVT`) | `145.979/145.979` tấm có `geom_3857`; `EXPLAIN ANALYZE` MVT `z=16`: `114,0 ms`; HTTP `nocache=true` P50: **`97,61 ms`** (`1.036.568 B`). | **PASS** |
+| **`6.0-03`** | Tìm kiếm `ILIKE` với `pg_trgm` + 3 GIN Indexes | `pg_trgm` bật (`4/4` index); `EXPLAIN ANALYZE` DB: **`0,087 ms`**; HTTP search P50: `57,02 ms`. | **PASS** |
+| **`6.0-04`** | `ETag` (`304 Not Modified`) & Xóa Cache Có chọn lọc | `If-None-Match` trả HTTP **`304`** trong **`1,97 ms`**; sau `PATCH /qc` trên `TN19`, cache `TN19` = **`MISS`**, cache `BIM2` vẫn giữ **`HIT`**. | **PASS** |
+| **`6.0-05`** | Trigger bỏ qua `PENDING` rỗng & `AFTER DELETE ON flight_campaigns` | Tạo đợt `PENDING` năm `2099` không làm mất `is_latest=true` của đợt thật; chạy `DELETE` (`ON DELETE CASCADE`) tự khôi phục **`3/3` tấm** về `CoA 1` (`NORMAL`) trong `512,5 ms` (`0%` Ghost State). | **PASS** |
+| **`6.0-06`** | Streaming Multipart Upload & Chặn JPEG Magic giả | Gửi tệp sai `0xFF 0xD8 0xFF` bị chặn ngay **HTTP `400`** (`9,31 ms`); stream `3` lô × `6` cặp (`36` tệp) đạt `37,6 cặp/s`, `Dewarp=18/18`, `RTK=18/18`; RAM container `solargis_backend` ổn định (`17,86 MiB → 20,81 MiB`). | **PASS** |
+
+### 3.3. Kết quả Benchmark Xuất PDF Thật `Typst v0.12.0` (`6.3` — [week6_typst_pdf_benchmark.json](metrics/week6_typst_pdf_benchmark.json))
+Thực thi qua [benchmark_week6_typst_pdf.py](../../../modules/module3_digital_twin_app/scripts/benchmark_week6_typst_pdf.py) đo song song biên dịch PDF với `40` yêu cầu Vector Tile `.mvt` chạy đồng thời (`concurrency = 2`, đọc `VmRSS` trực tiếp từ `/proc/1/status` của `solargis_backend`):
+
+| Quy mô lỗi trong đợt bay | `Typst` Compile (`ms`) | HTTP E2E (`ms`) | Dung lượng PDF (`KB`) | `GET /qc_queue` (`ms`) | RSS RAM Backend (`Before → After`, `Delta`) | Luồng `.mvt` song song (`40` req) |
+| :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`50` tấm lỗi** | `513,29 ms` *(lượt đầu)* | `525,17 ms` | `51,15 KB` | `23,08 ms` | `28,79 → 28,91 MB` (**`+0,12 MB`**) | `40/40 OK` · Avg **`6,82 ms`** (`P95 26,74 ms`) |
+| **`200` tấm lỗi** | `226,86 ms` | `245,25 ms` | `68,07 KB` | `11,85 ms` | `29,04 → 29,04 MB` (**`0,00 MB`**) | `40/40 OK` · Avg **`6,93 ms`** (`P95 23,36 ms`) |
+| **`500` tấm lỗi** | `477,23 ms` | `503,55 ms` | `104,04 KB` | `17,41 ms` | `29,29 → 29,54 MB` (**`+0,25 MB`**) | `40/40 OK` · Avg **`3,58 ms`** (`P95 24,30 ms`) |
+
+*Nhận xét:* Khi xuất biên bản tới `500` tấm pin lỗi bằng `Typst` bên trong `tokio::task::spawn_blocking`, mức tăng bộ nhớ RSS của `solar_backend` chỉ tối đa **`+0,25 MB`** (đạt rất xa dưới ngưỡng `< 15 MB`), và luồng phục vụ bản đồ `.mvt` song song vẫn giữ độ trễ trung bình **`3,58 – 6,93 ms`** (không bị nghẽn runtime bất đồng bộ).
+
+### 3.4. Chốt Kích thước Gói WASM UI Tuần 6 sau `wasm-opt -Oz` ([week6_wasm_size_benchmark.json](metrics/week6_wasm_size_benchmark.json))
+Đo trực tiếp trên sản phẩm đóng gói từ `trunk build --release` (có bật `data-wasm-opt="z"` trong `index.html`) của image `infra-frontend:latest`:
+
+| Phiên bản UI | Raw `.wasm` | Nén truyền tải `gzip` | Ghi chú đối chiếu |
+| :--- | :---: | :---: | :--- |
+| UI Tuần 2 *(Khung cơ sở)* | `375,45 KB` | `149,81 KB` | Chỉ có khung bản đồ cơ bản |
+| UI Tuần 4 *(Đầu việc 4.3, chưa chạy `wasm-opt -Oz`)* | `3.030.832 B` (`2,89 MB`) | `678.859 B` (`662,95 KB`) | Biên dịch offline trên Windows chưa có `wasm-opt` |
+| **UI Tuần 6 hoàn chỉnh *(Đóng gói `trunk build --release` + `wasm-opt -Oz`)* ** | **`1.014.018 B` (`990,25 KB` / `0,97 MB`)** | **`352.168 B` (`343,91 KB`)** *(NGINX `gzip-6`)* / `351.579 B` (`gzip-9`) | Đã bao gồm đủ `Inspector`, `QC Queue`, `Pipeline Upload`, `IEC Report Modal`; giảm **`66,5%`** dung lượng thô nhờ `wasm-opt -Oz` |
 
 ---
 
