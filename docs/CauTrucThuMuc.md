@@ -44,17 +44,39 @@ solargis-digital-twin-rust/
 
 │   └── report/                  # Báo cáo thực nghiệm từng đầu việc & Bản thảo ĐATN
 
-│       ├── task1_2_pca_gap_interp/                # Minh chứng TV1: Nội suy PCA khóa hướng hàng
+│       ├── task1_1_audit_4plants.csv              # Bảng kiểm kê thông số kỹ thuật gốc 4 trang trại Ninh Thuận
 
-│       ├── task1_3_ortho_tiles/                   # Minh chứng TV1: Cắt tile 1024x1024 & PMTiles
+│       ├── module-1/                              # Hồ sơ thực nghiệm Module 1 (TV1: Tuần 1 -> Tuần 6)
 
-│       ├── task1_4_rgb_split_dewarp/              # Minh chứng TV2: Spatial Split 15m & Khử méo DewarpData
+│       │   ├── task1_2_pca_gap_interp/            # Minh chứng TV1: Nội suy PCA khóa hướng hàng + DBSCAN
+
+│       │   ├── task1_3_ortho_tiles/               # Minh chứng TV1: Cắt tile 1024x1024 & PMTiles (--exclude -z 15-21)
+
+│       │   ├── task2_1_ai1_ortho_obb/             # Minh chứng TV1: Khảo sát 4 họ & Train AI 1 (YOLO11s-OBB V3)
+
+│       │   ├── task3_1_spatial_index/             # Minh chứng TV1: Suy luận cửa sổ trượt & Benchmark spatial_grid_index
+
+│       │   ├── task4_1_topological_snapping_mass_spring/ # Minh chứng TV1: Nắn lưới tô-pô, Mass-Spring CG & Kiểm toán 4.1B
+
+│       │   ├── task5_1_onnx_pipeline/             # Minh chứng TV1: Xuất ONNX FP32/FP16/INT8 & Pipeline .gpkg -> PostGIS
+
+│       │   └── task6_1_6_2_end_to_end_and_cross_audit/   # Minh chứng TV1: Toàn trình 4 trạm M2, Quang học IEC 5x5 & Failure Cases
+
+│       ├── task1_4_rgb_split_dewarp/              # Minh chứng TV2: Spatial Split 15m & Khử méo DewarpData (P=K)
 
 │       ├── task1_5_thermal_sdk_iec/               # Minh chứng TV2: DJI Thermal SDK & Chuẩn hóa 4 lớp IEC
 
 │       ├── task2_2_ai2a_rgb_panel/                # Minh chứng TV2: Khảo sát 4 họ & Train AI 2A (RGB OBB)
 
 │       ├── task2_3_ai2b_thermal_fault/            # Minh chứng TV2: Khảo sát 4 họ & Train AI 2B (4 lớp nhiệt)
+
+│       ├── task3_2_dual_sensor_align/             # Minh chứng TV2: Đồng đăng ký RGB-Nhiệt đa độ cao & đa cảm biến
+
+│       ├── task4_2_strip_homography/              # Minh chứng TV2: Bidirectional Strip Homography + Hartley DLT
+
+│       ├── task4_2b_methodology_patch/            # Minh chứng TV2: Kiểm toán Val -> Strict Test & Benchmark công bố
+
+│       ├── task5_2_hungarian_multiview_sync/      # Minh chứng TV2: Hungarian hai ngưỡng, Multi-View & Worker 3 giai đoạn
 
 │       └── module-3/                              # Báo cáo kiểm thử tải & tiến độ Module 3 (Rust/PostGIS)
 
@@ -71,6 +93,8 @@ solargis-digital-twin-rust/
 │   ├── Dockerfile.backend       # Multi-stage Build Rust Axum + trình biên dịch Typst PDF (non-root appuser)
 
 │   ├── Dockerfile.worker        # Build Python AI Worker (--platform=linux/amd64 + DJI SDK, non-root worker)
+
+│   ├── check_sync_artifacts.py  # Kiểm tra & đồng bộ .env, DJI SDK, 4 bộ .gpkg/.pmtiles & trọng số .pt/.onnx
 
 │   ├── nginx/
 
@@ -114,7 +138,9 @@ solargis-digital-twin-rust/
 
 │       │   └── mass\_spring.py   # Elastic Mass-Spring Regularization (mass\_spring\_refine)
 
-│       └── tests/
+│       ├── benchmarks/          # Kịch bản đo độ phức tạp cKDTree (5.000 truy vấn) & Sparse CG vs Dense
+
+│       └── tests/               # Kiểm thử hợp đồng API, chuẩn hóa mã Block/String & nắn lưới 4 nhà máy
 
 │
 
@@ -126,17 +152,57 @@ solargis-digital-twin-rust/
 
 │   │   ├── scripts/
 
-│   │   │   ├── 01\_audit\_4plants.py      # Kiểm kê thông số kỹ thuật 4 trang trại
+│   │   │   ├── 01\_audit\_4plants.py                    # Kiểm kê thông số kỹ thuật 4 trang trại
 
-│   │   │   ├── 02\_pca\_gap\_interp.py     # Nội suy vùng pin méo theo PCA khóa hướng từng hàng
+│   │   │   ├── 02\_pca\_gap\_interp.py                   # Nội suy vùng pin méo theo PCA khóa hướng từng hàng + DBSCAN
 
-│   │   │   ├── 03\_tile\_slicer.py        # Cắt ảnh 1024x1024 \& SeamlineShift Augmentation
+│   │   │   ├── 03\_tile\_slicer.py                      # Cắt ảnh 1024x1024 \& SeamlineShift Augmentation
 
-│   │   │   └── 04\_build\_pmtiles.sh      # Chạy gdal2tiles --xyz --exclude -z 15-21 -> .pmtiles
+│   │   │   ├── 04\_build\_pmtiles.sh                    # Chạy gdal2tiles --xyz --exclude -z 15-21 -> .pmtiles
 
-│   │   ├── training/                    # Khảo sát 4 họ mô hình \& Train AI 1 (Ortho-OBB)
+│   │   │   ├── 05\_generate\_week1\_reports.py           # Sinh biểu đồ & báo cáo nghiệm thu Tuần 1
 
-│   │   └── inference/                   # Suy luận cửa sổ trượt + xuất ONNX
+│   │   │   ├── 06\_generate\_week2\_report.py            # Sinh biểu đồ & báo cáo khảo sát AI 1 Tuần 2
+
+│   │   │   ├── 07\_week4\_topological\_snapping.py       # Nắn lưới tô-pô & đo Collinearity RMS 4 trang trại
+
+│   │   │   ├── 08\_week4\_methodology\_audit\_4\_1b.py    # Kiểm toán Strict Test, đồng bộ 145.979 tấm & nén PMTiles
+
+│   │   │   ├── 09\_export\_ai1\_onnx.py                  # Xuất & kiểm chứng đồ thị AI 1 sang ONNX (FP32/FP16/INT8 QDQ)
+
+│   │   │   ├── 10\_benchmark\_ai1\_onnx.py               # Benchmark PyTorch vs ONNX Runtime trên GPU & CPU Laptop
+
+│   │   │   ├── 11\_run\_ai1\_onnx\_gpkg\_pipeline.py      # Chạy Pipeline ONNX hoàn thiện .gpkg & đồng bộ PostGIS
+
+│   │   │   ├── 12\_generate\_week5\_report.py            # Sinh biểu đồ & báo cáo Đầu việc 5.1
+
+│   │   │   ├── 13\_week6\_cross\_altitude\_sensor\_audit.py # Khảo sát quang học IEC 5x5 px/cell & đa cảm biến 4 nhà máy
+
+│   │   │   ├── 14\_week6\_failure\_cases\_analysis.py     # Phân tích định lượng & Gallery Worst-case Failure Cases AI 1
+
+│   │   │   ├── 15\_week6\_e2e\_4plants\_m2\_benchmark.py  # Đo End-to-End Throughput & SLA toàn trình 4 nhà máy (Mốc M2)
+
+│   │   │   ├── 16\_generate\_week6\_report.py            # Tổng hợp báo cáo nghiệm thu Đầu việc 6.1 & 6.2
+
+│   │   │   └── QGIS/                                  # Tập lệnh tiện ích PyQGIS tạo lưới, mã module\_id & aoi\_boundary
+
+│   │   ├── training/                                  # Chuẩn bị dữ liệu & Notebook khảo sát 4 họ / Train Full AI 1 V3
+
+│   │   ├── inference/                                 # Suy luận cửa sổ trượt, thuần ONNX Runtime, hoàn thiện .gpkg & PostGIS Sync
+
+│   │   │   ├── sliding\_window\_infer.py
+
+│   │   │   ├── onnx\_obb\_infer.py
+
+│   │   │   ├── ortho\_gpkg\_pipeline.py
+
+│   │   │   └── postgis\_sync.py
+
+│   │   ├── worker/                                    # Worker lắng nghe hàng đợi queue:solargis:ortho\_jobs
+
+│   │   │   └── ortho\_redis\_worker.py
+
+│   │   └── tests/                                     # Unit tests ONNX Pipeline, PostGIS Sync, Worker & Kiểm định Tuần 6
 
 │   │
 
@@ -210,7 +276,9 @@ solargis-digital-twin-rust/
 
 │   └── artifacts/               # Trọng số .pt, .onnx, .pmtiles & log train (ignored - lưu trên Drive/Releases)
 
-│       ├── weights/module2/     # Trọng số production AI 2A & AI 2B (.pt) nạp cho AI Worker
+│       ├── weights/module1/     # Trọng số production AI 1 (.pt & .onnx FP32/FP16/INT8) cho Pipeline Ortho
+
+│       ├── weights/module2/     # Trọng số production AI 2A & AI 2B (.pt & .onnx) nạp cho AI Worker
 
 │       └── training\_runs/       # Lịch sử chạy & checkpoint trung gian từ Colab (runs\_week2, ...)
 

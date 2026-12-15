@@ -102,8 +102,34 @@ def deduplicate_input_gdf(
     return cleaned
 
 
-def overlaps_existing(cand_geom, tree: STRtree, geoms_array, extra_geoms: list) -> bool:
-    """Kiểm tra chồng lấn > 15% diện tích hoặc trùng tâm < 0.35m với toàn bộ tấm gốc và tấm mới sinh."""
+class _SpatialHashIndex:
+    """Lưới băm không gian 2D O(1) thay cho quét tuyến tính O(K^2) trên plant_new_geoms."""
+
+    def __init__(self, cell_size_m: float = 4.0) -> None:
+        self.cell_size_m = float(cell_size_m)
+        self._buckets: dict[tuple[int, int], list] = {}
+
+    def _cell_key(self, x: float, y: float) -> tuple[int, int]:
+        return int(np.floor(x / self.cell_size_m)), int(np.floor(y / self.cell_size_m))
+
+    def add(self, poly) -> None:
+        c = poly.centroid
+        self._buckets.setdefault(self._cell_key(c.x, c.y), []).append(poly)
+
+    def query_nearby(self, poly) -> list:
+        c = poly.centroid
+        gx, gy = self._cell_key(c.x, c.y)
+        nearby: list = []
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                bucket = self._buckets.get((gx + dx, gy + dy))
+                if bucket:
+                    nearby.extend(bucket)
+        return nearby
+
+
+def overlaps_existing(cand_geom, tree: STRtree, geoms_array, extra_geoms) -> bool:
+    """Kiểm tra chồng lấn > 15% diện tích hoặc trùng tâm < 0.35m bằng STRtree + Lưới băm O(1)."""
     cand_area = cand_geom.area
     if cand_area <= 1e-6:
         return True
@@ -118,15 +144,19 @@ def overlaps_existing(cand_geom, tree: STRtree, geoms_array, extra_geoms: list) 
         if (inter_area / cand_area) > MAX_OVERLAP_RATIO:
             return True
 
-    # 2. Kiểm tra với toàn bộ tấm vừa nội suy cấp toàn nhà máy (plant_new_geoms)
-    if extra_geoms:
-        hit_idxs = np.flatnonzero(shapely.intersects(cand_geom, extra_geoms))
-        for idx in hit_idxs:
-            prev_geom = extra_geoms[int(idx)]
-            if cand_c.distance(prev_geom.centroid) < MIN_CENTROID_DIST_M:
-                return True
-            if (cand_geom.intersection(prev_geom).area / cand_area) > MAX_OVERLAP_RATIO:
-                return True
+    # 2. Kiểm tra với toàn bộ tấm vừa nội suy cấp toàn nhà máy qua Lưới băm O(1)
+    nearby_extra = (
+        extra_geoms.query_nearby(cand_geom)
+        if isinstance(extra_geoms, _SpatialHashIndex)
+        else extra_geoms
+    )
+    for prev_geom in nearby_extra:
+        if not cand_geom.intersects(prev_geom):
+            continue
+        if cand_c.distance(prev_geom.centroid) < MIN_CENTROID_DIST_M:
+            return True
+        if (cand_geom.intersection(prev_geom).area / cand_area) > MAX_OVERLAP_RATIO:
+            return True
 
     return False
 
@@ -306,7 +336,7 @@ def _fill_in_row_gap(
             ctx["rejected_raster"] += 1
             continue
 
-        ctx["plant_new_geoms"].append(cand_geom)
+        ctx["plant_new_geoms"].add(cand_geom)
         new_u = float(base_row["_u"] + (gap / (n_missing + 1)) * k)
         new_rec = {
             "geom": cand_geom,
@@ -480,7 +510,7 @@ def _extend_single_row_direction(
         if not is_valid_solar_panel(cand_geom, ctx["src"], ctx["thresholds"], ctx["aoi_union"]):
             break  # Đụng đất trống / đường đi / biên AOI -> dừng ngay
 
-        ctx["plant_new_geoms"].append(cand_geom)
+        ctx["plant_new_geoms"].add(cand_geom)
         new_rec = {
             "geom": cand_geom,
             "ID_Pin": max(1, int(anchor_row["ID_Pin"]) + direction * step),
@@ -689,7 +719,7 @@ def process_plant(plant_code: str, gpkg_in: str, gpkg_out: str) -> dict | None:
         "src": src,
         "thresholds": thresholds,
         "aoi_union": aoi_union,
-        "plant_new_geoms": [],
+        "plant_new_geoms": _SpatialHashIndex(cell_size_m=4.0),
         "in_row_recovered": [],
         "cross_row_recovered": [],
         "rejected_overlap": 0,
