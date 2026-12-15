@@ -410,6 +410,8 @@ fn build_cors_layer() -> CorsLayer {
                 header::ACCEPT_RANGES,
                 header::ETAG,
                 header::CONTENT_DISPOSITION,
+                header::HeaderName::from_static("x-report-compile-ms"),
+                header::HeaderName::from_static("x-report-fault-count"),
             ])
     }
 }
