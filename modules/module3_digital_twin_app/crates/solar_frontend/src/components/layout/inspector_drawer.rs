@@ -17,7 +17,7 @@ use crate::components::primitives::{
 };
 use crate::map_bridge::{
     clear_selected_module_highlight, copy_text_to_clipboard, filter_modules_on_webgl,
-    fly_to_lng_lat, upsert_single_module_state, SelectedModuleInfo,
+    fly_to_lng_lat, highlight_module_mvt, upsert_single_module_state, SelectedModuleInfo,
 };
 use crate::state::{
     fault_class_from_str, AffectedModuleState, AppSignals, InspectionHistoryItem,
@@ -145,11 +145,17 @@ fn spawn_module_detail_fetch(
     lookup_key: String,
     camp_opt: Option<uuid::Uuid>,
 ) {
+    let req_epoch = signals.module_detail_epoch.get_untracked().wrapping_add(1);
+    signals.module_detail_epoch.set(req_epoch);
     signals.module_detail_loading.set(true);
     signals.module_detail_error.set(None);
 
     spawn_local(async move {
-        match api::fetch_module_detail(&lookup_key, camp_opt).await {
+        let res = api::fetch_module_detail(&lookup_key, camp_opt).await;
+        if signals.module_detail_epoch.get_untracked() != req_epoch {
+            return;
+        }
+        match res {
             Ok(detail) => {
                 let note = detail
                     .inspection
@@ -297,6 +303,7 @@ pub fn RightInspectorDrawer() -> impl IntoView {
             },
         };
         let mod_id_now = detail.module.module_id.clone();
+        let insp_campaign_id = insp.campaign_id;
         let camp_opt = signals.selected_campaign_id.get_untracked();
 
         spawn_local(async move {
@@ -308,6 +315,40 @@ pub fn RightInspectorDrawer() -> impl IntoView {
                     if let Ok(fresh) = api::fetch_module_detail(&mod_id_now, camp_opt).await {
                         signals.module_detail.set(Some(fresh));
                     }
+
+                    // Làm mới hàng đợi QC & tự nhảy sang ca PENDING_QC kế tiếp nếu bật
+                    if let Ok(q) = api::fetch_qc_queue(insp_campaign_id).await {
+                        signals.qc_summary.set(Some(q.summary));
+                        let next_pending = if signals.qc_auto_advance.get_untracked() {
+                            q.items
+                                .iter()
+                                .find(|it| it.qc_status == "PENDING_QC" && it.log_id != log_id)
+                                .cloned()
+                        } else {
+                            None
+                        };
+                        signals.qc_queue.set(q.items);
+
+                        if let Some(next_item) = next_pending {
+                            fly_to_lng_lat(next_item.lon, next_item.lat, 20.0);
+                            highlight_module_mvt(next_item.mvt_id as f64);
+                            signals.selected_module.set(Some(SelectedModuleInfo {
+                                mvt_id: next_item.mvt_id,
+                                module_id: next_item.module_id,
+                                block_code: next_item.block_code,
+                                string_code: next_item.string_code,
+                                row_id: next_item.row_id,
+                                pin_index: next_item.pin_index,
+                                coa_class: next_item.iec_coa_class,
+                                fault_class: next_item.fault_class,
+                                om_priority: next_item.om_priority,
+                                qc_status: next_item.qc_status,
+                                lng: next_item.lon,
+                                lat: next_item.lat,
+                            }));
+                        }
+                    }
+
                     show_reassign_input.set(false);
                     qc_feedback.set(Some(format!(
                         "Đã lưu QC & đồng bộ {} tấm pin lên WebGL.",
