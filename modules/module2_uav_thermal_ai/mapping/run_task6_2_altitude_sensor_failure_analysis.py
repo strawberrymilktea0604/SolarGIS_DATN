@@ -153,14 +153,21 @@ def downsample_celsius_map_for_altitude(
     target_alt_m: float,
     source_alt_m: float = 31.0,
 ) -> Tuple[np.ndarray, float]:
-    """Trả về ma trận nhiệt độ trên đúng lưới IFOV đã giảm độ phân giải và tỷ lệ scale."""
+    """
+    Trả về ma trận nhiệt độ trên đúng lưới IFOV đã giảm độ phân giải và tỷ lệ scale.
+    Áp dụng làm mịn Gaussian PSF quang học tỷ lệ theo độ phóng đại IFOV trước khi cv2.INTER_AREA
+    để loại bỏ nhiễu pha lưới pixel rời rạc và đảm bảo suy giảm Spot-Size Effect đơn điệu vật lý.
+    """
     if target_alt_m <= source_alt_m + 1e-6:
         return temp_map_31m.astype(np.float32), 1.0
     h, w = temp_map_31m.shape[:2]
-    scale = float(source_alt_m) / float(target_alt_m)
+    ratio = float(target_alt_m) / float(source_alt_m)
+    scale = 1.0 / ratio
+    sigma = 0.45 * math.sqrt(max(ratio * ratio - 1.0, 0.01))
+    blurred = cv2.GaussianBlur(temp_map_31m.astype(np.float32), (0, 0), sigmaX=sigma, sigmaY=sigma)
     small_w = max(8, int(round(w * scale)))
     small_h = max(8, int(round(h * scale)))
-    down = cv2.resize(temp_map_31m.astype(np.float32), (small_w, small_h), interpolation=cv2.INTER_AREA)
+    down = cv2.resize(blurred, (small_w, small_h), interpolation=cv2.INTER_AREA)
     return down, scale
 
 
@@ -183,14 +190,27 @@ def run_spot_size_effect_experiment(
     best_visual_example: Optional[Dict[str, Any]] = None
     best_visual_delta = -1.0
 
-    cand_imgs = sorted(THERMAL_TEST_IMG_DIR.glob("ThuanNam19__31M__*.jpg"))
+    # Gom toàn bộ ảnh gốc TN19 31M (loại ảnh tăng cường *_cpaug/*_agcaug) trên cả test/valid/train
+    # để có mẫu lớn gồm đầy đủ cả các ca SingleHotSpot nghiêm trọng CoA 3 (> 20°C).
+    ai2b_root = THERMAL_TEST_IMG_DIR.parents[1]
+    cand_pairs: List[Tuple[Path, Path]] = []
+    seen_stems: set[str] = set()
+    for split_name in ("test", "valid", "train"):
+        img_dir = ai2b_root / split_name / "images"
+        lbl_dir = ai2b_root / split_name / "labels"
+        if not img_dir.exists():
+            continue
+        for p in sorted(img_dir.glob("ThuanNam19__31M__*.jpg")):
+            if "_cpaug" in p.stem or "_agcaug" in p.stem or p.stem in seen_stems:
+                continue
+            seen_stems.add(p.stem)
+            cand_pairs.append((p, lbl_dir / f"{p.stem}.txt"))
     used_imgs = 0
     env = ThermalEnvParams(recorded_agl_m=31.0, emissivity=0.85, relative_humidity_pct=70.0, reflected_temp_c=5.0)
 
-    for img_p in cand_imgs:
+    for img_p, lbl_p in cand_pairs:
         if used_imgs >= max_31m_samples:
             break
-        lbl_p = THERMAL_TEST_LBL_DIR / f"{img_p.stem}.txt"
         anns = parse_yolo_obb_label_file(lbl_p)
         if not anns:
             continue
@@ -338,7 +358,7 @@ def build_altitude_correlation_table(spot_rows: List[Dict[str, Any]]) -> List[Di
             "strip_median_2d_cm": None,
             "strip_p95_2d_cm": None,
             "strip_mean_iou": None,
-            "ai1_ortho_map50_pct": 99.50,
+            "ai1_ortho_map50_pct": 98.63,
         },
     ]
 

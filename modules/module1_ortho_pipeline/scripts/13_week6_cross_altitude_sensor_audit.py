@@ -37,6 +37,7 @@ FIGURES_DIR = REPORT_DIR / "figures"
 
 CELL_SIZE_CM = 15.6
 IEC_MIN_PX_PER_CELL = 5.0
+TURNAROUND_EFFICIENCY = 0.85  # Hệ số hiệu dụng quay đầu hai đầu dải bay (thống nhất với Module 2 Task 6.2)
 
 THERMAL_CAMERA_SPECS: Dict[str, Dict[str, float]] = {
     "DJI_ZH20T": {
@@ -106,7 +107,7 @@ def compute_thermal_optics(
 
     swath_w_m = spec["sensor_w"] * (gsd_cm / 100.0)
     eff_spacing_m = swath_w_m * (1.0 - spec["sidelap"])
-    survey_ha_hr = (eff_spacing_m * spec["flight_speed_ms"] * 3600.0) / 10000.0
+    survey_ha_hr = (eff_spacing_m * spec["flight_speed_ms"] * 3600.0 / 10000.0) * TURNAROUND_EFFICIENCY
 
     if px_per_cell >= 5.0:
         risk = "LOW (Đạt chuẩn cấp Cell >= 5x5)"
@@ -134,7 +135,7 @@ def compute_ortho_survey_rate_ha_hr(camera_model: str) -> Dict[str, float]:
     gsd_m = spec["gsd_cm_px"] / 100.0
     swath_w_m = spec["sensor_w"] * gsd_m
     eff_spacing_m = swath_w_m * (1.0 - spec["sidelap"])
-    rate_ha_hr = (eff_spacing_m * spec["flight_speed_ms"] * 3600.0) / 10000.0
+    rate_ha_hr = (eff_spacing_m * spec["flight_speed_ms"] * 3600.0 / 10000.0) * TURNAROUND_EFFICIENCY
     px_per_cell_rgb = CELL_SIZE_CM / spec["gsd_cm_px"]
     return {
         "gsd_rgb_cm_px": round(spec["gsd_cm_px"], 3),

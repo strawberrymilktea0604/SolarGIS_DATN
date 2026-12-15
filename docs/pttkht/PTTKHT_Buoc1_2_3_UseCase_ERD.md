@@ -87,7 +87,7 @@
 - **Luồng sự kiện chính:**
   1. Kỹ sư bấm nút *"Xuất Biên bản Bảo trì PDF"* (`POST /api/campaigns/{campaign_id}/report.pdf`).
   2. Backend Rust `Axum` truy vấn thông tin chiến dịch bay, thông số môi trường ($G_{\text{POA}}, \varepsilon = 0,85$, độ ẩm, nhiệt độ phản xạ) và danh sách các tấm pin lỗi (`CoA 2 / CoA 3`, `om_priority`, $\Delta T_{\text{measured}}, \Delta T_{\text{norm}}$).
-  3. Backend gọi trình biên dịch `Typst` bên trong `tokio::task::spawn_blocking` (tránh chặn luồng async Tokio) để kết xuất tệp PDF chuẩn in ấn tiếng Việt trong `< 150 ms` và trả về trình duyệt.
+  3. Backend gọi trình biên dịch `Typst v0.12.0` CLI bên trong `tokio::task::spawn_blocking` (tránh chặn luồng async Tokio) để kết xuất tệp PDF chuẩn in ấn tiếng Việt trong `227–513 ms` (`< 550 ms` CLI; `< 150 ms` khi nhúng crate nội tiến trình) và trả về trình duyệt.
 
 ---
 
