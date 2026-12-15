@@ -1,0 +1,49 @@
+# Git & CI metadata
+.git
+.github
+
+# Secrets & local environment files (tuyệt đối không nhúng vào Docker image)
+.env
+.env.*
+!.env.example
+
+# Heavy datasets, GIS tiles, weights & training outputs (mount qua Docker volume khi chạy)
+data/
+runs/
+runs_*/
+weights_final/
+wandb/
+mlruns/
+**/*.tif
+**/*.tiff
+**/*.pmtiles
+**/*.mbtiles
+**/*.gpkg
+**/*.pt
+**/*.pth
+**/*.onnx
+
+# Documentation, prototypes & analysis outputs
+docs/
+propotypes/
+graphify-out/
+
+# Local build & cache directories
+**/target/
+**/dist/
+**/.stage/
+**/__pycache__/
+**/*.py[cod]
+**/*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+**/node_modules/
+
+# IDE & OS files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
