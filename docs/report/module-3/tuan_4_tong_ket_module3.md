@@ -4,96 +4,95 @@
 - **Trường / Khoa / Bộ môn:** Trường Đại học Xây dựng Hà Nội (HUCE) — Khoa Công nghệ Thông tin — Bộ môn Khoa học Máy tính
 - **Học phần:** Đồ án tốt nghiệp Khoa học Máy tính (`7724162` – `14` tín chỉ)
 - **Phân hệ phụ trách:** **Module 3 (Tỷ trọng `34%` — Thành viên 3)**
-- **Phạm vi báo cáo:** Hoàn thành **Đầu việc 4.3** (*API Quản lý Chiến dịch Bay đủ 4 tham số IEC TS 62446-3 & Luồng Upload Đa luồng Rust Axum*) và **Đầu việc 5.3** (*Giao diện Chẩn đoán Chi tiết từng `module_id` & Chuyển đổi Lịch sử Đợt bay Không bị "Bóng ma Trạng thái"*), cùng kiểm thử thực nghiệm trên `PostGIS 16-3.4`, `Redis 7`, `Rust Axum` (Release) và `Leptos WASM + MapLibre WebGL`.
+- **Phạm vi báo cáo Tuần 4:** Hoàn thành toàn bộ **Đầu việc 4.3** (*API Quản lý Chiến dịch Bay đủ 4 tham số môi trường chuẩn IEC TS 62446-3 & Luồng Upload Đa luồng + Bóc tách DJI XMP trong Rust `Axum`*), đồng bộ tệp [PTTKHT_Buoc1_2_3_UseCase_ERD.md](../../pttkht/PTTKHT_Buoc1_2_3_UseCase_ERD.md) (chuẩn hóa Bước 3), đo kích thước `.wasm` Release và thực hiện bộ **đối chứng thực nghiệm `4.3B`** (`Rust Axum` vs `Python FastAPI`, `PostGIS ST_AsMVT` vs `MongoDB 2dsphere`).
+- **Liên kết báo cáo kế tiếp:** Phần giao diện chẩn đoán `RightInspectorDrawer` và kiến trúc chuyển đổi lịch sử không Ghost State được tách riêng tại [tuan_5_tong_ket_module3.md](tuan_5_tong_ket_module3.md).
 
 ---
 
-## 1. TỔNG QUAN CÁC HẠNG MỤC ĐÃ HOÀN THÀNH
+## 1. TỔNG QUAN CÁC HẠNG MỤC ĐÃ HOÀN THÀNH TRONG TUẦN 4
 
-| Mã hạng mục | Hạng mục công việc | Tệp mã nguồn đã hoàn thiện trong Repo | Trạng thái |
+| Mã hạng mục | Hạng mục công việc | Tệp mã nguồn / Hồ sơ trong Repo | Trạng thái |
 | :---: | :--- | :--- | :---: |
-| **`4.3A`** | **API Quản lý Chiến dịch Bay (`POST /api/campaigns`, `GET /api/plants/:key/campaigns`, `DELETE .../empty`):** Lưu đủ 4 tham số hiệu chỉnh bức xạ của **DJI Thermal SDK (`dirp`)** (`emissivity`, `reflected_temp_c`, `relative_humidity_pct`, `ambient_temp_c`), bức xạ $G_{\text{POA}}$, tốc độ gió, tính `gsd_thermal_cm`, cảnh báo `low_irradiance_warning` khi $G_{\text{POA}} < 600\text{ W/m}^2$ và kiểm tra độ phân giải chuẩn cell $\ge 5 \times 5\text{ px/cell}$ trên giao diện. | - [solar_backend/src/main.rs](../../../modules/module3_digital_twin_app/crates/solar_backend/src/main.rs)<br>- [campaign_modal.rs](../../../modules/module3_digital_twin_app/crates/solar_frontend/src/components/layout/campaign_modal.rs)<br>- [gsd_iec_badge.rs](../../../modules/module3_digital_twin_app/crates/solar_frontend/src/components/domain/gsd_iec_badge.rs) | **Hoàn thành 100%** |
-| **`4.3B`** | **Luồng Upload Đa luồng Rust `Axum` (`POST /api/campaigns/:id/upload`):** Nhận Multipart lên tới `512 MB`, xử lý ghi tệp & bóc tách **DJI XMP** bất đồng bộ qua `Tokio Semaphore(16)` (`RelativeAltitude`, `LRFTargetDistance`, `GimbalYawDegree`, `GimbalPitchDegree`, `RtkFlag`, `DewarpFlag`, `DewarpData`), tự ghép cặp `_W.JPG` & `_T.JPG` theo `strip_sequence_idx`, ghi `raw_image_pairs` trong 1 Transaction PostGIS (`WGS84 -> EPSG:32649`) và đẩy Job dải bay chuẩn `DATA_CONTRACT.md §4.2` sang Redis Queue. | - [solar_backend/src/main.rs](../../../modules/module3_digital_twin_app/crates/solar_backend/src/main.rs)<br>- [left_sidebar.rs](../../../modules/module3_digital_twin_app/crates/solar_frontend/src/components/layout/left_sidebar.rs)<br>- [api.rs](../../../modules/module3_digital_twin_app/crates/solar_frontend/src/api.rs) | **Hoàn thành 100%** |
-| **`5.3A`** | **Giao diện Chẩn đoán Chi tiết (`RightInspectorDrawer`) & Hậu kiểm QC (`PATCH /api/inspections/:log_id/qc`):** Trình bày 5 phần thông tin cho từng `module_id` (Định vị & IEC CoA badge, Dual-Crop Thermal IR vs RGB + `bbox_thermal_px`, Đo lường $\Delta T_{\text{measured}}$ / $\Delta T_{\text{norm}}$, Chỉ số hình học AI `Spatial IoU` / `Centroid Error` / `Hungarian Margin` / `Anchoring Mode`, và Quy trình QC `HumanConfirmed / HumanCorrected / QcRejected` cập nhật tức thì qua `upsert_single_module_state`). Bổ sung theo dõi diễn tiến $\Delta(\Delta T_{\text{norm}})$ và bảng **Online QC Precision**. | - [inspector_drawer.rs](../../../modules/module3_digital_twin_app/crates/solar_frontend/src/components/layout/inspector_drawer.rs)<br>- [dual_crop_viewer.rs](../../../modules/module3_digital_twin_app/crates/solar_frontend/src/components/domain/dual_crop_viewer.rs)<br>- [coa_badge.rs](../../../modules/module3_digital_twin_app/crates/solar_frontend/src/components/domain/coa_badge.rs) | **Hoàn thành 100%** |
-| **`5.3B`** | **Chuyển đổi Lịch sử Đợt bay Không Bị "Bóng ma Trạng thái" & Bộ lọc WASM Issue #6213:** Triệt tiêu 100% Ghost State bằng `map.removeFeatureState({ source: 'solargis-mvt', sourceLayer: 'solar_modules_layer' })`, cô lập biểu thức tô màu & viền giữa `is_latest=true` (`coalesce(feature-state, get(current_coa_class), 1)`) với `is_latest=false` (`coalesce(feature-state, 1)`), và lọc tuyến tính `Vec<f64>` trong RAM WASM trước khi truyền `['in', ['id'], ['literal', ...]]` (và `['!', ['in', ['id'], ...]]` cho riêng `CoA 1`). | - [maplibre_bridge.js](../../../modules/module3_digital_twin_app/crates/solar_frontend/js/maplibre_bridge.js)<br>- [map_bridge.rs](../../../modules/module3_digital_twin_app/crates/solar_frontend/src/map_bridge.rs)<br>- [map_hud_overlays.rs](../../../modules/module3_digital_twin_app/crates/solar_frontend/src/components/layout/map_hud_overlays.rs) | **Hoàn thành 100%** |
+| **`4.3A`** | **API Quản lý Chiến dịch Bay (`POST /api/campaigns`, `GET /api/plants/:key/campaigns`, `DELETE .../empty`) & Giao diện Nhập Tham số IEC:** Lưu đầy đủ 4 tham số hiệu chỉnh bức xạ của `DJI Thermal SDK (dirp)` (`emissivity`, `reflected_temp_c`, `relative_humidity_pct`, `ambient_temp_c`) cùng `irradiance_wm2`, `wind_speed_ms`, `uav_camera_model`, `planned_altitude_m`; tính tự động `gsd_rgb_cm`, `gsd_thermal_cm`; bật cờ cảnh báo `low_irradiance_warning` khi $G_{\text{POA}} < 600\text{ W/m}^2$ và cảnh báo mật độ `< 5 × 5 px/cell` trên modal. | - [solar_backend/src/main.rs](../../../modules/module3_digital_twin_app/crates/solar_backend/src/main.rs)<br>- [campaign_modal.rs](../../../modules/module3_digital_twin_app/crates/solar_frontend/src/components/layout/campaign_modal.rs)<br>- [gsd_iec_badge.rs](../../../modules/module3_digital_twin_app/crates/solar_frontend/src/components/domain/gsd_iec_badge.rs) | **Hoàn thành `100%`** |
+| **`4.3B`** | **Luồng Upload Đa luồng `Axum + Tokio` (`POST /api/campaigns/:id/upload`) & Khớp nối `REAL_AI`:** Tiếp nhận Multipart tới `512 MB`; bóc tách `<x:xmpmeta>` + JPEG SOF (`extract_jpeg_dimensions`) song song qua `Tokio Semaphore(16)`; quy đổi tâm quang học OpenCV (`cx_opencv`, `cy_opencv`); ghép cặp tất định `_W/_V` & `_T/_IR` theo `BTreeMap`; ghi nguyên tử `raw_image_pairs` trong 1 PostgreSQL Transaction (`WGS84 → EPSG:32649`); đẩy Job `is_final_strip` sang Redis Queue; gắn route `/data/crops` & lắng nghe `pubsub:solargis:ortho_events`. | - [solar_backend/src/main.rs](../../../modules/module3_digital_twin_app/crates/solar_backend/src/main.rs)<br>- [left_sidebar.rs](../../../modules/module3_digital_twin_app/crates/solar_frontend/src/components/layout/left_sidebar.rs)<br>- [api.rs](../../../modules/module3_digital_twin_app/crates/solar_frontend/src/api.rs) | **Hoàn thành `100%`** |
+| **`4.3C`** | **Chuẩn hóa Hồ sơ Bước 3 PTTKHT & Đối chứng Công nghệ Backend / CSDL Không gian:** Hoàn thiện **Bảng Phân tích Quan hệ Thực thể (`1:N`)**, **Từ điển Dữ liệu 7 Bảng PostGIS**, **Bảng Khảo sát Tầng 1 Công bố Quốc tế (`TechEmpower / OGC MVT v2.1 / Typst`)**, và chạy kịch bản đo đối chứng trực tiếp `Rust Axum` vs `FastAPI` + `PostGIS ST_AsMVT` vs `MongoDB 2dsphere` + `WASM Release size`. | - [PTTKHT_Buoc1_2_3_UseCase_ERD.md](../../pttkht/PTTKHT_Buoc1_2_3_UseCase_ERD.md)<br>- [benchmark_week4_upload_and_history.py](../../../modules/module3_digital_twin_app/scripts/benchmark_week4_upload_and_history.py)<br>- [benchmark_week4_3b_comparisons.py](../../../modules/module3_digital_twin_app/scripts/benchmark_week4_3b_comparisons.py)<br>- [week4_3b_comparison_benchmark.json](metrics/week4_3b_comparison_benchmark.json) | **Hoàn thành `100%`** |
 
 ---
 
-## 2. GIẢI THÍCH CÁCH MODULE 3 VÀ HAI TASK TUẦN 4 ÁP DỤNG HIỆU QUẢ KIẾN THỨC TRÍ TUỆ NHÂN TẠO
+## 2. ĐÓNG GÓP KHOA HỌC MÁY TÍNH & KỸ THUẬT HỆ THỐNG AI (TUẦN 4)
 
-Khi đánh giá đóng góp Khoa học Máy tính của **Module 3** bên cạnh các mô hình học sâu ở Module 1–2, 2 task tuần 4 trực tiếp giải quyết bài toán **AI Systems / MLOps & Human-in-the-Loop AI** — giúp các mô hình AI vận hành đáng tin cậy ở quy mô `145.979` tấm pin:
+Trong bối cảnh ĐATN, **Đầu việc 4.3** không dừng ở CRUD biểu mẫu mà giải quyết hai bài toán cốt lõi của **AI Systems / MLOps** cho chuỗi xử lý Module 2:
 
-1. **Kiểm soát chất lượng dữ liệu đầu vào theo ràng buộc vật lý (*Physics-Informed Data Validation / Chống GIGO*):**
-   - AI 2B suy luận trên trường nhiệt bức xạ tuyệt đối từ `DJI Thermal SDK (dirp)`. Khi API `POST /api/campaigns` khóa đủ 4 tham số vật lý (`emissivity`, `reflected_temp_c`, `relative_humidity_pct`, `ambient_temp_c`), kiểm định ngưỡng bức xạ $G_{\text{POA}} \ge 600\text{ W/m}^2$ (`low_irradiance_warning`) và độ phân giải GSD $\ge 5 \times 5\text{ px/cell}$, tầng Backend + Frontend đóng vai trò **cổng kiểm định vật lý trước suy luận (Pre-Inference Quality Gate)** nhằm ngăn hiện tượng *Domain Shift* và suy giảm tỷ số tín hiệu trên nhiễu (SNR) làm sai lệch phân hạng `CoA 1 / 2 / 3`.
-2. **Điều phối suy luận AI bất đồng bộ theo cấu trúc dải bay (*Strip-Aware Producer–Consumer AI Serving*):**
-   - Thuật toán **Bidirectional Strip Homography** và **Multi-View Deduplication** ở Module 2 đòi hỏi nhận trọn chuỗi ảnh liên tiếp trong cùng một dải bay `strip_id` kèm metadata cảm biến EXIF/XMP (`Recorded AGL`, `LRF Target Distance`, `Gimbal Yaw/Pitch`, `RTK Flag`, `DewarpData`).
-   - Luồng Upload đa luồng bằng `Tokio Semaphore` trong Rust Axum tách bạch hoàn toàn tầng I/O chịu tải cao khỏi tầng suy luận GPU/Python Worker, gom nhóm theo dải bay và chuyển tiếp qua Redis Queue, giúp hệ thống không nghẽn HTTP khi tải hàng trăm cặp ảnh cùng lúc.
-3. **Trí tuệ nhân tạo có khả năng giải thích (*Explainable AI — XAI*) & Sàng lọc độ bất định (*Uncertainty Triage*):**
-   - Trong môi trường công nghiệp có rủi ro an toàn (`CoA 3`), kỹ sư O&M cần bằng chứng đối chứng chứ không chỉ nhãn dự đoán hộp đen. `RightInspectorDrawer` hiển thị song song **Dual-Crop Thermal IR + RGB** (loại trừ báo động giả do bóng râm, phân chim, lá cây) cùng các thước đo độ bất định của chuỗi AI: `confidence`, `spatial_iou`, `centroid_error_cm`, `hungarian_margin`, `anchoring_mode`, và `observation_count`. Các ca có biên quyết định thấp được định tuyến vào hàng đợi **`PENDING_QC`**.
-4. **Học chủ động có con người tham gia (*Human-in-the-Loop — HITL*) & Theo dõi suy thoái theo thời gian (*Temporal AI Consistency*):**
-   - Thao tác `HUMAN_CONFIRMED`, `HUMAN_CORRECTED` (`corrected_module_id`), và `QC_REJECTED` không chỉ cập nhật tức thì WebGL qua Trigger PostGIS mà còn tính trực tiếp **Precision thực địa (Online QC Eval)** và tích lũy tập nhãn chuẩn (*Hard Negatives* & lỗi lệch gán cột) cho vòng tái huấn luyện AI.
-   - Cơ chế chuyển đổi lịch sử không Ghost State kết hợp tính tự động độ chênh $\Delta(\Delta T_{\text{norm}})$ giữa 2 đợt bay gần nhất giúp theo dõi xu hướng leo thang suy thoái nhiệt trên từng `module_id` qua thời gian.
+1. **Cổng Kiểm định Vật lý Trước Suy luận (*Physics-Informed Pre-Inference Gate / Chống GIGO*):**
+   - Bộ giải mã bức xạ nhiệt `DJI Thermal SDK (dirp)` yêu cầu 4 tham số hiệu chỉnh vật lý chính xác theo từng lần bay để tránh sai số đo nhiệt độ tuyệt đối ($T_{\max}, T_{\text{ref}}$):
+     - Độ phát xạ mặt kính trước pin (`emissivity`, mặc định `0.85`, kẹp an toàn `[0.10, 1.00]`).
+     - Nhiệt độ phản xạ nền trời (`reflected_temp_c`, mặc định `5.0°C`).
+     - Độ ẩm tương đối (`relative_humidity_pct`, mặc định `70.0%`, kẹp `[20.0, 100.0]`).
+     - Nhiệt độ môi trường (`ambient_temp_c`, mặc định `32.0°C`).
+   - Song song với tham số bức xạ, thành phần [gsd_iec_badge.rs](../../../modules/module3_digital_twin_app/crates/solar_frontend/src/components/domain/gsd_iec_badge.rs) và Backend `create_campaign` đóng vai trò **cổng kiểm định điều kiện thu nhận chuẩn IEC TS 62446-3:2017 (Phụ lục A.1)**:
+     - Kiểm tra bức xạ mặt phẳng giàn pin $G_{\text{POA}} \ge 600\text{ W/m}^2$ (`low_irradiance_warning = irradiance_wm2 < 600.0`) nhằm hạn chế suy giảm tỷ số tín hiệu trên nhiễu (SNR) và khuếch đại sai số khi quy đổi $\Delta T_{\text{norm}}$ về $1.000\text{ W/m}^2$.
+     - Kiểm tra mật độ điểm ảnh trên tế bào quang điện tiêu chuẩn $15,6 \times 15,6\text{ cm}$ phải đạt $\ge 5 \times 5\text{ px/cell}$ (khuyến nghị trần độ cao $\le 35\text{m}$ với `DJI_ZH20T` và $\le 23\text{m}$ với `DJI_M2EA`).
 
----
-
-## 3. KIẾN TRÚC KỸ THUẬT CHI TIẾT CỦA HAI TASK
-
-### 3.1. Đầu việc 4.3 — Luồng Upload Đa luồng & Bóc tách DJI XMP trong Rust `Axum`
-1. **Đọc đồng thời Multipart & Bóc tách XMP (`parse_dji_xmp_metadata`):**
-   - Từng tệp tải lên được đưa vào `tokio::spawn` giới hạn bởi `Arc<tokio::sync::Semaphore::new(16)>`, vừa ghi bất đồng bộ xuống `{UPLOAD_DIR}/{plant_code}/{campaign_id}/`, vừa quét vùng header `<x:xmpmeta>` (`<= 256 KB` đầu tệp) để trích trực tiếp `RelativeAltitude`, `LRFTargetDistance`, `GimbalYawDegree`, `GimbalPitchDegree`, `RtkFlag`, `DewarpFlag`, `DewarpData` (`fx, fy, cx_opencv, cy_opencv, k1, k2, p1, p2, k3`), và `GpsLatitude/GpsLongitude`.
-2. **Ghép cặp tự động & Lưu nguyên tử vào PostGIS:**
-   - Chuẩn hóa tên gốc (`_W`/`_V` là RGB, `_T`/`_IR` là Thermal) trong `BTreeMap` để đánh số `strip_sequence_idx = 1..=N` có thứ tự tất định.
-   - Toàn bộ các cặp ảnh được ghi trong **1 PostgreSQL Transaction**, tự động quy đổi tọa độ `WGS84 (4326)` $\rightarrow$ `UTM Zone 49N (32649)` bằng `ST_Transform(ST_SetSRID(ST_MakePoint(lon, lat), 4326), 32649)` và trả về `gps_x_utm, gps_y_utm` để đóng gói JSON Job đẩy vào Redis `queue:solargis:strip_inspection_jobs`.
-
-### 3.2. Đầu việc 5.3 — Chống "Bóng ma Trạng thái" & Bộ lọc WASM Tuyến tính
-1. **Cô lập 3 lớp khi chuyển đổi đợt bay lịch sử (`apply_campaign_fault_states`):**
-   - **Lớp 1 (Xóa sạch `feature-state` cũ):** Gọi `mapInstance.removeFeatureState({ source: 'solargis-mvt', sourceLayer: 'solar_modules_layer' })` và làm rỗng tập `activeFeatureStateIds`, sau đó khôi phục riêng khóa `selected` nếu người dùng đang mở Inspector.
-   - **Lớp 2 (Phân tách biểu thức tô màu & viền `effectiveCoaExpression`):**
-     - Khi `is_latest == true`: dùng `["coalesce", ["feature-state", "coa_class"], ["get", "current_coa_class"], 1]`.
-     - Khi `is_latest == false` (đợt bay lịch sử): dùng `["coalesce", ["feature-state", "coa_class"], 1]` để mọi tấm pin khỏe mạnh tại đợt bay cũ luôn nhận `1` (`CoA 1`), tuyệt đối không bị lộ màu lỗi của đợt mới nhất trong `.mvt`.
-   - **Lớp 3 (Trigger PostGIS `MAX(flight_date)`):** Đảm bảo việc upload bổ sung hoặc sửa một đợt bay cũ không bao giờ ghi đè `solar_modules.current_coa_class` của đợt bay mới nhất.
-2. **Lọc WASM Linear Memory (`filter_modules_on_webgl` — Lách MapLibre Issue #6213):**
-   - Do `map.setFilter` không hỗ trợ biểu thức `["feature-state", ...]`, Rust WASM duyệt tuyến tính mảng `fault_cache` trong RAM tạo `Vec<f64>` các `mvt_id` khớp điều kiện (`CoA 2`, `CoA 3`, `PENDING_QC`, hoặc 4 lớp lỗi) để truyền `['in', ['id'], ['literal', idList]]`; riêng bộ lọc **`CoA 1 · Bình thường`** dùng `['!', ['in', ['id'], ['literal', faultIds]]]` để ẩn các tấm đang lỗi mà không phải tải hàng chục nghìn ID lành vào câu lọc JS.
+2. **Điều phối Suy luận Bất đồng bộ theo Dải bay (*Strip-Aware Producer–Consumer AI Serving*):**
+   - Các thuật toán **Bidirectional Strip Homography** và **Multi-View Deduplication** ở Module 2 bắt buộc phải nhận trọn chuỗi ảnh theo thứ tự bay trên từng dải `strip_id` (`strip_sequence_idx = 1..N`) kèm đầy đủ metadata cảm biến (`RelativeAltitude`, `LRFTargetDistance`, `GimbalYawDegree`, `GimbalPitchDegree`, `RtkFlag`, `DewarpFlag`, `DewarpData`).
+   - Kiến trúc Rust `Axum` + `Tokio Semaphore` tách hoàn toàn tầng tiếp nhận I/O tốc độ cao khỏi tầng suy luận GPU/Python Worker qua hàng đợi Redis `queue:solargis:strip_inspection_jobs`, cho phép nạp hàng trăm cặp ảnh liên tiếp mà không gây nghẽn đường truyền hay chặn kết nối HTTP phục vụ bản đồ `.mvt`.
 
 ---
 
-## 4. KẾT QUẢ KIỂM THỬ & ĐO LƯỜNG THỰC TẾ (`08/12/2026`)
+## 3. KIẾN TRÚC KỸ THUẬT CHI TIẾT ĐẦU VIỆC 4.3
 
-Các phép đo dưới đây được thực thi trực tiếp với `solar_backend.exe` (biên dịch `--release`), `PostGIS 16-3.4`, `Redis 7`, và kịch bản [benchmark_week4_upload_and_history.py](../../../modules/module3_digital_twin_app/scripts/benchmark_week4_upload_and_history.py) (lưu tại [week4_upload_and_history_benchmark.json](metrics/week4_upload_and_history_benchmark.json)):
+### 3.1. Quản lý Chiến dịch Bay & Quy đổi GSD Quang học (`POST /api/campaigns`)
+Handler `create_campaign` trong [solar_backend/src/main.rs](../../../modules/module3_digital_twin_app/crates/solar_backend/src/main.rs) chuẩn hóa dữ liệu từ `CreateCampaignModal`, kẹp độ cao hợp lệ `[15.0, 200.0] m` (mặc định `35.0 m`) và tính tự động GSD theo đúng thông số cảm biến trong `DATA_CONTRACT.md §2.1`:
 
-| Hạng mục đo kiểm | Ngữ cảnh / Quy mô kiểm thử | Kết quả đo thực tế | Đánh giá |
+| Mã cảm biến (`uav_camera_model`) | Tiêu cự / Pitch nhiệt | Công thức `gsd_thermal_cm` (cm/px) | Công thức `gsd_rgb_cm` (cm/px) | Kích thước ảnh mặc định (`RGB` / `Thermal`) | Độ cao tối đa đạt $\ge 5\times 5\text{ px/cell}$ |
+| :--- | :--- | :---: | :---: | :---: | :---: |
+| **`DJI_ZH20T`** *(Mặc định)* | $f = 13,5\text{ mm},\ p = 12\ \mu\text{m}$ | $\text{round}(h \times \frac{12}{135}, 2)$ | $\text{round}(h \times 0,0297, 2)$ | `4056 × 3040` / `640 × 512` | **`≤ 35 m`** |
+| **`DJI_M2EA`** | $f = 9,0\text{ mm},\ p = 12\ \mu\text{m}$ | $\text{round}(h \times \frac{12}{90}, 2)$ | $\text{round}(h \times 0,0194, 2)$ | `8000 × 6000` / `640 × 512` | **`≤ 23 m`** |
+| **`DJI_P1`** | Chỉ cảm biến RGB | `0.0` | $\text{round}(h \times 0,0125, 2)$ | `8192 × 5460` / — | — |
+
+Ngoài ra, endpoint `DELETE /api/plants/:plant_key/campaigns/empty` cho phép kỹ sư dọn sạch các đợt bay nháp chưa có bản ghi lỗi (`status IN ('PENDING', 'PROCESSING')` và `NOT EXISTS` trong `module_inspection_logs`) chỉ bằng 1 nút bấm trên tab Pipeline mà không ảnh hưởng dữ liệu lịch sử thật.
+
+### 3.2. Luồng Upload Đa luồng, Bóc tách DJI XMP & Khớp nối `REAL_AI`
+Quy trình xử lý của endpoint `POST /api/campaigns/{campaign_id}/upload` được chia làm 4 chặng rõ ràng:
+
+1. **Giải mã đồng thời bằng `Tokio Semaphore(16)` (`parse_upload_multipart`):**
+   - Chuẩn hóa tên file đầu vào (`sanitize_upload_filename`) để chặn đường dẫn độc hại, tách cặp theo quy ước tên file `classify_uav_filename`: hậu tố `_T` / `_IR` là ảnh nhiệt; hậu tố `_W` / `_V` là ảnh RGB.
+   - Đọc tối đa `256 KB` phần đầu của từng tệp (`parse_dji_xmp_metadata`) để quét khối `<x:xmpmeta>...</x:xmpmeta>` hoặc thuộc tính `drone-dji:*`, trích xuất đủ 9 trường:
+     - `RelativeAltitude` (fallback về `planned_altitude_m`), `LRFTargetDistance` (`Option<f64>`), `GimbalYawDegree`, `GimbalPitchDegree`, `RtkFlag` (mặc định `50`), `DewarpFlag` (`dewarp_applied_in_camera`), `GpsLatitude`, `GpsLongitude`, và `DewarpData`.
+   - **Đọc kích thước JPEG SOF thật (`extract_jpeg_dimensions`):** Quét các marker `SOF0..SOF15` trực tiếp từ luồng nhị phân JPEG để lấy `(W, H)` thật của từng ảnh, phục vụ quy đổi chính xác gốc tọa độ tâm quang học DJI (tính từ tâm cảm biến) sang chuẩn góc trên-trái OpenCV theo `DATA_CONTRACT.md §2.2`:
+     $$cx_{\text{opencv}} = \frac{W}{2} + cx_{\text{dewarp}}, \qquad cy_{\text{opencv}} = \frac{H}{2} + cy_{\text{dewarp}}$$
+2. **Ghép cặp tất định & Giao dịch PostGIS nguyên tử (`persist_image_pairs`):**
+   - Gom nhóm theo `stem` trong `BTreeMap` để đánh số `strip_sequence_idx = 1..=N` có thứ tự tất định.
+   - Trong **1 PostgreSQL Transaction**, chèn toàn bộ cặp ảnh vào `raw_image_pairs`, đồng thời chuyển tọa độ WGS84 `(lon, lat)` sang `UTM Zone 49N (EPSG:32649)` bằng `ST_Transform(ST_SetSRID(ST_MakePoint($14, $15), 4326), 32649)` và dùng `RETURNING ST_X(camera_center_geom), ST_Y(camera_center_geom)` lấy ngay `gps_x_utm, gps_y_utm` cho bước điều phối tiếp theo.
+   - Cập nhật trạng thái chiến dịch sang `'PROCESSING'` (nếu đẩy Redis) hoặc `'UPLOADED'`.
+3. **Đẩy Job Dải bay sang Redis Queue (`dispatch_strip_job_to_redis`):**
+   - Đóng gói JSON chuẩn `DATA_CONTRACT.md §4.2` gồm `job_id`, `campaign_id`, `plant_id`, `plant_code`, `uav_camera_model`, `strip_id`, **`is_final_strip`** (mặc định `true`, bật/tắt được từ UI để Worker kích hoạt đối soát dọn "bóng ma CSDL" khi xong dải cuối), `env_params` (đủ 6 tham số vật lý) và mảng `image_pairs`, sau đó `RPUSH` vào `queue:solargis:strip_inspection_jobs`.
+4. **Mở luồng tài nguyên tĩnh & Đồng bộ Ortho (`REAL_AI`):**
+   - Gắn route tĩnh `.nest_service("/data/crops", ServeDir::new(crops_dir))` (cùng proxy `/data/crops/` trong `Trunk.toml`) để Web hiển thị ảnh cắt lỗi thật do Worker sinh ra.
+   - Đăng ký `spawn_redis_pubsub_bridge` lắng nghe đồng thời `pubsub:solargis:campaign_events` và **`pubsub:solargis:ortho_events`** để xóa cache tile khi Module 1 cập nhật thêm tấm pin khôi phục vùng méo.
+
+---
+
+## 4. KẾT QUẢ THỰC NGHIỆM & ĐỐI CHỨNG `4.3B` (`08/12/2026` & `10/12/2026`)
+
+### 4.1. Thực nghiệm Upload Đa luồng `500` Cặp Ảnh & Kích thước WASM Release (`08/12/2026`)
+Nguồn dữ liệu đo lưu tại [week4_upload_and_history_benchmark.json](metrics/week4_upload_and_history_benchmark.json) (thực thi qua [benchmark_week4_upload_and_history.py](../../../modules/module3_digital_twin_app/scripts/benchmark_week4_upload_and_history.py)):
+
+| Hạng mục đo kiểm | Ngữ cảnh / Cấu hình thử nghiệm | Kết quả đo thực tế | Đánh giá |
 | :--- | :--- | :--- | :---: |
-| **1. Upload đa luồng `Axum + Tokio` (`POST /api/campaigns/:id/upload`)** | `500` cặp ảnh (`1.000` tệp `_W.JPG` + `_T.JPG` gắn sẵn thẻ XMP DJI `DewarpData`, `RtkFlag=50`) $\rightarrow$ ghi đĩa + parse XMP + Transaction PostGIS | - Thời gian xử lý phía Server: **`925,49 ms`**<br>- Thời gian toàn trình HTTP: **`949,37 ms`**<br>- Thông lượng: **`540,3 cặp/giây`** (`1.080+ tệp/giây`)<br>- Độ chính xác bóc tách: `Dewarp=500/500`, `RTK Fix=500/500` | **ĐẠT VƯỢT CHUẨN** |
-| **2. Cảnh báo Vật lý IEC (`POST /api/campaigns`)** | Tạo đợt bay với bức xạ $G_{\text{POA}} = 580\text{ W/m}^2 < 600$ và độ cao `31m` | `low_irradiance_warning = true`, `gsd_thermal_cm = 2,75 cm/px` ($\ge 5 \times 5\text{ px/cell}$) | **ĐẠT 100%** |
-| **3. Cô lập Lịch sử Đợt bay & Chống Ghost State** | Tạo đợt `T1` (`2026-04-15`, 5 module `CoA 2`) và `T2` (`2027-01-15`, 5 module khác `CoA 3`); chèn `T2` trước rồi chèn `T1` sau | - `T1` bị chặn không ghi đè `solar_modules` (`MAX=1`)<br>- `T2` giữ nguyên `CoA 3` trong `solar_modules`<br>- `GET /fault_states` trả về `is_latest=false` (T1) và `is_latest=true` (T2) trong **`29,91 ms`**; 2 tập `mvt_id` hoàn toàn rời nhau (`0%` Ghost State) | **ĐẠT 100%** |
-| **4. Kích thước gói WASM Frontend (`cargo --release`)** | Biên dịch `crates/solar_frontend` sang `wasm32-unknown-unknown --release` | - Dung lượng thô `solar_frontend.wasm` (chưa chạy `wasm-opt -Oz` do môi trường offline): **`3.030.832 bytes` (`2,89 MB`)**<br>- Sau nén truyền tải `gzip`: **`678.859 bytes` (`662,95 KB`)** | **ĐẠT** |
+| **1. Upload Đa luồng `Axum + Tokio` (`POST /api/campaigns/:id/upload`)** | `500` cặp ảnh (`1.000` tệp `_W.JPG` + `_T.JPG` gắn sẵn XMP DJI `DewarpData`, `RtkFlag=50`) $\rightarrow$ ghi đĩa + parse XMP + Transaction PostGIS + `RPUSH` Redis | - Thời gian xử lý phía Server: **`925,49 ms`**<br>- Thời gian toàn trình HTTP: **`949,37 ms`**<br>- Thông lượng: **`540,3 cặp/giây`** (`~1.080+ tệp/giây`)<br>- Độ chính xác bóc tách: `Dewarp = 500/500`, `RTK Fix = 500/500` | **ĐẠT VƯỢT CHUẨN** |
+| **2. Cảnh báo Vật lý IEC (`POST /api/campaigns`)** | Tạo đợt bay với bức xạ $G_{\text{POA}} = 580\text{ W/m}^2 < 600$ và độ cao `31 m` (`DJI_ZH20T`) | `low_irradiance_warning = true`, `gsd_thermal_cm = 2,75 cm/px` ($\ge 5 \times 5\text{ px/cell}$) | **ĐẠT `100%`** |
+| **3. Dung lượng Gói WASM Frontend (`--release`)** | Biên dịch `crates/solar_frontend` sang `wasm32-unknown-unknown --release` | - Dung lượng thô `solar_frontend.wasm` (trước `wasm-opt -Oz`): **`3.030.832 bytes` (`2,89 MB`)**<br>- Sau nén truyền tải `gzip`: **`678.859 bytes` (`662,95 KB`)** | **ĐẠT** |
 
-### Ghi nhận kỹ thuật quan trọng phát hiện trong quá trình kiểm thử
-- Khi xóa một chiến dịch bay đã có log bằng `DELETE FROM flight_campaigns WHERE id = ...`, ràng buộc khóa ngoại `ON DELETE CASCADE` sẽ xóa dòng cha trong `flight_campaigns` trước khi Trigger `AFTER DELETE` trên `module_inspection_logs` chạy. Do đó, câu lệnh `SELECT plant_id, flight_date FROM flight_campaigns WHERE id = p_campaign_id` bên trong hàm Trigger `fn_recompute_single_module_health` trả về `NULL` và không tự trả `solar_modules` về `CoA 1`.
-- **Cách xử lý chuẩn vận hành:** Khi cần xóa một chiến dịch đã có bản ghi kiểm tra (hoặc trong kịch bản test), thực hiện `DELETE FROM module_inspection_logs WHERE campaign_id = ...` **trước** rồi mới xóa `flight_campaigns` — kiểm thử thực tế xác nhận `solar_modules` tự động khôi phục về `current_coa_class = 1` (`NORMAL`) đạt `100%`. (Lưu ý: nút **Dọn đợt bay test trống** trong UI chỉ xóa các đợt chưa có log nên không bị ảnh hưởng.)
+### 4.2. Thực nghiệm Đối chứng Kiến trúc `4.3B` (`10/12/2026`, `0` lỗi)
+Thực hiện bằng kịch bản [benchmark_week4_3b_comparisons.py](../../../modules/module3_digital_twin_app/scripts/benchmark_week4_3b_comparisons.py) (lưu tại [week4_3b_comparison_benchmark.json](metrics/week4_3b_comparison_benchmark.json)) trên ô tile vận hành thực tế **`Z18`** (`/api/tiles/1/18/210335/122697.mvt`, chứa **`7.812` tấm pin** thuộc kho `36.739` tấm `TN19`):
 
----
-
-## 5. CẬP NHẬT HOÀN THIỆN KHỚP NỐI TUẦN 4–5 & HỒ SƠ ĐỐI CHỨNG `4.3B` (`08/12/2026`)
-
-Sau phiên kiểm toán chéo với [DATA_CONTRACT.md](../../DATA_CONTRACT.md) V6.1, [DESIGN.md](../../DESIGN.md) V1.1 và [chuan_hoa_form_phuong_phap_luan_va_khao_sat_toan_du_an.md](../../chuan_hoa_form_phuong_phap_luan_va_khao_sat_toan_du_an.md), các điểm khớp nối quan trọng sau đã được vá dứt điểm:
-
-1. **Khớp nối Backend `solar_backend` $\leftrightarrow$ Worker Python (`REAL_AI`):**
-   - Bổ sung bộ đọc header JPEG SOF (`extract_jpeg_dimensions`) trong `parse_dji_xmp_metadata` để quy đổi đúng gốc tọa độ quang học OpenCV `cx_opencv = W/2.0 + cx_dewarp`, `cy_opencv = H/2.0 + cy_dewarp` (khớp 100% `DATA_CONTRACT.md §2.1`), đồng bộ hệ số GSD nhiệt theo từng dòng cảm biến (`DJI_ZH20T`, `DJI_M2EA`, `DJI_P1`).
-   - Bổ sung trường `"is_final_strip"` (mặc định `true`, cấu hình được trên UI Upload) vào JSON đẩy Redis Queue `queue:solargis:strip_inspection_jobs` để kích hoạt đối soát dọn "bóng ma CSDL" khi hoàn tất đợt bay.
-   - Gắn route tĩnh `.nest_service("/data/crops", ServeDir::new(...))` (kèm proxy `/data/crops/` trong `Trunk.toml`) và đăng ký lắng nghe thêm kênh `pubsub:solargis:ortho_events` để tự động xóa `tile_cache` ngay khi Module 1 cập nhật tấm pin vùng méo mới.
-2. **Khớp nối Frontend `solar_frontend` WASM & `maplibre_bridge.js`:**
-   - Sửa `DualCropViewer` căn khung viền lỗi theo tỷ lệ tương đối khớp `pad_ratio = 0.35` của ảnh cắt Nadir (`20.6% / 58.8%`) thay vì clamp tọa độ pixel gốc `640×512` sang `%`.
-   - Hoàn thiện Bước 3 Đầu việc `5.3`: tự động nạp `fault_states` của đợt bay mới nhất vào `fault_cache` khi mở trang ở chế độ mặc định (`selected_campaign_id == None`), đồng bộ chuẩn kích thước cell `15,6 cm` trong `GsdIecBadge`.
-   - Thêm bộ lọc **`Vùng méo PCA (Khôi phục)`** (`is_distorted_recovered = TRUE`) và đồng bộ bộ lọc lớp `modules-coa3-heatmap` theo `fault_cache` khi xem đợt bay lịch sử (triệt tiêu hoàn toàn Ghost Heatmap).
-3. **Hoàn thiện Hồ sơ `4.3B` & Kết quả Đo Đối chứng Thực nghiệm (`10/12/2026`, `0` lỗi):**
-   - Đã bổ sung **Bảng Phân tích Mối quan hệ Thực thể (`1:N`)**, **Từ điển Dữ liệu Chi tiết 7 Bảng PostGIS**, và **Bảng Khảo sát Tầng 1 Công bố Quốc tế (`TechEmpower / OGC MVT v2.1 / Typst`)** vào [PTTKHT_Buoc1_2_3_UseCase_ERD.md](../../pttkht/PTTKHT_Buoc1_2_3_UseCase_ERD.md).
-   - Kết quả chạy thực tế [benchmark_week4_3b_comparisons.py](../../../modules/module3_digital_twin_app/scripts/benchmark_week4_3b_comparisons.py) (lưu tại [week4_3b_comparison_benchmark.json](metrics/week4_3b_comparison_benchmark.json)) trên ô tile vận hành `Z18` (`7.812` tấm pin thuộc kho `36.739` tấm `TN19`, `500` requests, `concurrency = 50`, `0` lỗi):
-
-| Nhóm đối chứng | Phương án đo kiểm | Dung lượng gói tin | Thông lượng (`req/s`) | Độ trễ `P50` / `P95` / `P99` | Tỷ lệ vượt trội (`SolarGIS`) |
+| Nhóm đối chứng | Phương án đo kiểm | Kích thước gói | Thông lượng (`req/s`) | Độ trễ `P50` / `P95` / `P99` (Mean) | Tỷ lệ vượt trội (`SolarGIS`) |
 | :--- | :--- | :---: | :---: | :---: | :--- |
-| **Backend HTTP (`500` req, `c=50`)** | **Rust `Axum` (`solar_backend` Release + Cache)** | `655,6 KB` | **`319,45 req/s`** | **`148,9 / 172,8 / 252,0 ms`** | **Chuẩn chọn (`0` lỗi)** |
-| | Python `FastAPI` (`Uvicorn` + Cache RAM 1:1) | `655,9 KB` | `201,04 req/s` | `232,8 / 293,2 / 440,9 ms` | Axum nhanh hơn **`1,59×`**, giảm `P99` **`42,8%`** |
-| | Python `FastAPI` (`Uvicorn` + Pool 8 kết nối PostGIS) | `640,6 KB` | `44,84 req/s` | `1.093,0 / 1.214,9 / 1.755,4 ms` | Axum nhanh hơn **`7,12×`**, giảm `P95` **`7,03×`** |
-| **CSDL Không gian (`50` lượt, `7.812` tấm)** | **PostGIS `ST_AsMVT` (`GIST`, Protobuf nhị phân)** | **`640,6 KB`** | — | **`98,8 / 110,1 ms`** *(Mean `101,0 ms`)* | **Giảm `3,55×` dung lượng & nhanh hơn `1,78×`** |
-| | MongoDB `2dsphere` (`$geoIntersects`, GeoJSON) | `2.277,1 KB` (`2,28 MB`) | — | `174,0 / 213,8 ms` *(Mean `179,7 ms`)* | Chậm hơn `1,78×` (`P95` cao hơn `94,2%`), thiếu ACID/Trigger |
+| **Tầng HTTP Backend** (`500` req, `concurrency = 50`, `0` lỗi) | **Rust `Axum` (`solar_backend` Release + Cache)** | `655,6 KB` (`655.551 B`) | **`319,45 req/s`** | **`148,9 / 172,8 / 252,0 ms`** (`149,1 ms`) | **Phương án chọn (`0` lỗi)** |
+| | Python `FastAPI` (`Uvicorn` + Cache RAM 1:1) | `655,9 KB` (`655.851 B`) | `201,04 req/s` | `232,8 / 293,2 / 440,9 ms` (`236,6 ms`) | Axum nhanh hơn **`1,59×`**, giảm `P99` **`42,8%`** |
+| | Python `FastAPI` (`Uvicorn` + Pool 8 kết nối PostGIS) | `640,6 KB` (`640.608 B`) | `44,84 req/s` | `1.093,0 / 1.214,9 / 1.755,4 ms` (`1.064,8 ms`) | Axum nhanh hơn **`7,12×`**, giảm `P95` **`7,03×`** |
+| **Tầng CSDL Không gian** (`50` lượt, `7.812` đa giác) | **PostGIS `ST_AsMVT` (`GIST`, Protobuf nhị phân)** | **`640,6 KB`** (`640.608 B`) | — | **`98,8 / 110,1 ms`** (`101,0 ms`) | **Nhỏ hơn `3,55×` & nhanh hơn `1,78×`** |
+| | MongoDB `2dsphere` (`$geoIntersects`, GeoJSON) | `2.277,1 KB` (`2.277.134 B`) | — | `174,0 / 213,8 ms` (`179,7 ms`) | Nặng hơn `3,55×`, `P95` cao hơn **`94,2%`**, thiếu ACID/Trigger |
+
+Đồng thời trong tuần 4, hồ sơ [PTTKHT_Buoc1_2_3_UseCase_ERD.md](../../pttkht/PTTKHT_Buoc1_2_3_UseCase_ERD.md) đã được chuẩn hóa đầy đủ **Bảng Phân tích Mối quan hệ Thực thể (`1:N`)**, **Từ điển Dữ liệu Chi tiết 7 Bảng PostGIS**, và **Bảng Khảo sát Tầng 1 Công bố Quốc tế (`TechEmpower / OGC MVT v2.1 / Typst`)** phục vụ trực tiếp cho Chương 2 và Chương 3 quyển ĐATN.
