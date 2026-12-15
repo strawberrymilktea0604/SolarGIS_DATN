@@ -108,7 +108,10 @@ def _compute_row_locked_pca_axis(
     if cov_sum < -1e-12:
         u = -u
     elif abs(cov_sum) <= 1e-12:
-        if (fallback_u is not None and float(np.dot(u, fallback_u)) < 0.0) or u[0] < 0.0:
+        if fallback_u is not None:
+            if float(np.dot(u, fallback_u)) < 0.0:
+                u = -u
+        elif u[0] < 0.0:
             u = -u
     return u
 
