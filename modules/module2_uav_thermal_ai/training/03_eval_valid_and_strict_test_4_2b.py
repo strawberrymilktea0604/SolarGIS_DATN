@@ -854,7 +854,7 @@ def _collect_oc_donors_from_train() -> List[Dict[str, Any]]:
     train_lbl_dir = AI2B_FULL / "train" / "labels"
     train_img_dir = AI2B_FULL / "train" / "images"
     for lp in sorted(train_lbl_dir.glob("*.txt")):
-        if "_cp_" in lp.stem or "_agc_" in lp.stem:
+        if any(tok in lp.stem for tok in ("_cpaug", "_agcaug", "_cp_", "_agc_")):
             continue
         lines = [ln.strip() for ln in lp.read_text(encoding="utf-8").splitlines() if ln.strip()]
         oc_boxes = [
@@ -1090,7 +1090,7 @@ def main() -> None:
         m_val3 = eval_yolo_obb(AI2B_VAL3_WEIGHTS, syn_meta["yaml_path"], imgsz=640, max_det=300, batch=8, device=args.device, names=names_2b)
         syn_out = {
             "task": "4.2B_ai2b_synthetic_val_obb_module_open_circuit",
-            "protocol": "Zero-Test-Touch: Dán cụm ModuleOpenCircuit từ train (không có ảnh copy-paste) lên 36 ảnh nền lành CoA 1 của tập valid.",
+            "protocol": f"Zero-Test-Touch: Dán cụm ModuleOpenCircuit từ train gốc (loại 100% ảnh *_cpaug/*_agcaug) lên {syn_meta['synthetic_val_images']} ảnh nền lành CoA 1 của tập valid.",
             "donor_train_images": syn_meta["donor_train_images"],
             "synthetic_val_images": syn_meta["synthetic_val_images"],
             "synthetic_val_module_oc_boxes": syn_meta["synthetic_val_module_oc_boxes"],

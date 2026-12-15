@@ -103,8 +103,8 @@ def test_process_ortho_job_returns_expected_event(monkeypatch):
         {
             "job_id": "job-unit-01",
             "plant_code": "tn19",
-            "ortho_tif_path": "a.tif",
-            "input_gpkg_path": "b.gpkg",
+            "ortho_tif_path": "data/raw/a.tif",
+            "input_gpkg_path": "data/gpkg/b.gpkg",
             "dry_run": True,
         },
     )

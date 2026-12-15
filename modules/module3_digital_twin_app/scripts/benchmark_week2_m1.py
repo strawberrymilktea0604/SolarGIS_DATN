@@ -34,18 +34,18 @@ REPORT_DIR = Path("docs/report/module-3")
 METRICS_DIR = REPORT_DIR / "metrics"
 FIGURES_DIR = REPORT_DIR / "figures"
 
-# Danh sách các ô bản đồ Vector Tiles thực tế ở các mức zoom 15..19 của 4 nhà máy
+# Danh sách 10 ô bản đồ Vector Tiles vận hành thực tế ở mức zoom 19 (188..564 tấm/tile) của 4 nhà máy
 SAMPLE_TILE_PATHS = [
-    "/api/tiles/TN19/16/52584/30674.mvt",
-    "/api/tiles/TN19/17/105168/61348.mvt",
-    "/api/tiles/TN19/17/105169/61348.mvt",
-    "/api/tiles/TN19/18/210337/122697.mvt",
-    "/api/tiles/BIM2/16/52588/30669.mvt",
-    "/api/tiles/BIM2/17/105176/61338.mvt",
-    "/api/tiles/TNDL/16/52584/30676.mvt",
-    "/api/tiles/TNDL/17/105169/61352.mvt",
-    "/api/tiles/TT12/16/52570/30670.mvt",
-    "/api/tiles/TT12/17/105141/61341.mvt",
+    "/api/tiles/TN19/19/420668/245393.mvt",
+    "/api/tiles/TN19/19/420667/245395.mvt",
+    "/api/tiles/TN19/19/420667/245396.mvt",
+    "/api/tiles/BIM2/19/420705/245350.mvt",
+    "/api/tiles/BIM2/19/420701/245353.mvt",
+    "/api/tiles/BIM2/19/420701/245352.mvt",
+    "/api/tiles/TNDL/19/420680/245412.mvt",
+    "/api/tiles/TNDL/19/420671/245410.mvt",
+    "/api/tiles/TT12/19/420566/245364.mvt",
+    "/api/tiles/TT12/19/420563/245364.mvt",
 ]
 
 

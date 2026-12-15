@@ -1255,9 +1255,19 @@ def process_strip_job(conn: psycopg.Connection, job: Dict[str, Any]) -> Dict[str
     )
 
     is_latest = True
-    if WORKER_MODE == "REAL_AI":
+    if WORKER_MODE in ("REAL_AI", "REAL"):
         pipeline = _get_or_init_real_ai_pipeline()
         agg_summary, diag = pipeline.run_strip_pipelined(job)
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE flight_campaigns
+                SET status = 'PROCESSING_AI'
+                WHERE id = %s AND status IN ('PENDING', 'UPLOADED', 'PROCESSING')
+                """,
+                (campaign_id,),
+            )
+        conn.commit()
         updated_modules, is_latest = upsert_aggregated_faults_to_postgis(
             conn=conn,
             records=agg_summary.records,
@@ -1289,7 +1299,20 @@ def process_strip_job(conn: psycopg.Connection, job: Dict[str, Any]) -> Dict[str
         with conn.cursor() as cur:
             cur.execute(
                 """
-                SELECT (c.flight_date = (SELECT MAX(flight_date) FROM flight_campaigns WHERE plant_id = c.plant_id))
+                SELECT (
+                    c.status NOT IN ('PENDING', 'FAILED')
+                    AND c.id = (
+                        SELECT fc.id
+                        FROM flight_campaigns fc
+                        WHERE fc.plant_id = c.plant_id
+                          AND fc.status NOT IN ('PENDING', 'FAILED')
+                          AND EXISTS (
+                              SELECT 1 FROM module_inspection_logs l2 WHERE l2.campaign_id = fc.id
+                          )
+                        ORDER BY fc.flight_date DESC, fc.created_at DESC
+                        LIMIT 1
+                    )
+                )
                 FROM flight_campaigns c
                 WHERE c.id = %s
                 """,

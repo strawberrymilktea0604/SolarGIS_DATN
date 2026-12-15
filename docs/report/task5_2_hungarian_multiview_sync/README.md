@@ -108,7 +108,7 @@
 
 ### 4.2. Kiểm chứng Trực tiếp 6 Bất biến Đồng bộ Thời gian trên `solargis_postgis` (`PostgreSQL 16 + PostGIS 3.4`)
 
-Toàn bộ **6/6 bất biến** đã vượt qua kiểm thử trực tiếp trên CSDL PostGIS thật trong **`245,72 ms`** (tái lập bằng `pytest modules/module2_uav_thermal_ai/mapping/test_hungarian_multiview.py`):
+Toàn bộ **6/6 bất biến** đã vượt qua kiểm thử trực tiếp trên CSDL PostGIS thật trong **`278,15 ms`** (tái lập bằng `pytest modules/module2_uav_thermal_ai/mapping/test_hungarian_multiview.py`):
 1. `1_LATEST_CAMPAIGN_INSERT_SYNC`: Bulk UPSERT đợt bay mới nhất (`MAX(flight_date)`) tự động đồng bộ `solar_modules` lên `SingleHotSpot / CoA 2`.
 2. `2_MULTIFAULT_SEVERITY_PRECEDENCE`: Khi cùng tấm pin mắc thêm `Bypass (CoA 3)`, Trigger ưu tiên nâng `solar_modules` lên `Bypass / CoA 3`.
 3. `3_HISTORICAL_CAMPAIGN_NO_OVERWRITE_MAX_DATE`: Re-upload đợt bay cũ hơn (`2026-04-11 < 2099-10-15`) ghi `ModuleOpenCircuit` vào `module_inspection_logs` nhưng **tuyệt đối không ghi đè** `solar_modules` (`Bypass / CoA 3` và `NORMAL / CoA 1` được bảo toàn 100%).

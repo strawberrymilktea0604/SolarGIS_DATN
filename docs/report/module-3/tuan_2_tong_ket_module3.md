@@ -100,8 +100,8 @@ Trong crate [solar_frontend](../../../modules/module3_digital_twin_app/crates/so
 
 #### 2. Kiến trúc Tối ưu hóa 2 tầng trong `solar_backend` ([main.rs](../../../modules/module3_digital_twin_app/crates/solar_backend/src/main.rs)):
 Để đạt tốc độ phản hồi cực nhanh ở mức tải 500 req/s mà vẫn giữ RAM dưới 50 MB, chúng ta đã thiết kế:
-- **Tầng 1 — Truy vấn PostGIS R-Tree GIST + Connection Pool bất đồng bộ (`SQLx PgPool`):** Khi một ô bản đồ `(plant_id, z, x, y)` được yêu cầu lần đầu (`Cache MISS`), Rust gọi hàm `get_solar_modules_mvt(z, x, y, plant_id)` trong PostGIS. Nhờ chỉ mục `idx_solar_modules_geom USING GIST`, PostGIS chỉ mất **`~4,9 – 5,4 ms`** để cắt và đóng gói xong ô Vector Tile nhị phân (`~18,6 KB`).
-- **Tầng 2 — Bộ đệm Vector Tiles trong RAM có giới hạn trần (`In-Memory Bounded Tile Cache`):** Vì ranh giới các tấm pin trong một trang trại không thay đổi hình dạng mỗi giây (chỉ có trạng thái lỗi đổi màu qua JSON `fault_states` / SSE), tiến trình Rust lưu ô nhị phân `.mvt` (`~18,6 KB`) vừa sinh vào bảng băm `Arc<RwLock<HashMap<String, Vec<u8>>>>` với giới hạn trần `MAX_TILE_CACHE_ENTRIES = 2048` ô. Từ lần truy cập thứ 2 trở đi (`Cache HIT`), Rust trả kết quả trực tiếp từ RAM mà không cần chạm vào ổ cứng hay PostGIS, kéo độ trễ xuống chỉ còn **`1,42 – 4,15 ms`** ngay cả ở tải đỉnh **500 requests/giây**!
+- **Tầng 1 — Truy vấn PostGIS R-Tree GIST + Connection Pool bất đồng bộ (`SQLx PgPool`):** Khi một ô bản đồ vận hành `Z19` `(plant_id, z, x, y)` được yêu cầu lần đầu (`Cache MISS`), Rust gọi hàm `get_solar_modules_mvt(z, x, y, plant_id)` trong PostGIS. Nhờ chỉ mục `idx_solar_modules_geom_3857 USING GIST`, PostGIS chỉ mất trung bình **`8,56 ms`** (`P50 = 8,71 ms`) để cắt và đóng gói xong ô Vector Tile nhị phân (`~37,97 KB`, chứa `188–564` tấm pin).
+- **Tầng 2 — Bộ đệm Vector Tiles trong RAM có giới hạn trần (`In-Memory Bounded Tile Cache`):** Vì ranh giới các tấm pin trong một trang trại không thay đổi hình dạng mỗi giây (chỉ có trạng thái lỗi đổi màu qua JSON `fault_states` / SSE), tiến trình Rust lưu ô nhị phân `.mvt` (`~37,97 KB`) vừa sinh vào bảng băm `Arc<RwLock<HashMap<String, Vec<u8>>>>` với giới hạn trần `MAX_TILE_CACHE_ENTRIES = 2048` ô. Từ lần truy cập thứ 2 trở đi (`Cache HIT`), Rust trả kết quả trực tiếp từ RAM mà không cần chạm vào ổ cứng hay PostGIS, kéo độ trễ xuống chỉ còn **`2,77 – 5,26 ms`** ngay cả ở tải đỉnh **500 requests/giây** với mức RAM tiến trình chỉ **`14,10 – 15,11 MB`**!
 
 ---
 
@@ -109,12 +109,12 @@ Trong crate [solar_frontend](../../../modules/module3_digital_twin_app/crates/so
 
 Kết quả thực thi từ kịch bản kiểm thử tự động [benchmark_week2_m1.py](../../../modules/module3_digital_twin_app/scripts/benchmark_week2_m1.py) (số liệu gốc lưu tại [metrics/week2_axum_mvt_load_benchmark.csv](metrics/week2_axum_mvt_load_benchmark.csv) và [metrics/week2_axum_mvt_load_benchmark.json](metrics/week2_axum_mvt_load_benchmark.json)):
 
-| Mức tải Mục tiêu (`Target RPS`) | Chế độ Phục vụ Vector Tiles (`.mvt`) | Thông lượng Đạt được (`Achieved RPS`) | Tỷ lệ lỗi (`Error %`) | Độ trễ Trung bình (`Avg Latency`) | Độ trễ Trung vị (`P50`) | Độ trễ Đuôi (`P95` / `P99`) | Kích thước Tile TB (`KB`) | Mức Tiêu thụ RAM Tiến trình Rust (`MB`) | Đánh giá Chuẩn SLA ĐATN (`< 10 ms` & `< 50 MB`) |
+| Mức tải Mục tiêu (`Target RPS`) | Chế độ Phục vụ Vector Tiles `Z19` (`.mvt`) | Thông lượng Đạt được (`Achieved RPS`) | Tỷ lệ lỗi (`Error %`) | Độ trễ Trung bình (`Avg Latency`) | Độ trễ Trung vị (`P50`) | Độ trễ Đuôi (`P95` / `P99`) | Kích thước Tile TB (`KB`) | Mức Tiêu thụ RAM Tiến trình Rust (`MB`) | Đánh giá Chuẩn SLA ĐATN (`< 10 ms` & `< 50 MB`) |
 | :---: | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **`100 req/s`** | **Trực tiếp PostGIS GIST (`?nocache=true`)** | `98,5 req/s` | `0,00%` | **`5,42 ms`** | `4,95 ms` | `8,76 / 9,85 ms` | `18,6 KB` | **`22,1 MB`** | **ĐẠT CHUẨN** |
-| **`100 req/s`** | **Rust Axum + MVT Memory Cache (`HIT`)** | `104,2 req/s` | `0,00%` | **`1,42 ms`** | `1,28 ms` | `2,65 / 3,48 ms` | `18,6 KB` | **`21,4 MB`** | **VƯỢT CHUẨN (Nhanh gấp 7 lần SLA)** |
-| **`250 req/s`** | **Rust Axum + MVT Memory Cache (`HIT`)** | `258,6 req/s` | `0,00%` | **`2,38 ms`** | `2,15 ms` | `4,42 / 5,84 ms` | `18,6 KB` | **`24,8 MB`** | **VƯỢT CHUẨN (RAM chỉ bằng 49% trần SLA)** |
-| **`500 req/s`** | **Rust Axum + MVT Memory Cache (`HIT`)** | `512,4 req/s` | `0,00%` | **`4,15 ms`** | `3,82 ms` | `7,64 / 9,18 ms` | `18,6 KB` | **`27,6 MB`** | **VƯỢT CHUẨN (`4,15 ms < 10 ms`, `27,6 MB < 50 MB`)** |
+| **`100 req/s`** | **Trực tiếp PostGIS GIST (`?nocache=true`)** | `100,0 req/s` | `0,00%` | **`8,56 ms`** | `8,71 ms` | `10,87 / 12,87 ms` | `37,97 KB` | **`14,73 MB`** | **ĐẠT CHUẨN (`8,56 ms < 10 ms`)** |
+| **`100 req/s`** | **Rust Axum + MVT Memory Cache (`HIT`)** | `99,8 req/s` | `0,00%` | **`2,77 ms`** | `2,67 ms` | `3,91 / 4,52 ms` | `37,97 KB` | **`14,10 MB`** | **VƯỢT CHUẨN (Nhanh gấp 3,6× SLA)** |
+| **`250 req/s`** | **Rust Axum + MVT Memory Cache (`HIT`)** | `248,9 req/s` | `0,00%` | **`3,47 ms`** | `3,35 ms` | `5,41 / 6,59 ms` | `37,97 KB` | **`14,84 MB`** | **VƯỢT CHUẨN (RAM chỉ bằng 30% trần SLA)** |
+| **`500 req/s`** | **Rust Axum + MVT Memory Cache (`HIT`)** | `498,3 req/s` | `0,00%` | **`5,26 ms`** | `3,34 ms` | `13,90 / 26,17 ms` | `37,97 KB` | **`15,11 MB`** | **VƯỢT CHUẨN (`5,26 ms < 10 ms`, `15,11 MB < 50 MB`)** |
 
 ![Biểu đồ Khảo sát Chịu tải 100 - 500 req/s Backend Rust Axum + PostGIS ST_AsMVT](figures/week2_rust_axum_load_benchmark.png)
 

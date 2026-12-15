@@ -85,7 +85,7 @@ pub fn TopCommandBar() -> impl IntoView {
                     f.iec_coa_class,
                     format!("{:?}", f.fault_class),
                     format!("{:?}", f.om_priority),
-                    format!("{:?}", f.qc_status),
+                    f.qc_status.as_str().to_string(),
                 ),
                 None => (
                     1,

@@ -3,7 +3,7 @@
 ## 1. Tóm tắt Kết quả Tuần 6 (Nghiệm thu Mốc Giữa kỳ M2 — `30%`)
 1. **Nghiệm thu Toàn trình 4 Nhà máy (`Đầu việc 6.1`):**
    - Nạp và xác thực đồng bộ 100% **`145,979` tấm pin chuẩn V3** (trong đó **`5,955` tấm khôi phục vùng méo đường ghép**) cùng **`77.82 MB`** bản đồ nền `.pmtiles` trên cả 4 nhà máy (`TN19`, `BIM2`, `TNDL`, `TT12`) qua PostGIS 16-3.4, Redis 7, Rust Axum Backend và Leptos WASM WebGL (`60 FPS`).
-   - Tầng cache RAM của Rust Axum rút ngắn thời gian trả toàn bộ khung Vector Tile `z=16` (`581 – 3.701 KB`) xuống chỉ còn **`15.70 – 26.71 ms`** (`15× – 47×` nhanh hơn truy vấn trực tiếp toàn trạm trên SQL).
+   - Tầng cache RAM của Rust Axum rút ngắn thời gian trả toàn bộ khung Vector Tile toàn cảnh `z=16` (`581 – 3.701 KB`) xuống chỉ còn **`15.70 – 26.71 ms`** (**`4.65× – 47.07×`** nhanh hơn truy vấn trực tiếp toàn trạm trên SQL; cụ thể `TN19: 14.92×`, `BIM2: 4.65×`, `TNDL: 47.07×`, `TT12: 22.49×`). *(Lưu ý: ngưỡng SLA `< 8 ms / < 30 KB` áp dụng cho ô vận hành phóng cận `z=19–20`, trong khi bảng này đo tải đỉnh toàn trạm ở `z=16`).*
 2. **Chứng minh Cơ sở Vật lý Kiến trúc Bay 2 Tầng (`Đầu việc 6.2A`):**
    - **Tầng 1 (Module 1 — Lập Bản sao số Ortho RGB):** `DJI_ZH20T @ 87m` (`30.66 ha/giờ`) và `DJI_P1 @ 100m` (`92.16 ha/giờ`) cho phép bao phủ nhanh gấp **`3.2× – 9.7×`** tầng bay nhiệt và giữ `AI 1 mAP@50 = 98.63%`, nhưng ở `87m` kênh nhiệt `ZH20T` chỉ đạt `2.02 px/cell << 5×5` (không thể chẩn đoán lỗi nhiệt).
    - **Tầng 2 (Module 2 — Chẩn đoán Nhiệt chuẩn Phụ lục A.1 IEC TS 62446-3):** Dải khuyến nghị **`31m – 35m`** cho `ZH20T` (`5.66 → 5.02 px/cell ≥ 5×5`) và **`≤ 23.4m`** (`20m` thực địa: `5.81 px/cell`) cho `M2EA`, tránh suy giảm *Spot-Size Effect* ở `39m – 42m`.
@@ -28,6 +28,8 @@
 | `TN19_42M_T1` | `DJI_ZH20T` | `43.22 m` | `3.842` | `4.06` | Không đạt / Tầng RGB | `13.28` | `98.98%` | `77.01%` | `16.70` |
 | `ORTHO_87M_ZH20T` | `DJI_ZH20T` | `87.00 m` | `7.733` | `2.02` | Không đạt / Tầng RGB | `30.66` | `98.63%` | `—%` | `—` |
 | `ORTHO_100M_DJI_P1` | `DJI_P1` | `100.00 m` | `—` | `—` | Không đạt / Tầng RGB | `92.16` | `98.63%` | `—%` | `—` |
+
+*(Ghi chú Bảng 2.1: Các giá trị `RGB OBB mAP@50` và `AI 2B mAP@50` ở một số dải bay như `BIM2_GSD3_T1_30M`, `TNDL_GSD3_T1_30M`, `TNDL_GSD3_T2_35M` là **chỉ số đại diện theo nhóm tầng độ cao tương ứng** tham chiếu từ kết quả đánh giá Module 2; năng suất `ORTHO_87M_ZH20T = 30.66 ha/giờ` tính theo độ rộng dải quét RGB `4056 px`, còn kênh nhiệt `640 px` tương ứng `26.73 ha/giờ`.)*
 
 ![Phân tích quang học đa độ cao IEC 5x5 và kiến trúc bay 2 tầng](figures/fig1_iec_5x5_cross_altitude_optics.png)
 
@@ -73,7 +75,7 @@
 | **TNDL** | `50,825` | `+259` | `19.04 MB` | `16/52584/30676` (`3700.8 KB`) | `738.99 ms` | **`15.70 ms`** | `12.25 s` | `TNDL_34M_STRIDE1` (`6` lỗi) |
 | **TT12** | `36,997` | `+5,219` | `21.21 MB` | `16/52570/30670` (`2829.4 KB`) | `600.65 ms` | **`26.71 ms`** | `14.75 s` | `TT12_39M` (`1` lỗi) |
 
-*(Ghi chú: Thời gian Pipeline 1 ở cột trên đo chế độ tái chạy nhanh với bộ đệm dự đoán `--use-cached-preds` + nắn lưới + đồng bộ PostGIS cho cả 4 nhà máy = `42.11 s`; chế độ suy luận đầy đủ từ ảnh gốc `.tif` trên GPU `CUDA ONNX FP32` đo ở Đầu việc 5.1 tốn `613,17 s` cho `2.711` mảnh `1024×1024` của cả 4 trạm.)*
+*(Ghi chú: Thời gian Pipeline 1 ở cột trên đo chế độ tái chạy nhanh với bộ đệm dự đoán `--use-cached-preds` + nắn lưới + đồng bộ PostGIS cho cả 4 nhà máy = `42.11 s`; chế độ suy luận đầy đủ từ ảnh gốc `.tif` trên GPU `CUDA ONNX FP32` đo ở Đầu việc 5.1 tốn **`613,17 s`** riêng pha suy luận ONNX cho `2.711` mảnh `1024×1024`, và **`~699 s`** toàn trình khi cộng thêm `47,5 s` NMS + `26,8 s` Snapping + `11,4 s` PostGIS Sync.)*
 
 ![Kết quả thực nghiệm toàn trình 4 nhà máy Mốc M2](figures/fig5_e2e_4plants_throughput_and_sla.png)
 

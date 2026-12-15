@@ -52,8 +52,8 @@ entity "3. solar_strings\n(Chuỗi / Bàn pin & Trục Nội tại PCA)" as sola
     * geom : GEOMETRY(Polygon, 32649) <<GIST>>
 }
 
-entity "4. solar_modules\n(Định danh Gốc Digital Twin - 36.739+ tấm)" as solar_modules #F0FDF4 {
-    * <b>module_id</b> : VARCHAR(64) <<PK>>
+entity "4. solar_modules\n(Định danh Gốc Digital Twin - 145.979 tấm V3)" as solar_modules #F0FDF4 {
+    * <b>module_id</b> : VARCHAR(64) <<PK, GIN pg_trgm>>
       <i>(VD: tn19_block1_string4_00458)</i>
     * <b>mvt_id</b> : BIGSERIAL <<UNIQUE, NOT NULL>>
       <i>(Top-level Feature ID cho ST_AsMVT & MapLibre)</i>
@@ -69,6 +69,7 @@ entity "4. solar_modules\n(Định danh Gốc Digital Twin - 36.739+ tấm)" as 
       <i>(1 = CoA 1 Normal, 2 = CoA 2, 3 = CoA 3)</i>
     * centroid_geom : GEOMETRY(Point, 32649) <<GIST>>
     * geom : GEOMETRY(Polygon, 32649) <<GIST>>
+      geom_3857 : GEOMETRY(Polygon, 3857) <<GIST, Task 6.0>>
 }
 
 entity "5. flight_campaigns\n(Chiến dịch Bay & Thông số Môi trường IEC 62446-3)" as flight_campaigns #FEFCE8 {

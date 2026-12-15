@@ -19,14 +19,15 @@ pub fn GsdIecBadge(
         let gsd_cm = alt * factor;
         // Chuẩn kích thước tế bào quang điện 15.6 x 15.6 cm (Phụ lục A.1 IEC TS 62446-3:2017)
         let px_per_cell = 15.6 / gsd_cm.max(0.1);
-        let gsd_ok = px_per_cell >= 5.0;
+        let is_rgb_only = cam == "DJI_P1";
+        let gsd_ok = !is_rgb_only && px_per_cell >= 5.0;
         let max_alt_m = match cam.as_str() {
             "DJI_M2EA" => 23,
             _ => 35,
         };
         let irr = irradiance_wm2.get();
         let irr_ok = irr >= 600.0;
-        (gsd_cm, px_per_cell, gsd_ok, irr, irr_ok, max_alt_m)
+        (gsd_cm, px_per_cell, gsd_ok, irr, irr_ok, max_alt_m, is_rgb_only)
     });
 
     view! {
@@ -51,8 +52,14 @@ pub fn GsdIecBadge(
             </div>
 
             {move || {
-                let (_, _, gsd_ok, irr, irr_ok, max_alt_m) = metrics.get();
-                if !gsd_ok {
+                let (_, _, gsd_ok, irr, irr_ok, max_alt_m, is_rgb_only) = metrics.get();
+                if is_rgb_only {
+                    view! {
+                        <div class="alert-banner info">
+                            "DJI_P1 là cảm biến RGB full-frame chuyên dụng lập bản đồ trực giao Orthomosaic (Module 1), không tích hợp cảm biến nhiệt IEC TS 62446-3."
+                        </div>
+                    }.into_view()
+                } else if !gsd_ok {
                     view! {
                         <div class="alert-banner danger">
                             {format!("CẢNH BÁO GSD: Dưới ngưỡng tối thiểu 5x5 px/cell theo IEC TS 62446-3. Khuyến nghị hạ độ cao bay xuống <= {}m.", max_alt_m)}

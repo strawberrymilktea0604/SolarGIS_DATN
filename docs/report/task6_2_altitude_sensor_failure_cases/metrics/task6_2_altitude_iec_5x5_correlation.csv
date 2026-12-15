@@ -1,5 +1,5 @@
 altitude_m,camera_model,gsd_thermal_cm_px,pixels_per_cell,iec_5x5_compliant,assessment_level,survey_speed_ha_per_h,single_delta_t_attenuation_pct,ai2a_map50_pct,ai2b_overall_map50_pct,ai2b_single_hotspot_map50_pct,ai2b_bypass_map50_pct,strip_median_2d_cm,strip_p95_2d_cm,strip_mean_iou,ai1_ortho_map50_pct,operational_role
 31.0,DJI_ZH20T,2.756,5.66,True,CELL_LEVEL_COMPLIANT,8.1,0.0,98.99,84.33,94.02,100.0,9.67,23.04,0.774,,Kiểm định nhiệt cấp Cell (Khuyến nghị tối ưu)
-35.0,DJI_ZH20T,3.111,5.01,True,CELL_LEVEL_COMPLIANT,9.14,-1.51,98.93,63.54,49.28,99.97,12.38,43.09,0.7144,,Biên chuẩn cấp Cell IEC (5x5 px/cell)
-42.0,DJI_ZH20T,3.733,4.18,False,MODULE_SUBSTRING_ONLY_SPOT_SIZE_EFFECT,10.97,-1.41,98.98,77.01,81.79,97.68,9.25,22.61,0.7718,,Kiểm định cấp Module/String (chịu Spot-Size Effect)
-87.0,DJI_ZH20T,7.733,2.02,False,MODULE_SUBSTRING_ONLY_SPOT_SIZE_EFFECT,22.72,-10.7,,,,,,,,99.5,Lập bản đồ Ortho RGB nền & AI 1 (Không dùng kiểm định nhiệt cell)
+35.0,DJI_ZH20T,3.111,5.01,True,CELL_LEVEL_COMPLIANT,9.14,-6.22,98.93,63.54,49.28,99.97,12.38,43.09,0.7144,,Biên chuẩn cấp Cell IEC (5x5 px/cell)
+42.0,DJI_ZH20T,3.733,4.18,False,MODULE_SUBSTRING_ONLY_SPOT_SIZE_EFFECT,10.97,-6.06,98.98,77.01,81.79,97.68,9.25,22.61,0.7718,,Kiểm định cấp Module/String (chịu Spot-Size Effect)
+87.0,DJI_ZH20T,7.733,2.02,False,MODULE_SUBSTRING_ONLY_SPOT_SIZE_EFFECT,22.72,-31.64,,,,,,,,99.5,Lập bản đồ Ortho RGB nền & AI 1 (Không dùng kiểm định nhiệt cell)

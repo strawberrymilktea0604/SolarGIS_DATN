@@ -34,6 +34,8 @@
 | **BIM2** | `21,418` | `21,423` | `21,397` | **`99.89%`** (`21,395`) | `2.77` $\rightarrow$ `2.61` $\rightarrow$ **`0.00`** | `1.06` $\rightarrow$ `1.94` $\rightarrow$ **`0.00`** | `1.26` $\rightarrow$ `0.32` $\rightarrow$ **`0.04`** | `1.88 s` |
 | **Tổng / TB** | **`145,979`** | **`146,814`** | **`145,491`** | **`99.65%`** (`145,471`) | `5.15` $\rightarrow$ `4.87` $\rightarrow$ **`0.00 cm`** | `1.70` $\rightarrow$ `1.64` $\rightarrow$ **`0.31 cm`** | `1.72` $\rightarrow$ `0.66` $\rightarrow$ **`0.01 cm`** | **`13.46 s`** |
 
+> *Phân tích học thuật về đánh đổi giữa độ thẳng hàng lý tưởng (`Collinearity = 0.00 cm`) và sai số tâm so với lưới QGIS vẽ tay (`centroid_rmse_to_gt_cm` trong `topological_snapping_4plants.csv`):* Do bước `Topological Snapping` chiếu cứng mọi tấm pin cùng hàng lên hằng số tọa độ `v_ideal` theo hệ trục PCA của chuỗi, `Collinearity RMS = 0.00 cm` đạt được theo đúng định nghĩa hình học; tuy nhiên trên các chuỗi dài hàng trăm mét có độ võng thực địa/nét vẽ tay QGIS nhẹ (`5–12 cm`), bước nắn cứng làm `centroid_rmse_to_gt_cm` tăng ở 3/4 nhà máy (`TN19: 5.05 → 12.95 cm`, `TNDL: 3.90 → 5.62 cm`, `TT12: 11.44 → 12.33 cm`; riêng `BIM2` giảm `4.44 → 2.89 cm`). Ngược lại, bước trung gian `Mass-Spring (Sparse CG)` bảo toàn tâm rất sát lưới gốc (`TN19: 5.00 cm`, `TNDL: 4.18 cm`, `TT12: 11.02 cm`). Do đó, hệ thống tách rõ 2 vai trò: `Mass-Spring` dùng cho tinh chỉnh mượt đám mây tọa độ UAV (Module 2), còn `Topological Snapping` dùng để chuẩn hóa thẳng hàng khi điền khuyết bản đồ số CAD/GIS (Module 1).
+
 ### 2.2. Đánh giá riêng trên các dãy bàn pin chứa đường ghép ảnh bị méo (`Seamline Distorted Strings`)
 | Mã nhà máy | Số dãy chứa vùng méo | Số tấm đánh giá | `Seamline Collinearity RMS` (Thô $\rightarrow$ `Mass-Spring` $\rightarrow$ `Snapped`, cm) | `Seamline Pitch-U RMS` (Thô $\rightarrow$ `Mass-Spring` $\rightarrow$ `Snapped`, cm) |
 | :---: | :---: | ---: | :---: | :---: |
@@ -57,7 +59,7 @@ Chi tiết số liệu: [metrics/topological_snapping_4plants.csv](metrics/topol
 | :--- | ---: | ---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | `Strip_Cloud_250` *(1 ảnh UAV)* | `250` | `433` | **`0.94 ms`** (`13 it`) | `4.08 ms` (`14 it`) | `8.77 ms` | **`9.3×`** | `0.014 MB` vs `0.48 MB` (`-34.7×`) | `1.26 × 10⁻⁸ m` |
 | `Strip_Cloud_500` *(2 ảnh UAV)* | `500` | `871` | **`0.96 ms`** (`13 it`) | `4.30 ms` (`13 it`) | `15.19 ms` | **`15.8×`** | `0.028 MB` vs `1.91 MB` (`-69.2×`) | `1.42 × 10⁻⁸ m` |
-| `Strip_Cloud_1000` *(ửa dải bay)* | `1,000` | `1,746` | **`1.08 ms`** (`13 it`) | `5.45 ms` (`14 it`) | `42.06 ms` | **`38.8×`** | `0.055 MB` vs `7.63 MB` (`-138.2×`) | `1.75 × 10⁻⁸ m` |
+| `Strip_Cloud_1000` *(Nửa dải bay)* | `1,000` | `1,746` | **`1.08 ms`** (`13 it`) | `5.45 ms` (`14 it`) | `42.06 ms` | **`38.8×`** | `0.055 MB` vs `7.63 MB` (`-138.2×`) | `1.75 × 10⁻⁸ m` |
 | `Strip_Cloud_2000` *(1 dải bay)* | `2,000` | `3,496` | **`1.23 ms`** (`13 it`) | `7.20 ms` (`14 it`) | `315.29 ms` | **`256.0×`** | `0.111 MB` vs `30.52 MB` (`-276.1×`) | `1.89 × 10⁻⁸ m` |
 | `Strip_Cloud_3000` *(Dải bay dài)* | `3,000` | `5,246` | **`1.43 ms`** (`13 it`) | `9.21 ms` (`14 it`) | `482.35 ms` | **`336.9×`** | `0.166 MB` vs `68.66 MB` (`-414.0×`) | `1.70 × 10⁻⁸ m` |
 | `Strip_Cloud_5000` *(Cụm Block)* | `5,000` | `8,746` | **`1.72 ms`** (`13 it`) | `11.91 ms` (`13 it`) | `1,254.17 ms` | **`730.2×`** | `0.277 MB` vs `190.73 MB` (`-689.9×`) | `1.93 × 10⁻⁸ m` |
@@ -65,7 +67,7 @@ Chi tiết số liệu: [metrics/topological_snapping_4plants.csv](metrics/topol
 | **`TN19_Full_Plant`** *(Toàn trạm)* | **`36,739`** | **`63,693`** | **`20.59 ms`** (`14 it`) | `112.43 ms` (`14 it`) | *OOM (`10.30 GB`)* | — | **`2.02 MB`** vs `10,297.8 MB` (**`-5,102×`**) | — |
 | **`TNDL_Full_Plant`** *(Toàn trạm)* | **`50,825`** | **`75,926`** | **`20.44 ms`** (`12 it`) | `135.01 ms` (`13 it`) | *OOM (`19.71 GB`)* | — | **`2.51 MB`** vs `19,708.1 MB` (**`-7,841×`**) | — |
 
-Chi tiết số liệu: [metrics/mass_spring_solver_benchmark.csv](metrics/mass_spring_solver_benchmark.csv).
+Chi tiết số liệu: [metrics/mass_spring_solver_benchmark.csv](metrics/mass_spring_solver_benchmark.csv). *(Ghi chú: Cột `Sparse CG` ở Bảng 2.3 là thời gian riêng pha giải hệ `solve_ms`; khi tính cả pha dựng ma trận thưa `assembly_csr_ms`, tổng thời gian `sparse_cg_total_ms` tương ứng `3.63 ms` tại `M=3,000`, `5.81 ms` tại `M=5,000` và `62.83 ms` trên toàn trạm `TNDL 50,825` tấm — vẫn cực nhanh và chỉ dùng `2.51 MB` RAM).*
 
 ![Đối chứng độ phức tạp thời gian và bộ nhớ Sparse CG vs Dense](figures/mass_spring_cg_vs_dense_benchmark.png)
 
