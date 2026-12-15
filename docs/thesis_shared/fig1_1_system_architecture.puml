@@ -1,0 +1,101 @@
+@startuml fig1_1_scope_tv1
+!theme plain
+left to right direction
+scale 1.6
+skinparam shadowing false
+skinparam roundcorner 8
+skinparam componentStyle rectangle
+skinparam DefaultFontName "Segoe UI"
+skinparam DefaultFontSize 11
+
+title <b>Hình 1.1: Kiến trúc tổng thể hệ thống SolarGIS & Phạm vi đồ án cá nhân (SV1 - Phạm Hồng Thái)</b>
+
+package "PHẠM VI ĐỒ ÁN CÁ NHÂN (SV1 - MODULE 1)" as ScopeTV1 #FEF2F2;line:DC2626;line.dashed {
+    component "<b>Pipeline Ảnh Trực Giao Ortho</b>\n- Nội suy PCA khóa hướng hàng + DBSCAN\n- AI 1 (YOLO11s-OBB + SeamlineShift)\n- Suy luận ONNX Runtime cắt tỉa AOI\n- Xuất 4 gói PMTiles (-z 15-21 WebP)" as M1
+    component "<b>Thư viện spatial_grid_index</b>\n- STRtree + cKDTree O(log N)\n- Boundary Landmarks 2 đầu dải bay\n- Topological Snapping O(M)\n- Sparse Mass-Spring CG O(I.M)" as SGI
+    M1 --> SGI : Chuẩn hóa 145.979 tấm V3
+}
+
+package "Module 2: Chẩn đoán Nhiệt UAV (SV2 - Lã Minh Khánh)" as ScopeTV2 #F8FAFC {
+    component "<b>AI Worker Đa luồng (IEC TS 62446-3)</b>\n- DJI Thermal SDK 16-bit (e=0.85, d<=25m)\n- Khử méo DewarpData (P=K)\n- AI 2A (RGB Panel) + AI 2B (4 lớp lỗi nhiệt)\n- Strip Homography + Hungarian + Multi-View" as W2
+}
+
+package "Module 3: Nền tảng Bản sao số 100% Rust (SV3 - Nguyễn Hải Cường)" as ScopeTV3 #F8FAFC {
+    database "<b>PostGIS 16-3.4 (7 bảng) & Redis 7</b>\n- ST_AsMVT khóa nguyên mvt_id\n- Trigger MAX(flight_date)\n- Hàng đợi Job & Kênh Pub/Sub" as DB
+    component "<b>Rust Axum + Leptos WASM 60 FPS</b>\n- MapLibre WebGL (chống Ghost State)\n- Duyệt hậu kiểm QC & Xuất PDF Typst\n- Hybrid: Field GCS & VPS .id.vn + R2" as Web
+    DB <--> Web
+}
+
+SGI --> DB : Nạp 145.979 tấm V3 (.gpkg)
+SGI ..> W2 : Cung cấp API tra cứu & Landmarks
+M1 --> Web : 4 gói .pmtiles (77,82 MB)
+W2 <--> DB : Redis Queue / UPSERT lỗi / PubSub SSE
+@enduml
+
+@startuml fig1_1_scope_tv2
+!theme plain
+left to right direction
+scale 1.6
+skinparam shadowing false
+skinparam roundcorner 8
+skinparam componentStyle rectangle
+skinparam DefaultFontName "Segoe UI"
+skinparam DefaultFontSize 11
+
+title <b>Hình 1.1: Kiến trúc tổng thể hệ thống SolarGIS & Phạm vi đồ án cá nhân (SV2 - Lã Minh Khánh)</b>
+
+package "Module 1: Ortho Pipeline & Spatial Index (SV1 - Phạm Hồng Thái)" as ScopeTV1 #F8FAFC {
+    component "<b>Pipeline Ảnh Trực Giao Ortho</b>\n- Nội suy PCA khóa hướng hàng + DBSCAN\n- AI 1 (YOLO11s-OBB) & ONNX Runtime\n- Xuất 4 gói PMTiles (-z 15-21 WebP)" as M1
+    component "<b>Thư viện spatial_grid_index</b>\n- STRtree + cKDTree O(log N)\n- Boundary Landmarks & Snapping\n- Sparse Mass-Spring CG" as SGI
+    M1 --> SGI : Chuẩn hóa 145.979 tấm V3
+}
+
+package "PHẠM VI ĐỒ ÁN CÁ NHÂN (SV2 - MODULE 2)" as ScopeTV2 #FEF2F2;line:DC2626;line.dashed {
+    component "<b>AI Worker Đa luồng (IEC TS 62446-3)</b>\n- DJI Thermal SDK 16-bit (e=0.85, d<=25m)\n- Khử méo DewarpData (P=K) & Split 15m\n- AI 2A (RGB Panel) + AI 2B (4 lớp lỗi nhiệt)\n- Bidirectional Strip Homography + Negative-Space\n- Pruned Hungarian + Multi-View Deduplication" as W2
+}
+
+package "Module 3: Nền tảng Bản sao số 100% Rust (SV3 - Nguyễn Hải Cường)" as ScopeTV3 #F8FAFC {
+    database "<b>PostGIS 16-3.4 (7 bảng) & Redis 7</b>\n- ST_AsMVT khóa nguyên mvt_id\n- Trigger MAX(flight_date)" as DB
+    component "<b>Rust Axum + Leptos WASM 60 FPS</b>\n- MapLibre WebGL (chống Ghost State)\n- Duyệt hậu kiểm QC & Xuất PDF Typst\n- Hybrid: Field GCS & VPS .id.vn + R2" as Web
+    DB <--> Web
+}
+
+SGI --> DB : Nạp 145.979 tấm V3 (.gpkg)
+SGI ..> W2 : Cung cấp API tra cứu & Landmarks
+M1 --> Web : 4 gói .pmtiles (77,82 MB)
+W2 <--> DB : Redis Queue / UPSERT lỗi / PubSub SSE
+@enduml
+
+@startuml fig1_1_scope_tv3
+!theme plain
+left to right direction
+scale 1.6
+skinparam shadowing false
+skinparam roundcorner 8
+skinparam componentStyle rectangle
+skinparam DefaultFontName "Segoe UI"
+skinparam DefaultFontSize 11
+
+title <b>Hình 1.1: Kiến trúc tổng thể hệ thống SolarGIS & Phạm vi đồ án cá nhân (SV3 - Nguyễn Hải Cường)</b>
+
+package "Module 1: Ortho Pipeline & Spatial Index (SV1 - Phạm Hồng Thái)" as ScopeTV1 #F8FAFC {
+    component "<b>Pipeline Ảnh Trực Giao Ortho</b>\n- Nội suy PCA khóa hướng hàng + DBSCAN\n- AI 1 (YOLO11s-OBB) & Xuất 4 gói PMTiles" as M1
+    component "<b>Thư viện spatial_grid_index</b>\n- STRtree + cKDTree + Snapping + Mass-Spring" as SGI
+    M1 --> SGI : Chuẩn hóa 145.979 tấm V3
+}
+
+package "Module 2: Chẩn đoán Nhiệt UAV (SV2 - Lã Minh Khánh)" as ScopeTV2 #F8FAFC {
+    component "<b>AI Worker Đa luồng (IEC TS 62446-3)</b>\n- DJI Thermal SDK 16-bit + DewarpData (P=K)\n- AI 2A + AI 2B + Strip Homography\n- Pruned Hungarian + Multi-View Deduplication" as W2
+}
+
+package "PHẠM VI ĐỒ ÁN CÁ NHÂN (SV3 - MODULE 3)" as ScopeTV3 #FEF2F2;line:DC2626;line.dashed {
+    database "<b>PostGIS 16-3.4 (7 bảng 3NF) & Redis 7</b>\n- PTTKHT 6 bước & ERD 7 bảng (EPSG:32649)\n- ST_AsMVT khóa nguyên mvt_id\n- Trigger an toàn thời gian MAX(flight_date)" as DB
+    component "<b>100% Full-Stack Rust & Hạ tầng Lai</b>\n- solar_shared + Axum Backend + SSE Realtime\n- Leptos WASM + MapLibre WebGL 60 FPS\n- Duyệt QC & Xuất biên bản PDF Typst\n- NGINX Single-Origin, VPS .id.vn, R2 & CI/CD" as Web
+    DB <--> Web
+}
+
+SGI --> DB : Nạp 145.979 tấm V3 (.gpkg)
+SGI ..> W2 : Cung cấp API tra cứu & Landmarks
+M1 --> Web : 4 gói .pmtiles (77,82 MB)
+W2 <--> DB : Redis Queue / UPSERT lỗi / PubSub SSE
+@enduml
