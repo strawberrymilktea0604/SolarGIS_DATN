@@ -1,0 +1,25 @@
+[
+  {
+    "AllowedOrigins": [
+      "https://solargis.example.id.vn",
+      "http://localhost",
+      "http://localhost:3000"
+    ],
+    "AllowedMethods": [
+      "GET",
+      "HEAD"
+    ],
+    "AllowedHeaders": [
+      "Range",
+      "If-None-Match",
+      "Content-Type"
+    ],
+    "ExposeHeaders": [
+      "Content-Range",
+      "Content-Length",
+      "ETag",
+      "Accept-Ranges"
+    ],
+    "MaxAgeSeconds": 86400
+  }
+]
