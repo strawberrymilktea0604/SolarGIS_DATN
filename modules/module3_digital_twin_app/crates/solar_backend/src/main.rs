@@ -4,7 +4,7 @@
 
 use axum::{
     extract::{DefaultBodyLimit, Multipart, Path, Query, State},
-    http::{header, StatusCode},
+    http::{header, HeaderValue, Method, StatusCode},
     response::{
         sse::{Event, KeepAlive, Sse},
         IntoResponse,
@@ -31,7 +31,10 @@ use std::{
 };
 use tokio::sync::broadcast;
 use tokio_stream::wrappers::BroadcastStream;
-use tower_http::{cors::CorsLayer, services::ServeDir};
+use tower_http::{
+    cors::{AllowOrigin, CorsLayer},
+    services::ServeDir,
+};
 use uuid::Uuid;
 
 /// Bộ đệm Vector Tiles trong RAM (giới hạn 2.048 tiles ~ 35 MB RAM) giúp chịu tải > 500 req/s với độ trễ < 2 ms
@@ -289,7 +292,7 @@ async fn main() -> anyhow::Result<()> {
         .nest_service("/tiles", ServeDir::new(tiles_dir))
         .nest_service("/data/crops", ServeDir::new(crops_dir))
         .layer(DefaultBodyLimit::max(512 * 1024 * 1024))
-        .layer(CorsLayer::permissive())
+        .layer(build_cors_layer())
         .with_state(state);
 
     let port: u16 = std::env::var("BACKEND_PORT")
@@ -311,6 +314,49 @@ async fn main() -> anyhow::Result<()> {
 async fn shutdown_signal() {
     let _ = tokio::signal::ctrl_c().await;
     tracing::info!("Ctrl+C received, shutting down gracefully...");
+}
+
+/// Cấu hình CORS an toàn theo mô hình Single-Origin (Tuần 7 - V6.3):
+/// - Mặc định (khi đi qua NGINX Single-Origin): không mở wildcard Access-Control-Allow-Origin.
+/// - Khi dev local khác cổng: đọc danh sách origin hợp lệ từ biến môi trường CORS_ALLOWED_ORIGINS.
+fn build_cors_layer() -> CorsLayer {
+    let raw = std::env::var("CORS_ALLOWED_ORIGINS").unwrap_or_default();
+    let origins: Vec<HeaderValue> = raw
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .filter_map(|s| HeaderValue::from_str(s).ok())
+        .collect();
+
+    if origins.is_empty() {
+        tracing::info!("CORS: Single-Origin mode active (wildcard CORS disabled)");
+        CorsLayer::new()
+    } else {
+        tracing::info!("CORS: Explicit allowed origins active ({} origins)", origins.len());
+        CorsLayer::new()
+            .allow_origin(AllowOrigin::list(origins))
+            .allow_methods([
+                Method::GET,
+                Method::POST,
+                Method::PATCH,
+                Method::DELETE,
+                Method::OPTIONS,
+            ])
+            .allow_headers([
+                header::CONTENT_TYPE,
+                header::AUTHORIZATION,
+                header::ACCEPT,
+                header::RANGE,
+                header::IF_NONE_MATCH,
+            ])
+            .expose_headers([
+                header::CONTENT_RANGE,
+                header::CONTENT_LENGTH,
+                header::ACCEPT_RANGES,
+                header::ETAG,
+                header::CONTENT_DISPOSITION,
+            ])
+    }
 }
 
 async fn health_check(State(state): State<AppState>) -> impl IntoResponse {
