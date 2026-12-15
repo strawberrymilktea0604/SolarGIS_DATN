@@ -22,12 +22,12 @@
     #grid(
       columns: (1fr, 1fr),
       align(left)[#text(size: 8pt, fill: luma(90))[Hệ thống Bản sao số & AI Đa luồng (HUCE) · Chuẩn #data.generated_at]],
-      align(right)[#text(size: 8pt, fill: luma(90))[Trang #counter(page).display("1 / 1", both: true)]],
+      align(right)[#text(size: 8pt, fill: luma(90))[Trang #context counter(page).display("1 / 1", both: true)]],
     )
   ],
 )
 
-#set text(font: ("Liberation Sans", "DejaVu Sans", "Segoe UI", "Arial"), size: 9.5pt, lang: "vi")
+#set text(font: ("DejaVu Sans", "Liberation Sans", "Libertinus Serif"), size: 9.5pt, lang: "vi")
 
 #align(center)[
   #text(size: 14pt, weight: "bold")[BIÊN BẢN CHẨN ĐOÁN KHUYẾT TẬT NHIỆT NHÀ MÁY ĐIỆN MẶT TRỜI] \
@@ -45,12 +45,12 @@
     row-gutter: 4pt,
     column-gutter: 12pt,
     [*Nhà máy:* #plant.plant_code — #plant.plant_name],
-    [*Mã chiến dịch:* #text(font: "DejaVu Sans Mono", size: 8.5pt)[#camp.campaign_id]],
+    [*Mã chiến dịch:* #text(font: ("DejaVu Sans Mono", "DejaVu Sans"), size: 8.5pt)[#camp.campaign_id]],
     [*Tên đợt bay:* #camp.campaign_name],
     [*Ngày bay / Trạng thái:* #camp.flight_date (#camp.status)],
     [*Camera & Độ cao:* #camp.uav_camera_model · #camp.planned_altitude_m m (GSD #camp.gsd_thermal_cm cm/px)],
     [*Bức xạ $G_"POA"$ / Gió:* #camp.irradiance_wm2 W/m² · #camp.wind_speed_ms m/s],
-    [*Phát xạ kính ($varepsilon$) / Phản xạ:* #camp.emissivity · #camp.reflected_temp_c °C],
+    [*Phát xạ kính ($epsilon.alt$) / Phản xạ:* #camp.emissivity · #camp.reflected_temp_c °C],
     [*Môi trường / Độ ẩm:* #camp.ambient_temp_c °C · #camp.relative_humidity_pct %],
   )
 ]
@@ -92,7 +92,7 @@
 )
 
 #v(0.35cm)
-*3. Danh mục Tấm pin Khuyết tật Nhiệt Cần Bảo trì O&M (`#data.faults.len()` bản ghi):*
+*3. Danh mục Tấm pin Khuyết tật Nhiệt Cần Bảo trì O&M (#data.faults.len() bản ghi):*
 #v(4pt)
 
 #if data.faults.len() == 0 [
@@ -118,7 +118,7 @@
     ),
     ..data.faults.enumerate().map(((idx, r)) => (
       text(size: 8pt)[#(idx + 1)],
-      text(size: 7.5pt)[#text(font: "DejaVu Sans Mono", weight: "bold")[#r.module_id] \ #r.block_code · #r.string_code (R#r.row_id P#r.pin_index)],
+      text(size: 7.5pt)[#text(font: ("DejaVu Sans Mono", "DejaVu Sans"), weight: "bold")[#r.module_id] \ #r.block_code · #r.string_code (R#r.row_id P#r.pin_index)],
       text(size: 8pt)[#r.fault_class],
       text(size: 8pt, weight: "bold", fill: if r.iec_coa_class == 3 { rgb("#be123c") } else { rgb("#b45309") })[CoA #r.iec_coa_class \ #r.om_priority],
       text(size: 8pt)[#r.temp_max_c / #r.temp_median_ref_c °C],
