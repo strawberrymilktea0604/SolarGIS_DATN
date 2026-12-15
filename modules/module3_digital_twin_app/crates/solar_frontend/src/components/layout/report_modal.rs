@@ -1,4 +1,4 @@
-//! Modal Xuất Báo cáo Kỹ thuật chuẩn IEC TS 62446-3:2017
+//! Modal Xuất Báo cáo Kỹ thuật chuẩn IEC TS 62446-3:2017 (Typst PDF + CSV Blob Download)
 
 use leptos::{
     component, create_rw_signal, expect_context, view, IntoView, Show, SignalGet,
@@ -9,23 +9,28 @@ use wasm_bindgen_futures::spawn_local;
 use crate::api;
 use crate::components::icons::{IconFileText, IconX};
 use crate::components::primitives::{format_vn_int, DataRow, KpiCell};
+use crate::map_bridge::download_binary_file;
 use crate::state::{find_plant_preset, AppSignals};
 
 #[component]
 pub fn IecReportModal() -> impl IntoView {
     let signals = expect_context::<AppSignals>();
     let exporting = create_rw_signal(false);
-    let export_msg = create_rw_signal::<Option<String>>(None);
+    let export_msg = create_rw_signal::<Option<(bool, String)>>(None);
 
-    let on_export = move |_| {
-        let camp_id = signals
+    let resolve_target_campaign = move || {
+        signals
             .selected_campaign_id
             .get_untracked()
-            .or_else(|| signals.campaigns.get_untracked().first().map(|c| c.id));
-        let Some(cid) = camp_id else {
-            export_msg.set(Some(
+            .or_else(|| signals.campaigns.get_untracked().first().map(|c| c.id))
+    };
+
+    let on_export_pdf = move |_| {
+        let Some(cid) = resolve_target_campaign() else {
+            export_msg.set(Some((
+                true,
                 "Chưa có đợt bay nào được chọn hoặc lưu trong PostGIS để xuất PDF.".to_string(),
-            ));
+            )));
             return;
         };
 
@@ -33,20 +38,51 @@ pub fn IecReportModal() -> impl IntoView {
         export_msg.set(None);
         spawn_local(async move {
             match api::export_campaign_report_pdf(cid).await {
-                Ok(bytes_len) => {
-                    if bytes_len == 0 {
-                        export_msg.set(Some(
-                            "Endpoint POST /report.pdf đã phản hồi HTTP 200 OK (bản Typst đang ở chế độ khung rỗng 0 bytes — sẵn sàng gắn template ở bước báo cáo PDF)."
-                                .to_string(),
-                        ));
-                    } else {
-                        export_msg.set(Some(format!(
-                            "Đã tạo xong báo cáo IEC PDF ({} bytes).",
-                            bytes_len
-                        )));
-                    }
+                Ok(res) => {
+                    let kb = (res.bytes.len() as f64) / 1024.0;
+                    download_binary_file(&res.bytes, "application/pdf", &res.filename);
+                    let compile_info = res
+                        .compile_ms
+                        .map(|ms| format!(" · Typst biên dịch {:.1} ms", ms))
+                        .unwrap_or_default();
+                    let msg = format!(
+                        "Đã tải xuống {} ({:.1} KB{}).",
+                        res.filename, kb, compile_info
+                    );
+                    export_msg.set(Some((false, msg.clone())));
+                    signals.status_notice.set(Some(msg));
                 }
-                Err(e) => export_msg.set(Some(e)),
+                Err(e) => {
+                    export_msg.set(Some((true, e)));
+                }
+            }
+            exporting.set(false);
+        });
+    };
+
+    let on_export_csv = move |_| {
+        let Some(cid) = resolve_target_campaign() else {
+            export_msg.set(Some((
+                true,
+                "Chưa có đợt bay nào được chọn hoặc lưu trong PostGIS để xuất CSV.".to_string(),
+            )));
+            return;
+        };
+
+        exporting.set(true);
+        export_msg.set(None);
+        spawn_local(async move {
+            match api::export_campaign_report_csv(cid).await {
+                Ok(res) => {
+                    let kb = (res.bytes.len() as f64) / 1024.0;
+                    download_binary_file(&res.bytes, "text/csv;charset=utf-8", &res.filename);
+                    let msg = format!("Đã tải xuống bảng O&M {} ({:.1} KB).", res.filename, kb);
+                    export_msg.set(Some((false, msg.clone())));
+                    signals.status_notice.set(Some(msg));
+                }
+                Err(e) => {
+                    export_msg.set(Some((true, e)));
+                }
             }
             exporting.set(false);
         });
@@ -60,7 +96,7 @@ pub fn IecReportModal() -> impl IntoView {
                         <div>
                             <div class="text-heading">"Xuất Báo cáo Kiểm định Nhiệt IEC TS 62446-3"</div>
                             <div style="font-size: 11px; color: var(--text-muted);">
-                                "Tổng hợp thống kê CoA 1-2-3, thông số DJI SDK & danh mục tấm pin cần bảo trì O&M"
+                                "Biên dịch PDF thật bằng Typst (tokio::task::spawn_blocking) & Danh mục O&M CSV"
                             </div>
                         </div>
                         <button
@@ -82,7 +118,20 @@ pub fn IecReportModal() -> impl IntoView {
                                 .get()
                                 .and_then(|cid| signals.campaigns.get().into_iter().find(|c| c.id == cid))
                                 .map(|c| c.campaign_name)
-                                .unwrap_or_else(|| "Hiện trạng tổng hợp mới nhất".to_string());
+                                .unwrap_or_else(|| "Đợt bay mới nhất của nhà máy".to_string());
+
+                            let qc_clo2_label = signals
+                                .qc_summary
+                                .get()
+                                .map(|s| {
+                                    format!(
+                                        "{} chờ duyệt · {:.2}% cần QC (Precision {:.1}%)",
+                                        s.pending_qc_count,
+                                        s.human_review_ratio_pct,
+                                        s.online_precision_pct
+                                    )
+                                })
+                                .unwrap_or_else(|| "Chưa có thống kê QC đợt bay".to_string());
 
                             view! {
                                 <div class="kpi-grid-3">
@@ -94,32 +143,40 @@ pub fn IecReportModal() -> impl IntoView {
                                 <div style="border-top: 1px solid var(--border-subtle); padding-top: 10px;">
                                     <DataRow label="Nhà máy" value=format!("{} · {}", preset.code, preset.name) />
                                     <DataRow label="Đợt bay xuất báo cáo" value=camp_name />
-                                    <DataRow label="Chuẩn tham chiếu" value="IEC TS 62446-3:2017" />
-                                    <DataRow label="Hệ quy chiếu GIS" value="VN-2000 / UTM Zone 49N (EPSG:32649)" />
+                                    <DataRow label="Kiểm duyệt QC (CLO2)" value=qc_clo2_label />
+                                    <DataRow label="Chuẩn tham chiếu" value="IEC TS 62446-3:2017 · EPSG:32649" />
                                 </div>
                             }
                         }}
 
-                        {move || export_msg.get().map(|msg| view! {
-                            <div class="alert-banner info">{msg}</div>
+                        {move || export_msg.get().map(|(is_err, msg)| {
+                            let cls = if is_err { "alert-banner danger" } else { "alert-banner info" };
+                            view! { <div class=cls>{msg}</div> }
                         })}
                     </div>
 
                     <div class="modal-footer">
                         <button
-                            class="btn-secondary"
+                            class="btn-ghost"
                             on:click=move |_| signals.show_iec_report_modal.set(false)
                         >
                             "Đóng"
                         </button>
                         <button
+                            class="btn-secondary"
+                            disabled=move || exporting.get()
+                            on:click=on_export_csv
+                        >
+                            <span>"Tải CSV O&M"</span>
+                        </button>
+                        <button
                             class="btn-primary"
                             disabled=move || exporting.get()
-                            on:click=on_export
+                            on:click=on_export_pdf
                         >
                             <IconFileText size=14 />
                             <span>
-                                {move || if exporting.get() { "Đang biên dịch Typst..." } else { "Tạo & Kiểm tra PDF IEC" }}
+                                {move || if exporting.get() { "Đang biên dịch Typst..." } else { "Tải Biên bản PDF (Typst)" }}
                             </span>
                         </button>
                     </div>

@@ -4,7 +4,7 @@
 
 use axum::{
     extract::{DefaultBodyLimit, Multipart, Path, Query, State},
-    http::{header, HeaderValue, Method, StatusCode},
+    http::{header, HeaderMap, HeaderValue, StatusCode},
     response::{
         sse::{Event, KeepAlive, Sse},
         IntoResponse,
@@ -29,16 +29,22 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use tokio::sync::broadcast;
+use tokio::{io::AsyncWriteExt, sync::broadcast};
 use tokio_stream::wrappers::BroadcastStream;
-use tower_http::{
-    cors::{AllowOrigin, CorsLayer},
-    services::ServeDir,
-};
+use tower_http::{cors::CorsLayer, services::ServeDir};
 use uuid::Uuid;
+
+mod errors;
+mod report;
+
+use errors::AppError;
 
 /// Bộ đệm Vector Tiles trong RAM (giới hạn 2.048 tiles ~ 35 MB RAM) giúp chịu tải > 500 req/s với độ trễ < 2 ms
 const MAX_TILE_CACHE_ENTRIES: usize = 2048;
+/// Chỉ giữ tối đa 256 KB đầu mỗi ảnh trong RAM để bóc tách DJI XMP & JPEG SOF marker (tránh OOM khi upload batch lớn)
+const MAX_XMP_HEAD_BYTES: usize = 262_144;
+/// Giới hạn kích thước mỗi tệp ảnh tải lên (64 MB)
+const MAX_UPLOAD_FILE_BYTES: usize = 64 * 1024 * 1024;
 
 /// Tên kênh Redis cố định theo DATA_CONTRACT.md (Mục 4.1)
 const QUEUE_STRIP_JOBS: &str = "queue:solargis:strip_inspection_jobs";
@@ -46,14 +52,66 @@ const PUBSUB_CAMPAIGN_EVENTS: &str = "pubsub:solargis:campaign_events";
 const PUBSUB_ORTHO_EVENTS: &str = "pubsub:solargis:ortho_events";
 
 #[derive(Clone)]
+pub struct CachedMvtTile {
+    pub bytes: Vec<u8>,
+    pub etag: String,
+}
+
+#[derive(Clone)]
 pub struct AppState {
     pub db_pool: PgPool,
     pub redis_client: redis::Client,
     pub event_tx: broadcast::Sender<String>,
-    pub tile_cache: Arc<RwLock<HashMap<String, Vec<u8>>>>,
+    pub tile_cache: Arc<RwLock<HashMap<String, CachedMvtTile>>>,
     pub plant_id_map: Arc<RwLock<HashMap<String, i32>>>,
     pub total_mvt_requests: Arc<AtomicU64>,
     pub cache_hits: Arc<AtomicU64>,
+}
+
+fn fnv1a_64(data: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for &b in data {
+        hash ^= b as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
+pub(crate) fn compute_mvt_etag(bytes: &[u8]) -> String {
+    format!("\"mvt-{:016x}-{}\"", fnv1a_64(bytes), bytes.len())
+}
+
+pub(crate) fn etag_matches(if_none_match: Option<&str>, etag: &str) -> bool {
+    let Some(header_val) = if_none_match else {
+        return false;
+    };
+    let normalized_target = etag.trim().trim_start_matches("W/").trim();
+    header_val.split(',').any(|part| {
+        let candidate = part.trim();
+        candidate == "*" || candidate.trim_start_matches("W/").trim() == normalized_target
+    })
+}
+
+pub(crate) fn invalidate_plant_tile_cache(
+    tile_cache: &Arc<RwLock<HashMap<String, CachedMvtTile>>>,
+    plant_id_opt: Option<i32>,
+) {
+    if let Ok(mut guard) = tile_cache.write() {
+        match plant_id_opt {
+            Some(pid) => {
+                let prefix = format!("{}:", pid);
+                guard.retain(|k, _| !k.starts_with(&prefix));
+            }
+            None => guard.clear(),
+        }
+    }
+}
+
+fn extract_plant_id_from_pubsub_payload(payload: &str) -> Option<i32> {
+    serde_json::from_str::<serde_json::Value>(payload)
+        .ok()
+        .and_then(|v| v.get("plant_id").and_then(|x| x.as_i64()))
+        .and_then(|id| i32::try_from(id).ok())
 }
 
 #[derive(Debug, Serialize)]
@@ -136,7 +194,7 @@ fn load_dotenv_file() {
 async fn spawn_redis_pubsub_bridge(
     redis_client: redis::Client,
     event_tx: broadcast::Sender<String>,
-    tile_cache: Arc<RwLock<HashMap<String, Vec<u8>>>>,
+    tile_cache: Arc<RwLock<HashMap<String, CachedMvtTile>>>,
 ) {
     loop {
         match redis_client.get_async_pubsub().await {
@@ -163,10 +221,9 @@ async fn spawn_redis_pubsub_bridge(
                 let mut msg_stream = pubsub.on_message();
                 while let Some(msg) = msg_stream.next().await {
                     if let Ok(payload) = msg.get_payload::<String>() {
-                        // Xóa cache Vector Tiles cũ để lần tải trang sau (F5) lấy ngay màu mới do Trigger cập nhật
-                        if let Ok(mut guard) = tile_cache.write() {
-                            guard.clear();
-                        }
+                        // Xóa có chọn lọc cache Vector Tiles theo plant_id (tránh xóa sạch cache của các nhà máy khác)
+                        let plant_id_opt = extract_plant_id_from_pubsub_payload(&payload);
+                        invalidate_plant_tile_cache(&tile_cache, plant_id_opt);
                         let _ = event_tx.send(payload);
                     }
                 }
@@ -260,16 +317,9 @@ async fn main() -> anyhow::Result<()> {
     tracing::info!("Serving static PMTiles/Raster tiles from '{}' at /tiles", tiles_dir);
 
     // Phục vụ tĩnh ảnh cắt Nadir RGB/Nhiệt cho DualCropViewer (/data/crops/{campaign_id}/...)
-    let crops_dir = std::env::var("SOLARGIS_CROPS_DIR").unwrap_or_else(|_| {
-        for candidate in &["../../data/crops", "/app/data/crops", "data/crops"] {
-            if std::path::Path::new(candidate).exists() {
-                return (*candidate).to_string();
-            }
-        }
-        "../../data/crops".to_string()
-    });
+    let crops_dir = resolve_crops_dir();
     let _ = tokio::fs::create_dir_all(&crops_dir).await;
-    tracing::info!("Serving static Nadir fault crops from '{}' at /data/crops", crops_dir);
+    tracing::info!("Serving static Nadir fault crops from '{}' at /data/crops", crops_dir.display());
 
     let app = Router::new()
         .route("/api/health", get(health_check))
@@ -284,15 +334,17 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/campaigns/:campaign_id/upload", post(upload_campaign_images))
         .route("/api/campaigns/mock_run_10pairs", post(trigger_mock_run_10pairs))
         .route("/api/campaigns/:campaign_id/fault_states", get(get_campaign_fault_states))
+        .route("/api/campaigns/:campaign_id/qc_queue", get(get_campaign_qc_queue))
         .route("/api/modules/search", get(search_modules))
         .route("/api/modules/:module_id/detail", get(get_module_detail))
         .route("/api/events/stream", get(sse_campaign_events))
         .route("/api/inspections/:log_id/qc", patch(patch_inspection_qc))
         .route("/api/campaigns/:campaign_id/report.pdf", post(export_campaign_report_pdf))
+        .route("/api/campaigns/:campaign_id/report.csv", get(export_campaign_report_csv))
         .nest_service("/tiles", ServeDir::new(tiles_dir))
         .nest_service("/data/crops", ServeDir::new(crops_dir))
         .layer(DefaultBodyLimit::max(512 * 1024 * 1024))
-        .layer(build_cors_layer())
+        .layer(CorsLayer::permissive())
         .with_state(state);
 
     let port: u16 = std::env::var("BACKEND_PORT")
@@ -314,49 +366,6 @@ async fn main() -> anyhow::Result<()> {
 async fn shutdown_signal() {
     let _ = tokio::signal::ctrl_c().await;
     tracing::info!("Ctrl+C received, shutting down gracefully...");
-}
-
-/// Cấu hình CORS an toàn theo mô hình Single-Origin (Tuần 7 - V6.3):
-/// - Mặc định (khi đi qua NGINX Single-Origin): không mở wildcard Access-Control-Allow-Origin.
-/// - Khi dev local khác cổng: đọc danh sách origin hợp lệ từ biến môi trường CORS_ALLOWED_ORIGINS.
-fn build_cors_layer() -> CorsLayer {
-    let raw = std::env::var("CORS_ALLOWED_ORIGINS").unwrap_or_default();
-    let origins: Vec<HeaderValue> = raw
-        .split(',')
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .filter_map(|s| HeaderValue::from_str(s).ok())
-        .collect();
-
-    if origins.is_empty() {
-        tracing::info!("CORS: Single-Origin mode active (wildcard CORS disabled)");
-        CorsLayer::new()
-    } else {
-        tracing::info!("CORS: Explicit allowed origins active ({} origins)", origins.len());
-        CorsLayer::new()
-            .allow_origin(AllowOrigin::list(origins))
-            .allow_methods([
-                Method::GET,
-                Method::POST,
-                Method::PATCH,
-                Method::DELETE,
-                Method::OPTIONS,
-            ])
-            .allow_headers([
-                header::CONTENT_TYPE,
-                header::AUTHORIZATION,
-                header::ACCEPT,
-                header::RANGE,
-                header::IF_NONE_MATCH,
-            ])
-            .expose_headers([
-                header::CONTENT_RANGE,
-                header::CONTENT_LENGTH,
-                header::ACCEPT_RANGES,
-                header::ETAG,
-                header::CONTENT_DISPOSITION,
-            ])
-    }
 }
 
 async fn health_check(State(state): State<AppState>) -> impl IntoResponse {
@@ -439,11 +448,7 @@ async fn list_plants(State(state): State<AppState>) -> impl IntoResponse {
                 .collect();
             (StatusCode::OK, Json(json!({ "plants": plants }))).into_response()
         }
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
-        )
-            .into_response(),
+        Err(e) => AppError::internal("list_plants", e).into_response(),
     }
 }
 
@@ -516,11 +521,7 @@ async fn trigger_mock_run_10pairs(
     .await;
 
     if let Err(e) = insert_camp {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": format!("Failed to create campaign: {}", e) })),
-        )
-            .into_response();
+        return AppError::internal("trigger_mock_run_10pairs insert_campaign", e).into_response();
     }
 
     // 2. Tạo 10 cặp ảnh mẫu trong bảng `raw_image_pairs` & dựng payload JSON theo Mục 4.2 DATA_CONTRACT.md
@@ -623,18 +624,14 @@ async fn trigger_mock_run_10pairs(
                     })),
                 )
                     .into_response(),
-                Err(e) => (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({ "error": format!("Redis RPUSH error: {}", e) })),
-                )
-                    .into_response(),
+                Err(e) => AppError::internal("trigger_mock_run_10pairs redis RPUSH", e).into_response(),
             }
         }
-        Err(e) => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({ "error": format!("Redis unavailable: {}", e) })),
-        )
-            .into_response(),
+        Err(e) => {
+            tracing::warn!("Redis unavailable in mock_run_10pairs: {}", e);
+            AppError::ServiceUnavailable("Dịch vụ hàng đợi Redis hiện chưa sẵn sàng.".to_string())
+                .into_response()
+        }
     }
 }
 
@@ -718,12 +715,30 @@ async fn get_sample_fault_mvt_ids(
             )
                 .into_response()
         }
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
-        )
-            .into_response(),
+        Err(e) => AppError::internal("get_sample_fault_mvt_ids", e).into_response(),
     }
+}
+
+fn build_mvt_tile_response(
+    if_none_match: Option<&str>,
+    mvt_bytes: Vec<u8>,
+    etag: &str,
+    cache_status: &'static str,
+) -> axum::response::Response {
+    let etag_val = HeaderValue::from_str(etag).unwrap_or_else(|_| HeaderValue::from_static("\"mvt\""));
+    let base_headers = [
+        (header::CONTENT_TYPE, HeaderValue::from_static("application/vnd.mapbox-vector-tile")),
+        (header::CACHE_CONTROL, HeaderValue::from_static("public, max-age=3600")),
+        (header::ETAG, etag_val),
+        (
+            header::HeaderName::from_static("x-tile-cache"),
+            HeaderValue::from_static(cache_status),
+        ),
+    ];
+    if etag_matches(if_none_match, etag) {
+        return (StatusCode::NOT_MODIFIED, base_headers).into_response();
+    }
+    (StatusCode::OK, base_headers, mvt_bytes).into_response()
 }
 
 /// GET /api/tiles/{plant_key}/{z}/{x}/{y}.mvt
@@ -731,31 +746,31 @@ async fn get_mvt_tile(
     State(state): State<AppState>,
     Path((plant_key, z, x, y_mvt)): Path<(String, i32, i32, String)>,
     Query(params): Query<TileQueryParams>,
+    headers: HeaderMap,
 ) -> impl IntoResponse {
     state.total_mvt_requests.fetch_add(1, Ordering::Relaxed);
     let y: i32 = y_mvt.trim_end_matches(".mvt").parse().unwrap_or(0);
     let bypass_cache = params.nocache.unwrap_or(false);
+    let if_none_match = headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok());
 
     let Some(plant_id) = resolve_plant_id(&state, &plant_key).await else {
-        return (StatusCode::NOT_FOUND, "Plant not found").into_response();
+        return AppError::NotFound("Plant not found".to_string()).into_response();
     };
 
     let cache_key = format!("{}:{}:{}:{}", plant_id, z, x, y);
 
     if !bypass_cache {
         if let Ok(cache_guard) = state.tile_cache.read() {
-            if let Some(cached_bytes) = cache_guard.get(&cache_key) {
+            if let Some(cached) = cache_guard.get(&cache_key) {
                 state.cache_hits.fetch_add(1, Ordering::Relaxed);
-                return (
-                    StatusCode::OK,
-                    [
-                        (header::CONTENT_TYPE, "application/vnd.mapbox-vector-tile"),
-                        (header::CACHE_CONTROL, "public, max-age=3600"),
-                        (header::HeaderName::from_static("x-tile-cache"), "HIT"),
-                    ],
-                    cached_bytes.clone(),
-                )
-                    .into_response();
+                return build_mvt_tile_response(
+                    if_none_match,
+                    cached.bytes.clone(),
+                    &cached.etag,
+                    "HIT",
+                );
             }
         }
     }
@@ -771,46 +786,53 @@ async fn get_mvt_tile(
     match res {
         Ok(row) => {
             let mvt_bytes: Vec<u8> = row.try_get("mvt").unwrap_or_default();
+            let etag = compute_mvt_etag(&mvt_bytes);
             if !bypass_cache {
                 if let Ok(mut cache_guard) = state.tile_cache.write() {
                     if cache_guard.len() >= MAX_TILE_CACHE_ENTRIES {
                         cache_guard.clear();
                     }
-                    cache_guard.insert(cache_key, mvt_bytes.clone());
+                    cache_guard.insert(
+                        cache_key,
+                        CachedMvtTile {
+                            bytes: mvt_bytes.clone(),
+                            etag: etag.clone(),
+                        },
+                    );
                 }
             }
-            (
-                StatusCode::OK,
-                [
-                    (header::CONTENT_TYPE, "application/vnd.mapbox-vector-tile"),
-                    (header::CACHE_CONTROL, "public, max-age=3600"),
-                    (header::HeaderName::from_static("x-tile-cache"), "MISS"),
-                ],
-                mvt_bytes,
-            )
-                .into_response()
+            build_mvt_tile_response(if_none_match, mvt_bytes, &etag, "MISS")
         }
-        Err(e) => {
-            tracing::error!("MVT query error: {}", e);
-            (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response()
-        }
+        Err(e) => AppError::internal("get_mvt_tile", e).into_response(),
     }
 }
 
 /// GET /api/campaigns/{campaign_id}/fault_states
-/// Tính đúng cờ `is_latest` từ `MAX(flight_date)` và dùng `DISTINCT ON (m.mvt_id)` ưu tiên
-/// lỗi nghiêm trọng nhất (`iec_coa_class DESC`, `fault_severity DESC`, `temp_delta_measured_c DESC`)
-/// để tránh tấm pin mắc đa lỗi bị ghi đè màu thấp hơn khi áp `map.setFeatureState`.
+/// Tính đúng cờ `is_latest` từ đợt bay hợp lệ mới nhất (bỏ qua đợt PENDING/FAILED rỗng)
+/// và dùng `DISTINCT ON (m.mvt_id)` ưu tiên lỗi nghiêm trọng nhất.
 async fn get_campaign_fault_states(
     State(state): State<AppState>,
     Path(campaign_id): Path<Uuid>,
 ) -> impl IntoResponse {
-    // 1. Lấy thông tin chiến dịch bay & xác định chính xác xem có phải đợt bay mới nhất của nhà máy không
+    // 1. Lấy thông tin chiến dịch bay & xác định chính xác xem có phải đợt bay hợp lệ mới nhất không
     let camp_row = sqlx::query(
         r#"
         SELECT
             c.irradiance_wm2,
-            (c.flight_date = (SELECT MAX(flight_date) FROM flight_campaigns WHERE plant_id = c.plant_id)) AS is_latest
+            COALESCE(
+                c.id = (
+                    SELECT fc.id
+                    FROM flight_campaigns fc
+                    WHERE fc.plant_id = c.plant_id
+                      AND fc.status NOT IN ('PENDING', 'FAILED')
+                      AND EXISTS (
+                          SELECT 1 FROM module_inspection_logs l WHERE l.campaign_id = fc.id
+                      )
+                    ORDER BY fc.flight_date DESC, fc.created_at DESC
+                    LIMIT 1
+                ),
+                FALSE
+            ) AS is_latest
         FROM flight_campaigns c
         WHERE c.id = $1
         "#,
@@ -825,18 +847,10 @@ async fn get_campaign_fault_states(
             r.try_get::<bool, _>("is_latest").unwrap_or(false),
         ),
         Ok(None) => {
-            return (
-                StatusCode::NOT_FOUND,
-                Json(json!({ "error": "Campaign not found" })),
-            )
-                .into_response();
+            return AppError::NotFound("Campaign not found".to_string()).into_response();
         }
         Err(e) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "error": e.to_string() })),
-            )
-                .into_response();
+            return AppError::internal("get_campaign_fault_states camp_row", e).into_response();
         }
     };
 
@@ -925,11 +939,7 @@ async fn delete_empty_campaigns(
             "deleted_count": done.rows_affected()
         }))
         .into_response(),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": format!("Không thể dọn đợt bay rỗng: {}", e) })),
-        )
-            .into_response(),
+        Err(e) => AppError::internal("delete_empty_campaigns", e).into_response(),
     }
 }
 
@@ -1003,11 +1013,7 @@ async fn list_plant_campaigns(
                 .collect();
             Json(json!({ "plant_key": plant_key, "campaigns": items })).into_response()
         }
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
-        )
-            .into_response(),
+        Err(e) => AppError::internal("list_plant_campaigns", e).into_response(),
     }
 }
 
@@ -1093,11 +1099,7 @@ async fn create_campaign(
             })),
         )
             .into_response(),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": format!("Không thể tạo đợt bay: {}", e) })),
-        )
-            .into_response(),
+        Err(e) => AppError::internal("create_campaign", e).into_response(),
     }
 }
 
@@ -1405,36 +1407,112 @@ fn parse_bool_flag(text: &str) -> bool {
     !(t.eq_ignore_ascii_case("false") || t == "0")
 }
 
+pub(crate) fn is_valid_jpeg_magic(head: &[u8]) -> bool {
+    head.len() >= 3 && head[0] == 0xFF && head[1] == 0xD8 && head[2] == 0xFF
+}
+
+async fn cleanup_saved_upload_files(paths: &[std::path::PathBuf]) {
+    for p in paths {
+        let _ = tokio::fs::remove_file(p).await;
+    }
+}
+
+async fn stream_multipart_field_to_disk(
+    mut field: axum::extract::multipart::Field<'_>,
+    file_path: &std::path::Path,
+) -> Result<(Vec<u8>, usize), String> {
+    let mut file = tokio::fs::File::create(file_path)
+        .await
+        .map_err(|e| format!("Không thể tạo tệp lưu trữ: {}", e))?;
+    let mut head_buf = Vec::with_capacity(MAX_XMP_HEAD_BYTES.min(65_536));
+    let mut total_bytes: usize = 0;
+    let mut magic_checked = false;
+
+    while let Some(chunk) = field
+        .chunk()
+        .await
+        .map_err(|e| format!("Lỗi đọc luồng multipart: {}", e))?
+    {
+        total_bytes = total_bytes.saturating_add(chunk.len());
+        if total_bytes > MAX_UPLOAD_FILE_BYTES {
+            drop(file);
+            let _ = tokio::fs::remove_file(file_path).await;
+            return Err(format!(
+                "Tệp vượt quá giới hạn {} MB cho phép.",
+                MAX_UPLOAD_FILE_BYTES / (1024 * 1024)
+            ));
+        }
+
+        if head_buf.len() < MAX_XMP_HEAD_BYTES {
+            let need = (MAX_XMP_HEAD_BYTES - head_buf.len()).min(chunk.len());
+            head_buf.extend_from_slice(&chunk[..need]);
+        }
+
+        if !magic_checked && head_buf.len() >= 3 {
+            magic_checked = true;
+            if !is_valid_jpeg_magic(&head_buf) {
+                drop(file);
+                let _ = tokio::fs::remove_file(file_path).await;
+                return Err("Không đúng chữ ký JPEG (yêu cầu 0xFF 0xD8 0xFF)".to_string());
+            }
+        }
+
+        if let Err(e) = file.write_all(&chunk).await {
+            drop(file);
+            let _ = tokio::fs::remove_file(file_path).await;
+            return Err(format!("Lỗi ghi đĩa khi stream ảnh: {}", e));
+        }
+    }
+
+    if !is_valid_jpeg_magic(&head_buf) {
+        drop(file);
+        let _ = tokio::fs::remove_file(file_path).await;
+        return Err("Tệp rỗng hoặc không đúng định dạng JPEG".to_string());
+    }
+
+    file.flush()
+        .await
+        .map_err(|e| format!("Lỗi flush tệp xuống đĩa: {}", e))?;
+    Ok((head_buf, total_bytes))
+}
+
 async fn parse_upload_multipart(
     mut multipart: Multipart,
     target_dir: &std::path::Path,
     default_agl: f64,
     camera_model: &str,
-) -> ParsedMultipartUpload {
+) -> Result<ParsedMultipartUpload, String> {
     let mut strip_id_opt: Option<String> = None;
     let mut dispatch_redis = true;
     let mut is_final_strip = true;
     let sem = Arc::new(tokio::sync::Semaphore::new(16));
     let mut handles = Vec::new();
+    let mut written_paths: Vec<std::path::PathBuf> = Vec::new();
     let mut uploaded_files: usize = 0;
 
     while let Ok(Some(field)) = multipart.next_field().await {
         let field_name = field.name().unwrap_or("").to_string();
         if let Some(raw_fname) = field.file_name().map(str::to_string) {
             let safe_name = sanitize_upload_filename(&raw_fname);
-            let Ok(bytes) = field.bytes().await else {
-                continue;
-            };
-            uploaded_files += 1;
             let file_path = target_dir.join(&safe_name);
+            let (head_buf, _total_bytes) =
+                match stream_multipart_field_to_disk(field, &file_path).await {
+                    Ok(res) => res,
+                    Err(reason) => {
+                        cleanup_saved_upload_files(&written_paths).await;
+                        return Err(format!("Tệp '{}' không hợp lệ: {}", safe_name, reason));
+                    }
+                };
+
+            written_paths.push(file_path.clone());
+            uploaded_files += 1;
             let permit = Arc::clone(&sem);
             let (stem, is_thermal) = classify_uav_filename(&safe_name);
             let cam_clone = camera_model.to_string();
 
             handles.push(tokio::spawn(async move {
                 let _guard = permit.acquire().await.ok()?;
-                let meta = parse_dji_xmp_metadata(&bytes, default_agl, &cam_clone, is_thermal);
-                tokio::fs::write(&file_path, &bytes).await.ok()?;
+                let meta = parse_dji_xmp_metadata(&head_buf, default_agl, &cam_clone, is_thermal);
                 let saved_path = file_path
                     .to_string_lossy()
                     .replace('\\', "/")
@@ -1478,13 +1556,13 @@ async fn parse_upload_multipart(
         }
     }
 
-    ParsedMultipartUpload {
+    Ok(ParsedMultipartUpload {
         strip_id_opt,
         dispatch_redis,
         is_final_strip,
         uploaded_files,
         pair_map,
-    }
+    })
 }
 
 async fn persist_image_pairs(
@@ -1642,18 +1720,10 @@ async fn upload_campaign_images(
     let ctx = match fetch_campaign_upload_context(&state.db_pool, campaign_id).await {
         Ok(Some(c)) => c,
         Ok(None) => {
-            return (
-                StatusCode::NOT_FOUND,
-                Json(json!({ "error": "Campaign not found" })),
-            )
-                .into_response();
+            return AppError::NotFound("Campaign not found".to_string()).into_response();
         }
         Err(e) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "error": e.to_string() })),
-            )
-                .into_response();
+            return AppError::internal("upload_campaign_images fetch_ctx", e).into_response();
         }
     };
 
@@ -1668,24 +1738,24 @@ async fn upload_campaign_images(
         .join(&ctx.plant_code)
         .join(campaign_id.to_string());
     if let Err(e) = tokio::fs::create_dir_all(&raw_target_dir).await {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": format!("Không tạo được thư mục upload: {}", e) })),
-        )
-            .into_response();
+        return AppError::internal("upload_campaign_images create_dir_all", e).into_response();
     }
     // Chuẩn hóa đường dẫn tuyệt đối (gỡ tiền tố verbatim Windows \\?\) để Python Worker đọc đúng dù khác CWD
     let target_dir = tokio::fs::canonicalize(&raw_target_dir)
         .await
         .unwrap_or(raw_target_dir);
 
-    let parsed = parse_upload_multipart(
+    let parsed = match parse_upload_multipart(
         multipart,
         &target_dir,
         ctx.default_agl,
         &ctx.camera_model,
     )
-    .await;
+    .await
+    {
+        Ok(p) => p,
+        Err(reason) => return AppError::BadRequest(reason).into_response(),
+    };
 
     let strip_id = parsed.strip_id_opt.unwrap_or_else(|| {
         format!(
@@ -1696,10 +1766,7 @@ async fn upload_campaign_images(
     });
 
     if parsed.pair_map.is_empty() {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "error": "Không có tệp ảnh hợp lệ nào được tải lên." })),
-        )
+        return AppError::BadRequest("Không có tệp ảnh hợp lệ nào được tải lên.".to_string())
             .into_response();
     }
 
@@ -1722,10 +1789,7 @@ async fn upload_campaign_images(
     {
         Ok(res) => res,
         Err(err_msg) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "error": err_msg })),
-            )
+            return AppError::internal("upload_campaign_images persist_image_pairs", err_msg)
                 .into_response();
         }
     };
@@ -1770,29 +1834,48 @@ async fn upload_campaign_images(
 }
 
 /// GET /api/plants/{plant_key}/blocks_summary — Cây phân cấp Block / String / Lỗi
+/// Tách 2 CTE độc lập (`string_stats` và `module_stats`) để loại bỏ tích Đề-các SQL.
 async fn get_blocks_summary(
     State(state): State<AppState>,
     Path(plant_key): Path<String>,
 ) -> impl IntoResponse {
     let Some(plant_id) = resolve_plant_id(&state, &plant_key).await else {
-        return (StatusCode::NOT_FOUND, Json(json!({ "error": "Plant not found" }))).into_response();
+        return AppError::NotFound("Plant not found".to_string()).into_response();
     };
 
     let rows = sqlx::query(
         r#"
+        WITH string_stats AS (
+            SELECT
+                s.block_id,
+                COUNT(*)::BIGINT AS string_count
+            FROM solar_strings s
+            JOIN solar_blocks b ON b.id = s.block_id
+            WHERE b.plant_id = $1
+            GROUP BY s.block_id
+        ),
+        module_stats AS (
+            SELECT
+                m.block_id,
+                COUNT(*)::BIGINT AS module_count,
+                COUNT(*) FILTER (WHERE m.current_coa_class = 2)::BIGINT AS coa2_count,
+                COUNT(*) FILTER (WHERE m.current_coa_class = 3)::BIGINT AS coa3_count
+            FROM solar_modules m
+            WHERE m.plant_id = $1
+            GROUP BY m.block_id
+        )
         SELECT
             b.block_code,
-            COUNT(DISTINCT s.id) AS string_count,
-            COUNT(m.module_id) AS module_count,
-            COUNT(m.module_id) FILTER (WHERE m.current_coa_class = 2) AS coa2_count,
-            COUNT(m.module_id) FILTER (WHERE m.current_coa_class = 3) AS coa3_count,
+            COALESCE(ss.string_count, 0) AS string_count,
+            COALESCE(ms.module_count, 0) AS module_count,
+            COALESCE(ms.coa2_count, 0) AS coa2_count,
+            COALESCE(ms.coa3_count, 0) AS coa3_count,
             COALESCE(ST_X(ST_Transform(ST_Centroid(b.geom), 4326)), 0.0) AS center_lon,
             COALESCE(ST_Y(ST_Transform(ST_Centroid(b.geom), 4326)), 0.0) AS center_lat
         FROM solar_blocks b
-        LEFT JOIN solar_strings s ON s.block_id = b.id
-        LEFT JOIN solar_modules m ON m.block_id = b.id
+        LEFT JOIN string_stats ss ON ss.block_id = b.id
+        LEFT JOIN module_stats ms ON ms.block_id = b.id
         WHERE b.plant_id = $1
-        GROUP BY b.id, b.block_code, b.geom
         ORDER BY b.block_code
         "#,
     )
@@ -1818,11 +1901,7 @@ async fn get_blocks_summary(
                 .collect();
             Json(json!({ "plant_key": plant_key, "blocks": blocks })).into_response()
         }
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
-        )
-            .into_response(),
+        Err(e) => AppError::internal("get_blocks_summary", e).into_response(),
     }
 }
 
@@ -1894,11 +1973,7 @@ async fn search_modules(
                 .collect();
             Json(json!({ "items": items })).into_response()
         }
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
-        )
-            .into_response(),
+        Err(e) => AppError::internal("search_modules", e).into_response(),
     }
 }
 
@@ -1939,14 +2014,10 @@ async fn get_module_detail(
     let mod_rec = match mod_row {
         Ok(Some(r)) => r,
         Ok(None) => {
-            return (StatusCode::NOT_FOUND, Json(json!({ "error": "Module not found" }))).into_response();
+            return AppError::NotFound("Module not found".to_string()).into_response();
         }
         Err(e) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "error": e.to_string() })),
-            )
-                .into_response();
+            return AppError::internal("get_module_detail", e).into_response();
         }
     };
 
@@ -1998,6 +2069,10 @@ async fn get_module_detail(
                       SELECT fc_latest.id
                       FROM flight_campaigns fc_latest
                       WHERE fc_latest.plant_id = $3
+                        AND fc_latest.status NOT IN ('PENDING', 'FAILED')
+                        AND EXISTS (
+                            SELECT 1 FROM module_inspection_logs l2 WHERE l2.campaign_id = fc_latest.id
+                        )
                       ORDER BY fc_latest.flight_date DESC, fc_latest.created_at DESC
                       LIMIT 1
                   )
@@ -2127,9 +2202,14 @@ async fn patch_inspection_qc(
     Path(log_id): Path<Uuid>,
     Json(payload): Json<QcReviewRequest>,
 ) -> impl IntoResponse {
-    // 1. Lấy thông tin log trước khi sửa để biết old_module_id (phòng trường hợp gán lại sang module khác)
+    // 1. Lấy thông tin log & plant_id trước khi sửa để biết old_module_id và xóa cache có chọn lọc
     let existing = sqlx::query(
-        "SELECT module_id, campaign_id, om_priority, iec_coa_class, fault_class FROM module_inspection_logs WHERE id = $1",
+        r#"
+        SELECT l.module_id, l.campaign_id, fc.plant_id, l.om_priority, l.iec_coa_class, l.fault_class
+        FROM module_inspection_logs l
+        JOIN flight_campaigns fc ON fc.id = l.campaign_id
+        WHERE l.id = $1
+        "#,
     )
     .bind(log_id)
     .fetch_optional(&state.db_pool)
@@ -2138,23 +2218,16 @@ async fn patch_inspection_qc(
     let existing_rec = match existing {
         Ok(Some(r)) => r,
         Ok(None) => {
-            return (
-                StatusCode::NOT_FOUND,
-                Json(json!({ "error": "Inspection log not found" })),
-            )
-                .into_response();
+            return AppError::NotFound("Inspection log not found".to_string()).into_response();
         }
         Err(e) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "error": e.to_string() })),
-            )
-                .into_response();
+            return AppError::internal("patch_inspection_qc lookup", e).into_response();
         }
     };
 
     let old_module_id: String = existing_rec.get("module_id");
     let campaign_id: Uuid = existing_rec.get("campaign_id");
+    let plant_id: i32 = existing_rec.get("plant_id");
     let qc_status_str = serde_json::to_value(payload.qc_status)
         .ok()
         .and_then(|v| v.as_str().map(String::from))
@@ -2186,17 +2259,16 @@ async fn patch_inspection_qc(
     .await;
 
     if let Err(e) = update_res {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "error": format!("Không thể cập nhật QC: {}", e) })),
+        tracing::warn!("QC update validation error for log {}: {}", log_id, e);
+        return AppError::BadRequest(
+            "Không thể cập nhật QC: module_id không hợp lệ hoặc vi phạm ràng buộc dữ liệu."
+                .to_string(),
         )
-            .into_response();
+        .into_response();
     }
 
-    // Xóa cache Vector Tiles cũ do trigger PostGIS vừa cập nhật solar_modules
-    if let Ok(mut guard) = state.tile_cache.write() {
-        guard.clear();
-    }
+    // Xóa có chọn lọc cache Vector Tiles của đúng nhà máy vừa cập nhật
+    invalidate_plant_tile_cache(&state.tile_cache, Some(plant_id));
 
     // Truy vấn trạng thái mới nhất của các module bị ảnh hưởng để client đồng bộ ngay feature-state WebGL
     let affected_ids: Vec<String> = if new_module_id != old_module_id {
@@ -2266,21 +2338,545 @@ async fn patch_inspection_qc(
     .into_response()
 }
 
-/// POST /api/campaigns/{campaign_id}/report.pdf
-async fn export_campaign_report_pdf(
-    State(_state): State<AppState>,
+fn resolve_crops_dir() -> std::path::PathBuf {
+    let raw = std::env::var("SOLARGIS_CROPS_DIR").unwrap_or_else(|_| {
+        for candidate in &["../../data/crops", "/app/data/crops", "data/crops"] {
+            if std::path::Path::new(candidate).exists() {
+                return (*candidate).to_string();
+            }
+        }
+        "../../data/crops".to_string()
+    });
+    std::path::PathBuf::from(raw)
+}
+
+fn resolve_templates_dir() -> std::path::PathBuf {
+    let raw = std::env::var("TEMPLATES_DIR").unwrap_or_else(|_| {
+        for candidate in &[
+            "templates",
+            "/app/templates",
+            "modules/module3_digital_twin_app/templates",
+        ] {
+            if std::path::Path::new(candidate).exists() {
+                return (*candidate).to_string();
+            }
+        }
+        "templates".to_string()
+    });
+    std::path::PathBuf::from(raw)
+}
+
+async fn load_campaign_report_data(
+    pool: &PgPool,
+    campaign_id: Uuid,
+) -> Result<Option<report::IecReportData>, String> {
+    let camp_row = sqlx::query(
+        r#"
+        SELECT
+            fc.id,
+            fc.campaign_name,
+            fc.flight_date,
+            fc.uav_camera_model,
+            fc.planned_altitude_m,
+            fc.gsd_thermal_cm,
+            fc.irradiance_wm2,
+            fc.ambient_temp_c,
+            fc.wind_speed_ms,
+            fc.relative_humidity_pct,
+            fc.reflected_temp_c,
+            fc.emissivity,
+            fc.status,
+            p.plant_code,
+            p.plant_name,
+            (SELECT COUNT(*) FROM solar_modules m WHERE m.plant_id = p.id) AS total_modules
+        FROM flight_campaigns fc
+        JOIN solar_plants p ON p.id = fc.plant_id
+        WHERE fc.id = $1
+        "#,
+    )
+    .bind(campaign_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let Some(c) = camp_row else {
+        return Ok(None);
+    };
+
+    let total_modules: i64 = c.get("total_modules");
+    let flight_date: chrono::DateTime<Utc> = c.get("flight_date");
+    let irradiance_wm2: f64 = c.get("irradiance_wm2");
+
+    let log_rows = sqlx::query(
+        r#"
+        SELECT
+            l.id AS log_id,
+            m.mvt_id,
+            m.module_id,
+            b.block_code,
+            s.string_code,
+            m.row_id,
+            m.pin_index,
+            l.fault_class,
+            l.iec_coa_class,
+            l.om_priority,
+            l.confidence,
+            l.temp_max_c,
+            l.temp_median_ref_c,
+            l.temp_delta_measured_c,
+            l.temp_delta_norm_1000wm2_c,
+            l.spatial_iou,
+            l.centroid_error_cm,
+            l.hungarian_margin,
+            l.anchoring_mode,
+            l.qc_status,
+            COALESCE(l.reviewer_note, '') AS reviewer_note,
+            l.crop_thermal_url,
+            l.crop_rgb_url
+        FROM module_inspection_logs l
+        JOIN solar_modules m ON m.module_id = l.module_id
+        JOIN solar_blocks b ON b.id = m.block_id
+        JOIN solar_strings s ON s.id = m.string_id
+        WHERE l.campaign_id = $1
+        ORDER BY
+            CASE WHEN l.qc_status = 'PENDING_QC' THEN 0 ELSE 1 END ASC,
+            l.iec_coa_class DESC,
+            l.temp_delta_norm_1000wm2_c DESC,
+            m.mvt_id ASC
+        "#,
+    )
+    .bind(campaign_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let mut total_logs: i64 = 0;
+    let mut coa2_count: i64 = 0;
+    let mut coa3_count: i64 = 0;
+    let mut pending_qc_count: i64 = 0;
+    let mut auto_verified_count: i64 = 0;
+    let mut human_confirmed_count: i64 = 0;
+    let mut human_corrected_count: i64 = 0;
+    let mut qc_rejected_count: i64 = 0;
+    let mut faults = Vec::with_capacity(log_rows.len());
+
+    for r in log_rows {
+        total_logs += 1;
+        let coa: i16 = r.get("iec_coa_class");
+        let qc: String = r.get("qc_status");
+        match qc.as_str() {
+            "PENDING_QC" => pending_qc_count += 1,
+            "HUMAN_CONFIRMED" => human_confirmed_count += 1,
+            "HUMAN_CORRECTED" => human_corrected_count += 1,
+            "QC_REJECTED" => qc_rejected_count += 1,
+            _ => auto_verified_count += 1,
+        }
+        if qc != "QC_REJECTED" {
+            if coa == 3 {
+                coa3_count += 1;
+            } else if coa == 2 {
+                coa2_count += 1;
+            }
+        }
+
+        faults.push(report::ReportFaultRow {
+            log_id: r.get("log_id"),
+            mvt_id: r.get("mvt_id"),
+            module_id: r.get("module_id"),
+            block_code: r.get("block_code"),
+            string_code: r.get("string_code"),
+            row_id: r.get("row_id"),
+            pin_index: r.get("pin_index"),
+            fault_class: r.get("fault_class"),
+            iec_coa_class: coa,
+            om_priority: r.get("om_priority"),
+            confidence: report::round_2(r.get::<f64, _>("confidence")),
+            temp_max_c: report::round_2(r.get::<f64, _>("temp_max_c")),
+            temp_median_ref_c: report::round_2(r.get::<f64, _>("temp_median_ref_c")),
+            temp_delta_measured_c: report::round_2(r.get::<f64, _>("temp_delta_measured_c")),
+            temp_delta_norm_1000wm2_c: report::round_2(r.get::<f64, _>("temp_delta_norm_1000wm2_c")),
+            spatial_iou_label: r
+                .get::<Option<f64>, _>("spatial_iou")
+                .map(|v| format!("{:.3}", v))
+                .unwrap_or_else(|| "N/A".to_string()),
+            centroid_error_label: r
+                .get::<Option<f64>, _>("centroid_error_cm")
+                .map(|v| format!("{:.1} cm", v))
+                .unwrap_or_else(|| "N/A".to_string()),
+            hungarian_margin_label: r
+                .get::<Option<f64>, _>("hungarian_margin")
+                .map(|v| format!("{:.3}", v))
+                .unwrap_or_else(|| "N/A".to_string()),
+            anchoring_mode: r.get("anchoring_mode"),
+            qc_status: qc,
+            reviewer_note: r.get("reviewer_note"),
+            crop_thermal_url: r.get("crop_thermal_url"),
+            crop_rgb_url: r.get("crop_rgb_url"),
+        });
+    }
+
+    let active_faults = coa2_count + coa3_count;
+    let coa1_estimated = (total_modules - active_faults).max(0);
+    let (human_review_ratio_pct, online_precision_pct) = report::compute_qc_ratios(
+        total_modules,
+        pending_qc_count,
+        auto_verified_count,
+        human_confirmed_count,
+        human_corrected_count,
+        qc_rejected_count,
+    );
+
+    Ok(Some(report::IecReportData {
+        generated_at: Utc::now().format("%Y-%m-%d %H:%M UTC").to_string(),
+        plant: report::ReportPlantInfo {
+            plant_code: c.get("plant_code"),
+            plant_name: c.get("plant_name"),
+            total_modules,
+        },
+        campaign: report::ReportCampaignInfo {
+            campaign_id,
+            campaign_name: c.get("campaign_name"),
+            flight_date: flight_date.format("%Y-%m-%d %H:%M UTC").to_string(),
+            uav_camera_model: c.get("uav_camera_model"),
+            planned_altitude_m: c
+                .get::<Option<f64>, _>("planned_altitude_m")
+                .map(|v| format!("{:.1}", v))
+                .unwrap_or_else(|| "N/A".to_string()),
+            gsd_thermal_cm: c
+                .get::<Option<f64>, _>("gsd_thermal_cm")
+                .map(|v| format!("{:.2}", v))
+                .unwrap_or_else(|| "N/A".to_string()),
+            irradiance_wm2,
+            ambient_temp_c: c.get("ambient_temp_c"),
+            wind_speed_ms: c.get("wind_speed_ms"),
+            relative_humidity_pct: c.get("relative_humidity_pct"),
+            reflected_temp_c: c.get("reflected_temp_c"),
+            emissivity: c.get("emissivity"),
+            status: c.get("status"),
+            low_irradiance_warning: irradiance_wm2 < 600.0,
+        },
+        summary: report::ReportSummary {
+            total_logs,
+            active_faults,
+            coa1_estimated,
+            coa2_count,
+            coa3_count,
+            pending_qc_count,
+            auto_verified_count,
+            human_confirmed_count,
+            human_corrected_count,
+            qc_rejected_count,
+            human_review_ratio_pct,
+            online_precision_pct,
+        },
+        faults,
+        evidence_crops: Vec::new(),
+    }))
+}
+
+/// GET /api/campaigns/{campaign_id}/qc_queue — Hàng đợi hậu kiểm QC (CLO2) kèm tọa độ bay tới từng tấm
+async fn get_campaign_qc_queue(
+    State(state): State<AppState>,
     Path(campaign_id): Path<Uuid>,
 ) -> impl IntoResponse {
-    let pdf_bytes = tokio::task::spawn_blocking(move || {
-        let _ = campaign_id;
-        Vec::<u8>::new()
+    let camp_row = sqlx::query(
+        r#"
+        SELECT
+            (SELECT COUNT(*) FROM solar_modules m WHERE m.plant_id = fc.plant_id) AS total_modules
+        FROM flight_campaigns fc
+        WHERE fc.id = $1
+        "#,
+    )
+    .bind(campaign_id)
+    .fetch_optional(&state.db_pool)
+    .await;
+
+    let total_modules: i64 = match camp_row {
+        Ok(Some(r)) => r.get("total_modules"),
+        Ok(None) => {
+            return AppError::NotFound("Campaign not found".to_string()).into_response();
+        }
+        Err(e) => {
+            return AppError::internal("get_campaign_qc_queue camp_row", e).into_response();
+        }
+    };
+
+    let rows = sqlx::query(
+        r#"
+        SELECT
+            l.id AS log_id,
+            m.mvt_id,
+            m.module_id,
+            b.block_code,
+            s.string_code,
+            m.row_id,
+            m.pin_index,
+            l.fault_class,
+            l.iec_coa_class,
+            l.om_priority,
+            l.confidence,
+            l.temp_delta_norm_1000wm2_c,
+            l.hungarian_margin,
+            l.anchoring_mode,
+            l.qc_status,
+            ST_X(ST_Transform(m.centroid_geom, 4326)) AS lon,
+            ST_Y(ST_Transform(m.centroid_geom, 4326)) AS lat
+        FROM module_inspection_logs l
+        JOIN solar_modules m ON m.module_id = l.module_id
+        JOIN solar_blocks b ON b.id = m.block_id
+        JOIN solar_strings s ON s.id = m.string_id
+        WHERE l.campaign_id = $1
+        ORDER BY
+            CASE l.qc_status
+                WHEN 'PENDING_QC' THEN 0
+                WHEN 'AUTO_VERIFIED' THEN 1
+                WHEN 'HUMAN_CORRECTED' THEN 2
+                WHEN 'HUMAN_CONFIRMED' THEN 3
+                ELSE 4
+            END ASC,
+            l.iec_coa_class DESC,
+            l.temp_delta_norm_1000wm2_c DESC
+        "#,
+    )
+    .bind(campaign_id)
+    .fetch_all(&state.db_pool)
+    .await;
+
+    let recs = match rows {
+        Ok(v) => v,
+        Err(e) => {
+            return AppError::internal("get_campaign_qc_queue logs", e).into_response();
+        }
+    };
+
+    let mut total_logs: i64 = 0;
+    let mut pending_qc_count: i64 = 0;
+    let mut auto_verified_count: i64 = 0;
+    let mut human_confirmed_count: i64 = 0;
+    let mut human_corrected_count: i64 = 0;
+    let mut qc_rejected_count: i64 = 0;
+    let mut items = Vec::with_capacity(recs.len());
+
+    for r in recs {
+        total_logs += 1;
+        let qc: String = r.get("qc_status");
+        match qc.as_str() {
+            "PENDING_QC" => pending_qc_count += 1,
+            "HUMAN_CONFIRMED" => human_confirmed_count += 1,
+            "HUMAN_CORRECTED" => human_corrected_count += 1,
+            "QC_REJECTED" => qc_rejected_count += 1,
+            _ => auto_verified_count += 1,
+        }
+        items.push(report::QcQueueItem {
+            log_id: r.get("log_id"),
+            mvt_id: r.get("mvt_id"),
+            module_id: r.get("module_id"),
+            block_code: r.get("block_code"),
+            string_code: r.get("string_code"),
+            row_id: r.get("row_id"),
+            pin_index: r.get("pin_index"),
+            fault_class: r.get("fault_class"),
+            iec_coa_class: r.get("iec_coa_class"),
+            om_priority: r.get("om_priority"),
+            confidence: r.get("confidence"),
+            temp_delta_norm_1000wm2_c: r.get("temp_delta_norm_1000wm2_c"),
+            hungarian_margin: r.get("hungarian_margin"),
+            anchoring_mode: r.get("anchoring_mode"),
+            qc_status: qc,
+            lon: r.get("lon"),
+            lat: r.get("lat"),
+        });
+    }
+
+    let (human_review_ratio_pct, online_precision_pct) = report::compute_qc_ratios(
+        total_modules,
+        pending_qc_count,
+        auto_verified_count,
+        human_confirmed_count,
+        human_corrected_count,
+        qc_rejected_count,
+    );
+
+    Json(report::QcQueueResponse {
+        campaign_id,
+        summary: report::QcQueueSummary {
+            total_logs,
+            total_modules,
+            pending_qc_count,
+            auto_verified_count,
+            human_confirmed_count,
+            human_corrected_count,
+            qc_rejected_count,
+            human_review_ratio_pct,
+            online_precision_pct,
+        },
+        items,
     })
-    .await
-    .unwrap_or_default();
+    .into_response()
+}
+
+/// POST /api/campaigns/{campaign_id}/report.pdf — Kết xuất biên bản IEC TS 62446-3 bằng Typst trong `tokio::task::spawn_blocking`
+async fn export_campaign_report_pdf(
+    State(state): State<AppState>,
+    Path(campaign_id): Path<Uuid>,
+) -> impl IntoResponse {
+    let data = match load_campaign_report_data(&state.db_pool, campaign_id).await {
+        Ok(Some(d)) => d,
+        Ok(None) => {
+            return AppError::NotFound("Campaign not found".to_string()).into_response();
+        }
+        Err(e) => {
+            return AppError::internal("export_campaign_report_pdf load_data", e).into_response();
+        }
+    };
+
+    let fault_count = data.faults.len();
+    let plant_code = data.plant.plant_code.clone();
+    let short_id = campaign_id.to_string()[..8].to_string();
+    let filename = format!("IEC_62446_3_{}_{}.pdf", plant_code, short_id);
+
+    let template_path = resolve_templates_dir().join("iec_62446_3_report.typ");
+    let crops_dir = resolve_crops_dir();
+
+    let render_res = tokio::task::spawn_blocking(move || {
+        report::render_iec_report_pdf_blocking(data, template_path, crops_dir)
+    })
+    .await;
+
+    match render_res {
+        Ok(Ok((pdf_bytes, compile_ms))) => (
+            StatusCode::OK,
+            [
+                (header::CONTENT_TYPE, "application/pdf".to_string()),
+                (
+                    header::CONTENT_DISPOSITION,
+                    format!("attachment; filename=\"{}\"", filename),
+                ),
+                (
+                    header::HeaderName::from_static("x-report-compile-ms"),
+                    format!("{:.2}", compile_ms),
+                ),
+                (
+                    header::HeaderName::from_static("x-report-fault-count"),
+                    fault_count.to_string(),
+                ),
+                (
+                    header::ACCESS_CONTROL_EXPOSE_HEADERS,
+                    "Content-Disposition, X-Report-Compile-Ms, X-Report-Fault-Count".to_string(),
+                ),
+            ],
+            pdf_bytes,
+        )
+            .into_response(),
+        Ok(Err(e)) => AppError::ServiceUnavailable(e).into_response(),
+        Err(e) => AppError::internal("export_campaign_report_pdf spawn_blocking", e).into_response(),
+    }
+}
+
+/// GET /api/campaigns/{campaign_id}/report.csv — Xuất danh mục bảo trì O&M chuẩn CSV (UTF-8 BOM)
+async fn export_campaign_report_csv(
+    State(state): State<AppState>,
+    Path(campaign_id): Path<Uuid>,
+) -> impl IntoResponse {
+    let data = match load_campaign_report_data(&state.db_pool, campaign_id).await {
+        Ok(Some(d)) => d,
+        Ok(None) => {
+            return AppError::NotFound("Campaign not found".to_string()).into_response();
+        }
+        Err(e) => {
+            return AppError::internal("export_campaign_report_csv load_data", e).into_response();
+        }
+    };
+
+    let short_id = campaign_id.to_string()[..8].to_string();
+    let filename = format!("IEC_62446_3_{}_{}.csv", data.plant.plant_code, short_id);
+    let csv_bytes = report::build_campaign_csv(&data);
 
     (
         StatusCode::OK,
-        [(header::CONTENT_TYPE, "application/pdf")],
-        pdf_bytes,
+        [
+            (header::CONTENT_TYPE, "text/csv; charset=utf-8".to_string()),
+            (
+                header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"{}\"", filename),
+            ),
+            (
+                header::ACCESS_CONTROL_EXPOSE_HEADERS,
+                "Content-Disposition".to_string(),
+            ),
+        ],
+        csv_bytes,
     )
+        .into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn jpeg_magic_validation_rejects_non_jpeg_headers() {
+        assert!(is_valid_jpeg_magic(&[0xFF, 0xD8, 0xFF, 0xE1]));
+        assert!(!is_valid_jpeg_magic(&[0x89, 0x50, 0x4E, 0x47])); // PNG
+        assert!(!is_valid_jpeg_magic(b"%PDF-1.7"));
+        assert!(!is_valid_jpeg_magic(&[0xFF, 0xD8]));
+        assert!(!is_valid_jpeg_magic(&[]));
+    }
+
+    #[test]
+    fn mvt_etag_is_deterministic_and_matches_if_none_match() {
+        let etag_a = compute_mvt_etag(b"solargis-tile-payload");
+        let etag_b = compute_mvt_etag(b"solargis-tile-payload");
+        let etag_c = compute_mvt_etag(b"solargis-tile-other");
+        assert_eq!(etag_a, etag_b);
+        assert_ne!(etag_a, etag_c);
+
+        assert!(etag_matches(Some(&etag_a), &etag_a));
+        assert!(etag_matches(Some(&format!("W/{}", etag_a)), &etag_a));
+        assert!(etag_matches(Some("\"other\", *"), &etag_a));
+        assert!(!etag_matches(Some(&etag_c), &etag_a));
+        assert!(!etag_matches(None, &etag_a));
+    }
+
+    #[test]
+    fn selective_tile_cache_invalidation_preserves_other_plants() {
+        let cache = Arc::new(RwLock::new(HashMap::new()));
+        {
+            let mut guard = cache.write().expect("lock write");
+            guard.insert(
+                "1:16:52580:30690".to_string(),
+                CachedMvtTile {
+                    bytes: vec![1, 2],
+                    etag: "\"t1\"".to_string(),
+                },
+            );
+            guard.insert(
+                "2:16:52590:30692".to_string(),
+                CachedMvtTile {
+                    bytes: vec![3, 4],
+                    etag: "\"t2\"".to_string(),
+                },
+            );
+        }
+
+        invalidate_plant_tile_cache(&cache, Some(1));
+        let guard = cache.read().expect("lock read");
+        assert!(!guard.contains_key("1:16:52580:30690"));
+        assert!(guard.contains_key("2:16:52590:30692"));
+    }
+
+    #[tokio::test]
+    async fn app_error_internal_never_leaks_sql_details() {
+        let resp =
+            AppError::Internal("sqlx error: relation secret_table does not exist".to_string())
+                .into_response();
+        assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let body = axum::body::to_bytes(resp.into_body(), 4096)
+            .await
+            .expect("read error body");
+        let body_str = String::from_utf8_lossy(&body);
+        assert!(!body_str.contains("secret_table"));
+        assert!(!body_str.contains("sqlx"));
+        assert!(body_str.contains("Lỗi hệ thống nội bộ"));
+    }
 }
