@@ -304,6 +304,7 @@ CREATE TABLE IF NOT EXISTS solar_blocks (
 );
 
 CREATE INDEX IF NOT EXISTS idx_solar_blocks_geom ON solar_blocks USING GIST (geom);
+CREATE INDEX IF NOT EXISTS idx_solar_blocks_code_trgm ON solar_blocks USING GIN (block_code gin_trgm_ops);
 
 -- -----------------------------------------------------------------------------
 -- Bảng 3: Dãy bàn pin (solar_strings)
@@ -448,11 +449,25 @@ CREATE INDEX IF NOT EXISTS idx_inspection_logs_campaign_module ON module_inspect
 CREATE INDEX IF NOT EXISTS idx_inspection_logs_qc_status ON module_inspection_logs (campaign_id, qc_status);
 ```
 
-### 5.2. Trigger Đồng bộ Sức khỏe Tấm pin An toàn `INSERT / UPDATE / DELETE` (Bản vá kỹ thuật #3)
-Xử lý trọn vẹn cả 3 thao tác `INSERT`, `UPDATE` (kể cả khi kỹ sư QC sửa mã `OLD.module_id` sang tấm pin bên cạnh `NEW.module_id` hoặc bác bỏ lỗi giả `QC_REJECTED`) và `DELETE` (tự động trả tấm pin về `'NORMAL'` / CoA 1 nếu không còn lỗi nào khác trong đợt bay mới nhất):
+### 5.2. Trigger Đồng bộ Sức khỏe Tấm pin An toàn `INSERT / UPDATE / DELETE` & `geom_3857` (Đồng bộ `infra/postgres/init/02_triggers.sql` sau Hardening 6.0)
+Xử lý trọn vẹn cả 3 thao tác `INSERT`, `UPDATE` (kể cả khi kỹ sư QC sửa mã `OLD.module_id` sang tấm pin bên cạnh `NEW.module_id` hoặc bác bỏ lỗi giả `QC_REJECTED`) và `DELETE` (kể cả khi xóa trực tiếp dòng cha trong `flight_campaigns` qua `ON DELETE CASCADE` bằng `trg_reconcile_plant_after_campaign_delete`), đồng thời bỏ qua các đợt `'PENDING'`/`'FAILED'` rỗng khi xét đợt bay hợp lệ mới nhất và tự động đồng bộ cột `geom_3857` (`trg_sync_solar_module_geom_3857`):
 
 ```sql
--- Hàm con tính lại trạng thái sức khỏe cho 1 tấm pin cụ thể tại đợt bay mới nhất
+-- 1. Tự động đồng bộ cột geom_3857 mỗi khi chèn/cập nhật polygon tấm pin (EPSG:32649)
+CREATE OR REPLACE FUNCTION fn_sync_solar_module_geom_3857()
+RETURNS TRIGGER AS $$
+BEGIN
+    NEW.geom_3857 := CASE WHEN NEW.geom IS NOT NULL THEN ST_Transform(NEW.geom, 3857) ELSE NULL END;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS trg_sync_solar_module_geom_3857 ON solar_modules;
+CREATE TRIGGER trg_sync_solar_module_geom_3857
+BEFORE INSERT OR UPDATE OF geom ON solar_modules
+FOR EACH ROW EXECUTE FUNCTION fn_sync_solar_module_geom_3857();
+
+-- 2. Hàm con tính lại trạng thái sức khỏe cho 1 tấm pin tại đợt bay hợp lệ mới nhất (bỏ qua PENDING/FAILED/rỗng)
 CREATE OR REPLACE FUNCTION fn_recompute_single_module_health(
     p_campaign_id UUID,
     p_module_id VARCHAR
@@ -460,8 +475,9 @@ CREATE OR REPLACE FUNCTION fn_recompute_single_module_health(
 DECLARE
     v_plant_id INT;
     v_camp_date TIMESTAMPTZ;
-    v_max_date TIMESTAMPTZ;
-    v_top_fault VARCHAR;
+    v_latest_cid UUID;
+    v_latest_date TIMESTAMPTZ;
+    v_top_fault TEXT;
     v_top_coa SMALLINT;
 BEGIN
     IF p_module_id IS NULL THEN
@@ -471,60 +487,60 @@ BEGIN
     SELECT plant_id, flight_date INTO v_plant_id, v_camp_date
     FROM flight_campaigns WHERE id = p_campaign_id;
 
-    SELECT MAX(flight_date) INTO v_max_date
-    FROM flight_campaigns WHERE plant_id = v_plant_id;
+    -- Fallback khi row flight_campaigns đã bị xóa bởi ON DELETE CASCADE
+    IF v_plant_id IS NULL THEN
+        SELECT plant_id INTO v_plant_id FROM solar_modules WHERE module_id = p_module_id;
+    END IF;
+    IF v_plant_id IS NULL THEN
+        RETURN;
+    END IF;
 
-    -- Chỉ cập nhật bảng gốc solar_modules nếu sự kiện thuộc đợt bay mới nhất của nhà máy
-    IF v_camp_date = v_max_date THEN
-        SELECT fault_class, iec_coa_class INTO v_top_fault, v_top_coa
-        FROM module_inspection_logs
-        WHERE campaign_id = p_campaign_id
-          AND module_id = p_module_id
-          AND qc_status <> 'QC_REJECTED'
-        ORDER BY iec_coa_class DESC,
-                 CASE fault_class
-                     WHEN 'ModuleOpenCircuit' THEN 4
-                     WHEN 'Bypass' THEN 3
-                     WHEN 'MultiHotSpot' THEN 2
-                     ELSE 1
-                 END DESC,
-                 temp_delta_measured_c DESC
-        LIMIT 1;
+    SELECT fc.id, fc.flight_date INTO v_latest_cid, v_latest_date
+    FROM flight_campaigns fc
+    WHERE fc.plant_id = v_plant_id
+      AND fc.status NOT IN ('PENDING', 'FAILED')
+      AND EXISTS (SELECT 1 FROM module_inspection_logs l WHERE l.campaign_id = fc.id)
+    ORDER BY fc.flight_date DESC, fc.created_at DESC
+    LIMIT 1;
 
-        -- Nếu không còn lỗi hợp lệ nào (do DELETE hoặc QC_REJECTED), tự động trả về NORMAL & CoA 1
+    -- Bỏ qua nếu sự kiện thuộc một đợt bay lịch sử cũ hơn đợt hợp lệ mới nhất
+    IF v_camp_date IS NOT NULL AND v_latest_date IS NOT NULL
+       AND v_camp_date < v_latest_date AND p_campaign_id <> v_latest_cid THEN
+        RETURN;
+    END IF;
+
+    IF v_latest_cid IS NULL THEN
         UPDATE solar_modules
-        SET current_health_status = COALESCE(v_top_fault, 'NORMAL'),
-            current_coa_class = COALESCE(v_top_coa, 1)
+        SET current_health_status = 'NORMAL', current_coa_class = 1
         WHERE module_id = p_module_id;
+        RETURN;
     END IF;
+
+    SELECT fault_class, iec_coa_class INTO v_top_fault, v_top_coa
+    FROM module_inspection_logs
+    WHERE campaign_id = v_latest_cid
+      AND module_id = p_module_id
+      AND qc_status <> 'QC_REJECTED'
+    ORDER BY iec_coa_class DESC,
+             CASE fault_class
+                 WHEN 'ModuleOpenCircuit' THEN 4
+                 WHEN 'Bypass' THEN 3
+                 WHEN 'MultiHotSpot' THEN 2
+                 ELSE 1
+             END DESC,
+             temp_delta_measured_c DESC
+    LIMIT 1;
+
+    UPDATE solar_modules
+    SET current_health_status = COALESCE(v_top_fault, 'NORMAL'),
+        current_coa_class = COALESCE(v_top_coa, 1)
+    WHERE module_id = p_module_id;
 END;
 $$ LANGUAGE plpgsql;
 
--- Trigger chính bắt đủ INSERT, UPDATE, DELETE
-CREATE OR REPLACE FUNCTION fn_sync_module_health_after_inspection()
-RETURNS TRIGGER AS $$
-BEGIN
-    IF TG_OP = 'DELETE' THEN
-        PERFORM fn_recompute_single_module_health(OLD.campaign_id, OLD.module_id);
-        RETURN OLD;
-    ELSIF TG_OP = 'UPDATE' THEN
-        -- Nếu kỹ sư QC đổi gán lỗi từ tấm pin cũ sang tấm pin bên cạnh, tính lại cho cả tấm cũ
-        IF OLD.module_id IS DISTINCT FROM NEW.module_id THEN
-            PERFORM fn_recompute_single_module_health(OLD.campaign_id, OLD.module_id);
-        END IF;
-        PERFORM fn_recompute_single_module_health(NEW.campaign_id, NEW.module_id);
-        RETURN NEW;
-    ELSE -- INSERT
-        PERFORM fn_recompute_single_module_health(NEW.campaign_id, NEW.module_id);
-        RETURN NEW;
-    END IF;
-END;
-$$ LANGUAGE plpgsql;
-
-DROP TRIGGER IF EXISTS trg_sync_module_health_after_inspection ON module_inspection_logs;
-CREATE TRIGGER trg_sync_module_health_after_inspection
-AFTER INSERT OR UPDATE OR DELETE ON module_inspection_logs
-FOR EACH ROW EXECUTE FUNCTION fn_sync_module_health_after_inspection();
+-- 3. Trigger chính trên module_inspection_logs (INSERT / UPDATE / DELETE)
+-- và Trigger hậu kiểm trg_reconcile_plant_after_campaign_delete (AFTER DELETE ON flight_campaigns)
+-- Chi tiết đầy đủ tại: infra/postgres/init/02_triggers.sql
 ```
 
 > *Ghi chú đồng bộ hậu-Task 6.0 (`Pre-M2 Hardening`):* Bản triển khai hiện hành trong [01_schema.sql](../infra/postgres/init/01_schema.sql) và [02_triggers.sql](../infra/postgres/init/02_triggers.sql) bổ sung cột hình học chiếu sẵn `solar_modules.geom_3857` (chỉ mục GIST) cùng 3 chỉ mục `GIN pg_trgm` tìm kiếm nhanh (`idx_solar_modules_id_trgm`, `idx_solar_blocks_code_trgm`, `idx_solar_strings_code_trgm`) và 4 trigger đồng bộ toàn diện (`trg_sync_solar_module_geom_3857`, `trg_sync_module_health_after_inspection`, `trg_reconcile_plant_after_campaign_complete`, `trg_reconcile_plant_after_campaign_delete`) nhằm bảo đảm `0%` Ghost State cả khi hoàn tất đợt bay 0 lỗi hoặc xóa `ON DELETE CASCADE`.
@@ -575,6 +591,7 @@ FOR EACH ROW EXECUTE FUNCTION fn_sync_module_health_after_inspection();
    - Bắt buộc chạy trình biên dịch Typst bên trong `tokio::task::spawn_blocking` để không chặn bất đồng bộ event loop của Tokio.
 
 ### 6.2. Quy tắc Bất biến trên Frontend `Leptos (Rust WASM)` + Thin Bridge `wasm-bindgen` MapLibre GL JS (Chống Ghost State & Lỗi Filter #6213)
+*(Ghi chú đồng bộ Task 6.0: Trong triển khai thực tế tại `crates/solar_frontend/js/maplibre_bridge.js`, mọi lệnh từ Rust WASM gọi trước khi MapLibre hoàn tất nạp style đều được đưa vào hàng đợi `!isMapStyleReady()` và phát lại trong `map.once('load')`; sự kiện `mousemove` được throttle qua `requestAnimationFrame` để không nghẽn cầu FFI WASM–JS).*
 
 ```rust
 // [A] Phía Rust WASM: crates/solar_frontend/src/map_bridge.rs
@@ -658,12 +675,13 @@ export function apply_coa_or_fault_filter(matchedMvtIds, showAll) {
 
 ## 7. QUY CHUẨN MÔI TRƯỜNG DOCKER & CÔNG CỤ BUILD BẢN ĐỒ (Bản vá kỹ thuật #4)
 
-### 7.1. Container AI Worker (`Dockerfile.worker`)
-- Bắt buộc khai báo `FROM --platform=linux/amd64 nvidia/cuda:12.1.1-cudnn8-runtime-ubuntu22.04` (hoặc `python:3.11-slim` với `--platform=linux/amd64` khi chạy CPU trên Mac Apple Silicon M1/M2/M3) vì thư viện gốc `libdirp.so` của DJI Thermal SDK chỉ biên dịch cho kiến trúc `x86_64`.
+### 7.1. Container AI Worker (`infra/Dockerfile.worker`)
+- Bắt buộc khai báo `FROM --platform=linux/amd64 python:3.11-slim-bookworm` (hỗ trợ chạy `ONNX Runtime` nhẹ không phụ thuộc PyTorch, `ENV USE_ONNX_RUNTIME="1"`, chạy bằng người dùng non-root `USER worker`; có thể đổi base sang `nvidia/cuda:12.1.1-cudnn8-runtime-ubuntu22.04` khi triển khai GPU) vì thư viện gốc `libdirp.so` của DJI Thermal SDK chỉ biên dịch cho kiến trúc `x86_64`.
 - Toàn bộ các tệp `libdirp.so`, `libv_dirp.so`, `libv_iirp.so`, `libv_list.ini` phải nằm chung một thư mục `/opt/dji_tsdk/` và khai báo:
   ```dockerfile
   ENV LD_LIBRARY_PATH="/opt/dji_tsdk:${LD_LIBRARY_PATH}"
   ```
+- *(Lưu ý bind-mount Linux VPS: cần chạy `chown -R 1000:1000 data/uploads data/crops` trên host trước khi `docker compose up -d` để container non-root `worker` và `backend` có quyền ghi tệp).*
 
 ### 7.2. Quy trình chuẩn xuất XYZ WebP $\rightarrow$ PMTiles (TV1 – Chốt bàn giao TN19 ngày 18/11/2026)
 

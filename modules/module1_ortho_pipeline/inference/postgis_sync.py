@@ -254,7 +254,9 @@ def sync_gpkg_to_postgis(
                     is_distorted_recovered BOOLEAN,
                     pca_u_x DOUBLE PRECISION,
                     pca_u_y DOUBLE PRECISION,
-                    wkb_hex TEXT
+                    wkb_hex TEXT,
+                    geom GEOMETRY(Polygon, 32649),
+                    centroid_geom GEOMETRY(Point, 32649)
                 ) ON COMMIT DROP;
                 """
             )
@@ -270,6 +272,19 @@ def sync_gpkg_to_postgis(
             ) as copy:
                 for row in copy_rows:
                     copy.write_row(row)
+
+            # Giải mã WKB đúng 1 lần duy nhất trên bảng tạm để tránh lặp lại ở các bước upsert/ST_DWithin
+            cur.execute(
+                """
+                UPDATE tmp_ingest_modules
+                SET geom = ST_GeometryN(
+                    ST_Multi(ST_SetSRID(ST_GeomFromWKB(decode(wkb_hex, 'hex')), 32649)),
+                    1
+                );
+                """
+            )
+            cur.execute("UPDATE tmp_ingest_modules SET centroid_geom = ST_Centroid(geom);")
+            cur.execute("CREATE INDEX tmp_ingest_modules_module_id_idx ON tmp_ingest_modules (module_id);")
 
             # 1. Upsert solar_plants
             if aoi_wkb_hex:
@@ -307,7 +322,7 @@ def sync_gpkg_to_postgis(
                     SELECT
                         %s, %s, %s, 32649,
                         %s, %s,
-                        ST_Multi(ST_ConvexHull(ST_Collect(ST_SetSRID(ST_GeomFromWKB(decode(wkb_hex, 'hex')), 32649))))
+                        ST_Multi(ST_ConvexHull(ST_Collect(geom)))
                     FROM tmp_ingest_modules
                     ON CONFLICT (plant_code) DO UPDATE SET
                         plant_name = EXCLUDED.plant_name,
@@ -329,7 +344,7 @@ def sync_gpkg_to_postgis(
                 SELECT
                     p.id,
                     t.block_code,
-                    ST_Multi(ST_ConvexHull(ST_Collect(ST_SetSRID(ST_GeomFromWKB(decode(t.wkb_hex, 'hex')), 32649))))
+                    ST_Multi(ST_ConvexHull(ST_Collect(t.geom)))
                 FROM tmp_ingest_modules t
                 CROSS JOIN solar_plants p
                 WHERE p.plant_code = %s
@@ -354,7 +369,7 @@ def sync_gpkg_to_postgis(
                     COUNT(*)::INT,
                     MAX(t.pca_u_x),
                     MAX(t.pca_u_y),
-                    ST_ConvexHull(ST_Collect(ST_SetSRID(ST_GeomFromWKB(decode(t.wkb_hex, 'hex')), 32649)))::GEOMETRY(Polygon, 32649)
+                    ST_ConvexHull(ST_Collect(t.geom))::GEOMETRY(Polygon, 32649)
                 FROM tmp_ingest_modules t
                 JOIN solar_plants p ON p.plant_code = %s
                 JOIN solar_blocks b ON b.plant_id = p.id AND b.block_code = t.block_code
@@ -393,8 +408,8 @@ def sync_gpkg_to_postgis(
                         t.is_distorted_recovered,
                         'NORMAL',
                         1,
-                        ST_Centroid(ST_GeometryN(ST_Multi(ST_SetSRID(ST_GeomFromWKB(decode(t.wkb_hex, 'hex')), 32649)), 1)),
-                        ST_GeometryN(ST_Multi(ST_SetSRID(ST_GeomFromWKB(decode(t.wkb_hex, 'hex')), 32649)), 1)
+                        t.centroid_geom,
+                        t.geom
                     FROM tmp_ingest_modules t
                     JOIN solar_plants p ON p.plant_code = %s
                     JOIN solar_blocks b ON b.plant_id = p.id AND b.block_code = t.block_code
@@ -424,8 +439,8 @@ def sync_gpkg_to_postgis(
                         row_id = t.row_id,
                         pin_index = t.pin_index,
                         is_distorted_recovered = t.is_distorted_recovered,
-                        centroid_geom = ST_Centroid(ST_GeometryN(ST_Multi(ST_SetSRID(ST_GeomFromWKB(decode(t.wkb_hex, 'hex')), 32649)), 1)),
-                        geom = ST_GeometryN(ST_Multi(ST_SetSRID(ST_GeomFromWKB(decode(t.wkb_hex, 'hex')), 32649)), 1)
+                        centroid_geom = t.centroid_geom,
+                        geom = t.geom
                     FROM tmp_ingest_modules t
                     JOIN solar_plants p ON p.plant_code = %s
                     JOIN solar_blocks b ON b.plant_id = p.id AND b.block_code = t.block_code
@@ -454,8 +469,8 @@ def sync_gpkg_to_postgis(
                         t.is_distorted_recovered,
                         'NORMAL',
                         1,
-                        ST_Centroid(ST_GeometryN(ST_Multi(ST_SetSRID(ST_GeomFromWKB(decode(t.wkb_hex, 'hex')), 32649)), 1)),
-                        ST_GeometryN(ST_Multi(ST_SetSRID(ST_GeomFromWKB(decode(t.wkb_hex, 'hex')), 32649)), 1)
+                        t.centroid_geom,
+                        t.geom
                     FROM tmp_ingest_modules t
                     JOIN solar_plants p ON p.plant_code = %s
                     JOIN solar_blocks b ON b.plant_id = p.id AND b.block_code = t.block_code
@@ -477,12 +492,12 @@ def sync_gpkg_to_postgis(
                         FROM solar_modules m2
                         WHERE m2.plant_id = p.id
                           AND m2.geom && ST_Expand(
-                              ST_Centroid(ST_GeometryN(ST_Multi(ST_SetSRID(ST_GeomFromWKB(decode(t.wkb_hex, 'hex')), 32649)), 1)),
+                              t.centroid_geom,
                               0.524
                           )
                           AND ST_DWithin(
                               m2.centroid_geom,
-                              ST_Centroid(ST_GeometryN(ST_Multi(ST_SetSRID(ST_GeomFromWKB(decode(t.wkb_hex, 'hex')), 32649)), 1)),
+                              t.centroid_geom,
                               0.524
                           )
                     )
@@ -492,17 +507,17 @@ def sync_gpkg_to_postgis(
                         WHERE m2.plant_id = p.id
                           AND ST_Intersects(
                               m2.geom,
-                              ST_GeometryN(ST_Multi(ST_SetSRID(ST_GeomFromWKB(decode(t.wkb_hex, 'hex')), 32649)), 1)
+                              t.geom
                           )
                           AND ST_Area(
                               ST_Intersection(
                                   m2.geom,
-                                  ST_GeometryN(ST_Multi(ST_SetSRID(ST_GeomFromWKB(decode(t.wkb_hex, 'hex')), 32649)), 1)
+                                  t.geom
                               )
                           ) / GREATEST(
                               LEAST(
                                   ST_Area(m2.geom),
-                                  ST_Area(ST_GeometryN(ST_Multi(ST_SetSRID(ST_GeomFromWKB(decode(t.wkb_hex, 'hex')), 32649)), 1))
+                                  ST_Area(t.geom)
                               ),
                               1e-6
                           ) > 0.15
