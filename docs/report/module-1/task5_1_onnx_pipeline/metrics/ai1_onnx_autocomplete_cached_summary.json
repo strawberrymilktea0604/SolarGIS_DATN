@@ -32,7 +32,7 @@
     "postgis_inserted_new": 2,
     "postgis_db_total_after": 36741,
     "postgis_db_recovered_after": 197,
-    "postgis_sync_ms": 2699.48
+    "postgis_sync_ms": 6577.16
   },
   {
     "plant_code": "BIM2",
@@ -64,10 +64,10 @@
     "postgis_synced": true,
     "postgis_dry_run": true,
     "postgis_updated_existing": 21357,
-    "postgis_inserted_new": 44,
-    "postgis_db_total_after": 21462,
-    "postgis_db_recovered_after": 326,
-    "postgis_sync_ms": 1824.95
+    "postgis_inserted_new": 15,
+    "postgis_db_total_after": 21433,
+    "postgis_db_recovered_after": 297,
+    "postgis_sync_ms": 5758.18
   },
   {
     "plant_code": "TNDL",
@@ -99,10 +99,10 @@
     "postgis_synced": true,
     "postgis_dry_run": true,
     "postgis_updated_existing": 50751,
-    "postgis_inserted_new": 64,
-    "postgis_db_total_after": 50889,
-    "postgis_db_recovered_after": 323,
-    "postgis_sync_ms": 3917.96
+    "postgis_inserted_new": 23,
+    "postgis_db_total_after": 50848,
+    "postgis_db_recovered_after": 282,
+    "postgis_sync_ms": 7918.34
   },
   {
     "plant_code": "TT12",
@@ -134,9 +134,9 @@
     "postgis_synced": true,
     "postgis_dry_run": true,
     "postgis_updated_existing": 33788,
-    "postgis_inserted_new": 3534,
-    "postgis_db_total_after": 40531,
-    "postgis_db_recovered_after": 8753,
-    "postgis_sync_ms": 2874.83
+    "postgis_inserted_new": 864,
+    "postgis_db_total_after": 37861,
+    "postgis_db_recovered_after": 6083,
+    "postgis_sync_ms": 41530.75
   }
 ]

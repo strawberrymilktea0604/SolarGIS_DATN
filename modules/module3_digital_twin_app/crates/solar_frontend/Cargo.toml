@@ -32,5 +32,6 @@ features = [
     "MessageEvent",
     "EventSource",
     "Location",
+    "Storage",
     "console",
 ]

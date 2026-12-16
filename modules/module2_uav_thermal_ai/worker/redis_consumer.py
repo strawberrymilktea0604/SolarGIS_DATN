@@ -652,7 +652,7 @@ class RealAIStripPipeline:
                 allow_physics_fallback=allow_fallback,
             )
             backend_name = meta.get("decoder_backend") if isinstance(meta, dict) else None
-            if backend_name not in (None, "dji_dirp_native", "native"):
+            if backend_name not in (None, "DJI_DIRP_NATIVE_SDK", "dji_dirp_native", "native"):
                 logger.error(
                     "CẢNH BÁO: Ảnh %s đang dùng chế độ mô phỏng nhiệt (%s) thay vì libdirp gốc!",
                     thermal_path,

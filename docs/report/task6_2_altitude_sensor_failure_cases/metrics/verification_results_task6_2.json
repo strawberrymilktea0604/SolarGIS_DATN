@@ -152,7 +152,7 @@
       "gsd_thermal_cm_px": 2.756,
       "pixels_per_cell": 5.66,
       "iec_5x5_compliant": true,
-      "dual_sensor_match_pct": 79.25,
+      "dual_sensor_match_pct": 75.83,
       "strip_median_2d_cm": 9.67,
       "strip_mean_iou": 0.774,
       "stride1_cf_id_agree_pct": 92.9,
