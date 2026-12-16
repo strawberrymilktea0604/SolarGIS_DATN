@@ -43,7 +43,7 @@ check-rust:
 	cd modules/module3_digital_twin_app && cargo test --workspace && cargo check -p solar_frontend --target wasm32-unknown-unknown
 
 test-python:
-	pytest packages/spatial_grid_index/tests
+	python -m pytest packages/spatial_grid_index/tests modules/module1_ortho_pipeline/tests modules/module2_uav_thermal_ai -v
 
 tiles-tn19:
 	bash modules/module1_ortho_pipeline/scripts/04_build_pmtiles.sh

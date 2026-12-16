@@ -66,14 +66,14 @@
 ## 4. Kết quả Thực nghiệm Toàn trình 4 Nhà máy (Nghiệm thu Mốc M2 — `30%`)
 
 ### 4.1. Bảng Tổng hợp Thông lượng & SLA Toàn trình (`PostGIS 16-3.4` + `Rust Axum` + `Pipeline 1 & 2`)
-| Nhà máy | Tổng tấm DB V3 | Khôi phục PCA | `.pmtiles` | Ô `MVT z=16` (Size) | PostGIS `ST_AsMVT` | Axum Cache HIT | Pipeline 1 (Cached+Sync) | Kịch bản Pipeline 2 (Lỗi duy nhất) |
+| Nhà máy | Tổng tấm DB V3 | Khôi phục PCA | `.pmtiles` | Ô `MVT z=16` (Size) | PostGIS `ST_AsMVT` | Axum Cache HIT | Pipeline 1 (Full CUDA E2E) | Kịch bản Pipeline 2 (Lỗi duy nhất) |
 | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
 | **TN19** | `36,739` | `+195` | `12.72 MB` | `16/52583/30674` (`2075.6 KB`) | `235.02 ms` | **`15.75 ms`** | `80.40 s` | `TN19_31M_STRIDE1` (`115` lỗi) |
-| **BIM2** | `21,418` | `+282` | `24.85 MB` | `16/52587/30668` (`581.2 KB`) | `111.90 ms` | **`24.06 ms`** | `319.47 s` | `BIM2_30M` (`11` lỗi) |
+| **BIM2** | `21,418` | `+282` | `24.85 MB` | `16/52587/30668` (`581.2 KB`) | `111.90 ms` | **`24.06 ms`** | `319.47 s` | `BIM2_30M_STRIDE1` (`11` lỗi) |
 | **TNDL** | `50,825` | `+259` | `19.04 MB` | `16/52584/30676` (`3700.8 KB`) | `738.99 ms` | **`15.70 ms`** | `136.30 s` | `TNDL_34M_STRIDE1` (`5` lỗi) |
-| **TT12** | `36,997` | `+5,219` | `21.21 MB` | `16/52570/30670` (`2829.4 KB`) | `600.65 ms` | **`26.71 ms`** | `162.66 s` | `TT12_39M` (`0` lỗi) |
+| **TT12** | `36,997` | `+5,219` | `21.21 MB` | `16/52570/30670` (`2829.4 KB`) | `600.65 ms` | **`26.71 ms`** | `162.66 s` | `TT12_39M_STRIDE1` (`0` lỗi) |
 
-*(Ghi chú: Thời gian Pipeline 1 ở cột trên đo chế độ tái chạy nhanh với bộ đệm dự đoán `--use-cached-preds` + nắn lưới + đồng bộ PostGIS cho cả 4 nhà máy = `698.83 s`; chế độ suy luận đầy đủ từ ảnh gốc `.tif` trên GPU `CUDA ONNX FP32` đo ở Đầu việc 5.1 tốn `613,17 s` cho `2.711` mảnh `1024×1024` của cả 4 trạm.)*
+*(Ghi chú: Thời gian Pipeline 1 ở cột trên đo chế độ **Full CUDA E2E** suy luận đầy đủ từ ảnh gốc `.tif` trên GPU `CUDA ONNX FP32` + NMS/Snapping + đồng bộ PostGIS cho cả 4 nhà máy = `698.83 s` — gồm `613,10 s` suy luận ONNX cho `2.711` mảnh `1024×1024`, `74,30 s` NMS/Snapping và `11,43 s` PostGIS Sync; chế độ tái chạy nhanh với bộ đệm dự đoán `--use-cached-preds` tốn **`42,11 s`** cho cả 4 trạm.)*
 
 ![Kết quả thực nghiệm toàn trình 4 nhà máy Mốc M2](figures/fig5_e2e_4plants_throughput_and_sla.png)
 

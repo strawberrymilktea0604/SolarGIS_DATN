@@ -19,7 +19,7 @@
 > - Ở **`31m`**: $\text{GSD}_{\text{thermal}} = 2.756\text{ cm/px}$ ($\approx 5.66 \times 5.66\text{ px/cell} \ge 5\times 5$) — đạt chuẩn kiểm định cấp cell, `AI 2B` đạt đỉnh **`84,33% mAP@50`** (`SingleHotSpot = 94,02%`, `Bypass = 100%`).
 > - Ở **`35m`** *(độ cao danh định; thực địa `TN19_35M` bay trung bình `36,60m` tương ứng `4,79 px/cell` như ghi nhận ở Đầu việc `1.5`)*: $\text{GSD}_{\text{thermal}} = 3.111\text{ cm/px}$ ($\approx 5.01 \times 5.01\text{ px/cell}$) — chạm đúng biên chuẩn cấp cell, tăng năng suất bay thêm `+12,9%` với mức suy giảm $\Delta T$ trung bình `-6.22%`.
 > - Ở **`42m`**: $\text{GSD}_{\text{thermal}} = 3.733\text{ cm/px}$ ($\approx 4.18 \times 4.18\text{ px/cell} < 5\times 5$) — năng suất bay tăng nhưng chịu **Spot-Size Effect** làm suy giảm $\Delta T_{\text{measured}}$ của `SingleHotSpot` tới **`-6.99%`** (và `AI 2B SingleHotSpot` giảm `-12,23%` từ `94,02%` xuống `81,79%`).
-> - Ở **`87m`**: $\text{GSD}_{\text{thermal}} = 7.733\text{ cm/px}$ (`2,02 px/cell`), `SingleHotSpot` mất tới **`-37.30%`** biên độ $\Delta T$ — hoàn toàn không phù hợp kiểm định nhiệt cấp cell, chỉ dùng lập bản đồ Ortho RGB cho **Module 1 (`AI 1` đạt `99,50% mAP@50`)**.
+> - Ở **`87m`**: $\text{GSD}_{\text{thermal}} = 7.733\text{ cm/px}$ (`2,02 px/cell`), `SingleHotSpot` mất tới **`-37.30%`** biên độ $\Delta T$ — hoàn toàn không phù hợp kiểm định nhiệt cấp cell, chỉ dùng lập bản đồ Ortho RGB cho **Module 1 (`AI 1` đạt `98,63% mAP@50`)**.
 
 ---
 
@@ -43,7 +43,7 @@
 | **TT12** | `DJI_ZH20T` | RTK Fix (Floating PV) | 39 | 3.47 | 4.50 | Không | 51.25% | 12.45 | 73.30% | 11.63% | ĐMT nổi mặt nước: bão hòa AGC làm tụt AI 2B xuống 6.40% (conf=0.001); ở ngưỡng vận hành conf=0.25, 16-bit Dynamic Ironbow (p20–p99.7) nâng từ 2.48% -> 13.91% (5.61x) & vùng khuyết CAD đẩy PENDING_QC. |
 | **BIM2** | `DJI_M2EA` | Non-RTK (flag=0) | 30 | 4.00 | 3.90 | Không | 52.94% | 9.93 | 81.03% | 0.94% | Tiêu cự nhiệt ngắn hơn (f=9.0mm -> 3.90 px/cell ở 30m, phải bay <=23.4m mới đạt 5x5); Non-RTK có P95=94.1cm nhưng 4/4 track xung đột bị chặn qua PENDING_QC. |
 | **BIM2** | `DJI_M2EA` | Non-RTK (flag=0) | 20 | 2.67 | 5.85 | Đạt | 36.36% | — | — | — | Đạt chuẩn 5.85 px/cell nhưng thị sai gần lớn (zero-shot từ ma trận 30m tụt khớp còn 36.36% -> cần hiệu chuẩn riêng từng tầng độ cao). |
-| **BIM2** | `DJI_P1` | RTK Ortho Base Map | 100 | — | — | Không | — | — | — | — | Chỉ có cảm biến RGB full-frame 45MP phục vụ Module 1 (Ortho AI 1 đạt 99.89% Recall & khôi phục vùng méo), không đi qua luồng nhiệt Module 2. |
+| **BIM2** | `DJI_P1` | RTK Ortho Base Map | 100 | — | — | Không | — | — | — | — | Chỉ có cảm biến RGB full-frame 45MP phục vụ Module 1 (Ortho AI 1 + Topological Snapping đạt 99,89% độ phủ khớp lưới V3; AI 1 Test Skew-Recall = 93,72%), không đi qua luồng nhiệt Module 2. |
 
 ---
 

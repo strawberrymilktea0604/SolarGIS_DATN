@@ -85,5 +85,5 @@ Web -> Axum : POST /api/campaigns/{campaign_id}/report.pdf
 Axum -> DB : Truy vấn thông số môi trường & danh sách tấm pin lỗi CoA 2 / CoA 3
 DB --> Axum : Dữ liệu báo cáo
 Axum -> Axum : tokio::task::spawn_blocking(move || render_typst_pdf(...))\n[Không làm nghẽn luồng async phục vụ Vector Tiles]
-Axum --> Web : 200 OK (application/pdf - < 150 ms)
+Axum --> Web : 200 OK (application/pdf - 227–513 ms CLI)
 @enduml

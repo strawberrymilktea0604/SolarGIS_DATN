@@ -318,10 +318,21 @@ pub fn render_iec_report_pdf_blocking(
 }
 
 fn csv_escape(field: &str) -> String {
-    if field.contains([',', '"', '\n', '\r']) {
-        format!("\"{}\"", field.replace('"', "\"\""))
+    let trimmed = field.trim_start();
+    let needs_formula_guard = trimmed
+        .chars()
+        .next()
+        .is_some_and(|c| matches!(c, '=' | '+' | '-' | '@'))
+        && trimmed.parse::<f64>().is_err();
+    let safe = if needs_formula_guard {
+        format!("'{}", field)
     } else {
         field.to_string()
+    };
+    if safe.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", safe.replace('"', "\"\""))
+    } else {
+        safe
     }
 }
 
@@ -453,6 +464,9 @@ mod tests {
         let text = String::from_utf8(bytes).expect("valid utf8");
         assert!(text.starts_with('\u{FEFF}'));
         assert!(text.contains("\"Xác nhận cháy diode, cần thay thế\""));
+        assert_eq!(csv_escape("=CMD()"), "'=CMD()");
+        assert_eq!(csv_escape("+SUM(A1)"), "'+SUM(A1)");
+        assert_eq!(csv_escape("-12.5"), "-12.5");
     }
 
     #[test]

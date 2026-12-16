@@ -87,6 +87,28 @@ class TileFailureAudit:
     def fp_total(self) -> int:
         return self.fp_boundary_partial + self.fp_localization_jitter + self.fp_background_mimicry
 
+    def to_row(self) -> Dict[str, Any]:
+        return {
+            "tile_stem": self.stem,
+            "plant_code": self.plant_code,
+            "gt_boxes": int(self.n_gt),
+            "distorted_gt": int(self.n_distorted_gt),
+            "pred_boxes": int(self.n_pred),
+            "tp_total": int(self.tp_total),
+            "tp_distorted": int(self.tp_distorted),
+            "fn_total": int(self.fn_total),
+            "fn_seamline_total": int(self.fn_seamline_severe + self.fn_seamline_low_iou),
+            "fn_seamline_severe": int(self.fn_seamline_severe),
+            "fn_seamline_low_iou": int(self.fn_seamline_low_iou),
+            "fn_boundary_truncation": int(self.fn_boundary_truncation),
+            "fn_interior_contrast": int(self.fn_interior_contrast),
+            "fp_total": int(self.fp_total),
+            "fp_boundary_partial": int(self.fp_boundary_partial),
+            "fp_localization_jitter": int(self.fp_localization_jitter),
+            "fp_background_mimicry": int(self.fp_background_mimicry),
+            "fp_interior_total": int(self.fp_localization_jitter + self.fp_background_mimicry),
+        }
+
 
 def poly_to_aabb(poly: np.ndarray) -> Tuple[float, float, float, float]:
     xs, ys = poly[:, 0], poly[:, 1]

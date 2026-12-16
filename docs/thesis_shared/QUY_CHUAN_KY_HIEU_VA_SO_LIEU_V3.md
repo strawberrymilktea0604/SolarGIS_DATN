@@ -12,7 +12,7 @@ Tài liệu này khóa cứng **tên đề tài, bảng chữ viết tắt, ký 
   *Phát hiện tấm pin xoay hướng và tái cấu trúc tô-pô lưới bản sao số vùng biến dạng đường ghép trên ảnh trực giao UAV.*
 - **Quyển riêng SV2 — Lã Minh Khánh (`4004267`, Module 2 – 33%):**
   *Chẩn đoán khuyết tật nhiệt theo chuẩn IEC TS 62446-3 và định vị cấp tấm pin từ cặp ảnh UAV đa cảm biến.*
-- **Quyển riêng SV3 — Nguyễn Hải Cường (Module 3 – 34%):**
+- **Quyển riêng SV3 — Nguyễn Hải Cường (`0174067`, Module 3 – 34%):**
   *Phân tích thiết kế và xây dựng nền tảng bản sao số hiệu năng cao quản lý, giám sát khuyết tật nhà máy điện mặt trời.*
 
 ---

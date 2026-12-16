@@ -426,18 +426,27 @@ async fn health_check(State(state): State<AppState>) -> impl IntoResponse {
         Err(_) => false,
     };
 
-    Json(json!({
-        "status": if db_ok && redis_ok { "ok" } else { "degraded" },
-        "service": "solargis-rust-backend",
-        "postgis_connected": db_ok,
-        "redis_connected": redis_ok,
-        "db_ping_ms": (ping_ms * 100.0).round() / 100.0,
-        "supported_coa_classes": [
-            IecCoaClass::Coa1Normal as i16,
-            IecCoaClass::Coa2ThermalAbnormality as i16,
-            IecCoaClass::Coa3SafetyRelevant as i16
-        ]
-    }))
+    let status_code = if db_ok && redis_ok {
+        StatusCode::OK
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
+    };
+
+    (
+        status_code,
+        Json(json!({
+            "status": if db_ok && redis_ok { "ok" } else { "degraded" },
+            "service": "solargis-rust-backend",
+            "postgis_connected": db_ok,
+            "redis_connected": redis_ok,
+            "db_ping_ms": (ping_ms * 100.0).round() / 100.0,
+            "supported_coa_classes": [
+                IecCoaClass::Coa1Normal as i16,
+                IecCoaClass::Coa2ThermalAbnormality as i16,
+                IecCoaClass::Coa3SafetyRelevant as i16
+            ]
+        })),
+    )
 }
 
 async fn get_metrics(State(state): State<AppState>) -> impl IntoResponse {
@@ -1547,7 +1556,15 @@ async fn parse_upload_multipart(
     let mut written_paths: Vec<std::path::PathBuf> = Vec::new();
     let mut uploaded_files: usize = 0;
 
-    while let Ok(Some(field)) = multipart.next_field().await {
+    loop {
+        let field = match multipart.next_field().await {
+            Ok(Some(f)) => f,
+            Ok(None) => break,
+            Err(e) => {
+                cleanup_saved_upload_files(&written_paths).await;
+                return Err(format!("Lỗi đọc luồng multipart upload: {}", e));
+            }
+        };
         let field_name = field.name().unwrap_or("").to_string();
         if let Some(raw_fname) = field.file_name().map(str::to_string) {
             let safe_name = sanitize_upload_filename(&raw_fname);
@@ -1784,7 +1801,7 @@ async fn fetch_all_strip_pairs_json(
                 "lrf_target_distance_m": r.get::<Option<f64>, _>("lrf_target_distance_m"),
                 "gimbal_yaw": r.get::<Option<f64>, _>("gimbal_yaw"),
                 "gimbal_pitch": r.get::<Option<f64>, _>("gimbal_pitch"),
-                "rtk_fix_flag": r.get::<Option<i32>, _>("rtk_fix_flag"),
+                "rtk_fix_flag": r.get::<Option<i16>, _>("rtk_fix_flag"),
                 "dewarp_applied_in_camera": r.get::<bool, _>("dewarp_applied_in_camera"),
                 "dewarp_params": r.get::<Option<serde_json::Value>, _>("dewarp_params")
             })

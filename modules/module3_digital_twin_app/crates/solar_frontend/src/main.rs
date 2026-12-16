@@ -219,10 +219,19 @@ fn fetch_initial_health_and_plants(signals: AppSignals) {
         if let Ok(plants) = api::fetch_plants().await {
             let mut id_map = Vec::with_capacity(plants.len());
             let mut cap_map = Vec::with_capacity(plants.len());
+            let mut pmtiles_map = Vec::with_capacity(plants.len());
             for p in plants {
                 if let Some(cap) = p.capacity_mwp.filter(|&v| v > 0.0) {
                     cap_map.push((p.plant_code.clone(), cap));
                 }
+                let resolved_pmtiles = p
+                    .pmtiles_url
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| find_plant_preset(&p.plant_code).pmtiles_url.to_string());
+                pmtiles_map.push((p.plant_code.clone(), resolved_pmtiles));
                 id_map.push((p.plant_code, p.id));
             }
             if !id_map.is_empty() {
@@ -230,6 +239,9 @@ fn fetch_initial_health_and_plants(signals: AppSignals) {
             }
             if !cap_map.is_empty() {
                 signals.plant_capacity_map.set(cap_map);
+            }
+            if !pmtiles_map.is_empty() && signals.plant_pmtiles_map.get_untracked() != pmtiles_map {
+                signals.plant_pmtiles_map.set(pmtiles_map);
             }
         }
     });
@@ -406,6 +418,13 @@ fn SolarDigitalTwinApp() -> impl IntoView {
     create_effect(move |_| {
         let plant_code = signals.selected_plant_code.get();
         let preset = find_plant_preset(&plant_code);
+        let pmtiles_url = signals
+            .plant_pmtiles_map
+            .get()
+            .into_iter()
+            .find(|(c, _)| c == &plant_code)
+            .map(|(_, u)| u)
+            .unwrap_or_else(|| preset.pmtiles_url.to_string());
 
         signals.selected_module.set(None);
         signals.selected_campaign_id.set(None);
@@ -436,7 +455,7 @@ fn SolarDigitalTwinApp() -> impl IntoView {
             let mvt_template = format!("/api/tiles/{}/{{z}}/{{x}}/{{y}}.mvt", preset.code);
             init_solargis_map(
                 "solargis-map",
-                preset.pmtiles_url,
+                &pmtiles_url,
                 &mvt_template,
                 preset.center_lon,
                 preset.center_lat,

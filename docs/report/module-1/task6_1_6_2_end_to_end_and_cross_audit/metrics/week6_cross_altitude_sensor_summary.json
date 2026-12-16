@@ -69,7 +69,7 @@
     }
   },
   "recommended_dual_tier_architecture": {
-    "tier1_ortho_mapping": "87m (DJI_ZH20T, 1.05 cm/px, 30.7 ha/hr) hoặc 100m (DJI_P1, 1.25 cm/px, 92.2 ha/hr)",
+    "tier1_ortho_mapping": "87m (DJI_ZH20T, 1.05 cm/px, 26.06 ha/hr, eta=0.85) hoặc 100m (DJI_P1, 1.25 cm/px, 78.34 ha/hr, eta=0.85)",
     "tier2_thermal_inspection_zh20t": "31m – 35m (2.75 – 3.11 cm/px, 5.02 – 5.66 px/cell >= 5x5 IEC)",
     "tier2_thermal_inspection_m2ea": "<= 23.4m (thực địa 20m đạt 2.67 cm/px, 5.85 px/cell >= 5x5 IEC)"
   },

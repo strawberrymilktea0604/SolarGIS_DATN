@@ -280,3 +280,33 @@ def test_requirements_worker_is_lightweight_without_torch() -> None:
             for line in content.splitlines()
             if line.strip() and not line.strip().startswith("#")
         )
+
+
+def test_decode_single_pair_agc_saturated_uses_valid_ironbow_kwargs(tmp_path: Path) -> None:
+    """Chặn hồi quy P0: nhánh is_agc_saturated=True phải gọi render_dynamic_ironbow_from_celsius(p_low=..., p_high=...)."""
+    from modules.module2_uav_thermal_ai.worker.redis_consumer import RealAIStripPipeline
+
+    rgb_path = tmp_path / "DJI_0001_W.JPG"
+    therm_path = tmp_path / "DJI_0001_T.JPG"
+    cv2.imwrite(str(rgb_path), np.full((64, 64, 3), 120, dtype=np.uint8))
+    # Ảnh nhiệt bão hòa AGC sáng rực (median luma = 240 > 155)
+    cv2.imwrite(str(therm_path), np.full((64, 64, 3), 240, dtype=np.uint8))
+
+    pipeline = RealAIStripPipeline.__new__(RealAIStripPipeline)
+    pipeline.allowed_data_roots = [tmp_path]
+    pipeline.auto_dynamic_ironbow_on_saturated_agc = True
+    pipeline.use_dynamic_ironbow_for_agc = False
+
+    fake_temp_map = np.linspace(35.0, 65.0, 64 * 64, dtype=np.float32).reshape(64, 64)
+    pipeline._decode_thermal_temp_map = mock.MagicMock(return_value=fake_temp_map)
+    pipeline._extract_intershutter_displacement = mock.MagicMock(return_value=0.0)
+
+    pkt = pipeline._decode_one_pair(
+        {"image_pair_id": "p_agc", "rgb_path": str(rgb_path), "thermal_path": str(therm_path)},
+        env_params={},
+    )
+    assert pkt.thermal_img is not None
+    assert pkt.thermal_img.shape == (64, 64, 3)
+    assert pkt.thermal_img.dtype == np.uint8
+    # Sau khi tái tạo Ironbow động, ảnh không còn bão hòa phẳng 240 nữa
+    assert float(np.std(pkt.thermal_img)) > 5.0
