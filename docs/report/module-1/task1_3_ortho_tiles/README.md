@@ -2,7 +2,7 @@
 
 ## 1. Tóm tắt kết quả thực hiện
 - Cắt trượt cửa sổ **`1024 x 1024` (chồng lấn `20%`, stride `819 px`)** trực tiếp từ 4 ảnh Ortho gốc độ phân giải cao, tự động tô đen vùng nằm ngoài `aoi_boundary` và vùng đa giác khác tập tại biên Block.
-- Chia tập `Train / Val / Test` độc lập theo ranh giới `Block`, thu được **`1051` mảnh ảnh gốc** (sau đó mở rộng thêm `50%` `SeamlineShift + ElasticTransform` ở Đầu việc 2.1).
+- Chia tập `Train / Val / Test` độc lập theo ranh giới `Block`, thu được **`927` mảnh ảnh gốc chuẩn V3** (`722 train gốc` gồm `14` nền âm + `68 val` + `137 test`; bản cắt sơ bộ V1 là `1.051` mảnh trước khi tách `BIM2` Block 2 vào `Val` và siết bộ lọc pixel hợp lệ), sau đó mở rộng thêm `354` ảnh `SeamlineShift + ElasticTransform` thành `1.076` ảnh `train` ở Đầu việc 2.1.
 - Xuất trọn bộ 4 gói bản đồ nền `.pmtiles` (`EPSG:3857`, `WEBP quality=85`) bằng `gdal2tiles.py --xyz --exclude -z 15-21`: loại bỏ **`78.53%`** số lượng ô viền rỗng/dư thừa (`10,629` ô xuống còn `2,282` ô, vượt ngưỡng yêu cầu `> 75%`), tổng dung lượng chỉ **`77.82 MB`**, tốc độ phục vụ trung bình **`1.42 ms/tile` (`< 5 ms/tile`)**.
 
 ## 2. Bảng số liệu khảo sát định lượng
