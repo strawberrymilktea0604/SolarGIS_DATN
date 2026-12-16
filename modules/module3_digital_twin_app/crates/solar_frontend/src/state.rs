@@ -117,6 +117,8 @@ pub struct PlantApiItem {
     pub plant_name: String,
     #[serde(default)]
     pub capacity_mwp: Option<f64>,
+    #[serde(default)]
+    pub pmtiles_url: Option<String>,
 }
 
 #[allow(dead_code)]
@@ -382,6 +384,7 @@ pub struct AppSignals {
     pub selected_plant_code: RwSignal<String>,
     pub plant_db_id_map: RwSignal<Vec<(String, i32)>>,
     pub plant_capacity_map: RwSignal<Vec<(String, f64)>>,
+    pub plant_pmtiles_map: RwSignal<Vec<(String, String)>>,
     pub plant_request_epoch: RwSignal<u64>,
     pub campaign_request_epoch: RwSignal<u64>,
     pub module_detail_epoch: RwSignal<u64>,
@@ -457,6 +460,12 @@ impl AppSignals {
                 PLANTS_CATALOG
                     .iter()
                     .map(|p| (p.code.to_string(), p.capacity_mwp))
+                    .collect(),
+            ),
+            plant_pmtiles_map: create_rw_signal(
+                PLANTS_CATALOG
+                    .iter()
+                    .map(|p| (p.code.to_string(), p.pmtiles_url.to_string()))
                     .collect(),
             ),
             plant_request_epoch: create_rw_signal(0),

@@ -693,7 +693,7 @@ class RealAIStripPipeline:
                 y_luma = cv2.cvtColor(thermal_img, cv2.COLOR_BGR2GRAY)
                 is_agc_saturated = float(np.median(y_luma)) > 155.0
             if (self.use_dynamic_ironbow_for_agc or is_agc_saturated) and temp_map_c is not None:
-                thermal_img = render_dynamic_ironbow_from_celsius(temp_map_c, low_pct=20.0, high_pct=99.7)
+                thermal_img = render_dynamic_ironbow_from_celsius(temp_map_c, p_low=20.0, p_high=99.7)
 
         d_along_m = self._extract_intershutter_displacement(rgb_path, thermal_path)
 

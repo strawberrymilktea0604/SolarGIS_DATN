@@ -37,16 +37,16 @@
 
 | Mô hình (4 Họ kiến trúc) | Định dạng | Checkpoint | Epoch | `Val 3cls mAP@50` (%) | **Oriented `Skew-IoU@50` Recall (%)** | **`Syn-Val ModuleOC AP@50` (%)** | **`Val 4-Class Composite mAP@50` (%)** |
 | :--- | :---: | :--- | :---: | ---: | ---: | ---: | ---: |
-| `fam1_yv8s_hbb` | HBB (4-DoF) | `best.pt` | 53 | 80,47 | 74,19 | 99,07 | 85,12 |
-| `fam2_retinanet` | HBB (4-DoF) | `retinanet_best.pth` | 20 | 56,36 | 47,65 | 97,46 | 66,63 |
-| `fam3_rtdetr_l` | HBB (4-DoF) | `best.pt` | 27 | 80,17 | 76,39 | 90,50 | 82,75 |
-| `fam4_y11s_pre_raw` *(Không CP+Focal)* | OBB (5-DoF) | `best.pt` | 39 | 84,60 | 83,24 | **0,00** | 63,45 |
-| `fam4_y11s_scratch_raw` *(Không CP+Focal)* | OBB (5-DoF) | `best.pt` | 234 | 87,97 | 81,06 | **0,00** | 65,98 |
-| `fam4_y11n_pre_cp_focal` | OBB (5-DoF) | `swa_best.pt` | 58 | 78,81 | 68,40 | 93,88 | 82,58 |
-| `fam4_yv8s_pre_cp_focal` | OBB (5-DoF) | `swa_best.pt` | 60 | 74,72 | 73,64 | 98,85 | 80,75 |
-| **`fam4_y11s_pre_cp_focal` (ĐỀ XUẤT)** | **OBB (5-DoF)** | **`swa_best.pt`** | **51** | **76,58** | **80,31** | **99,41** | **82,29** |
-| `fam4_y11s_scratch_cp_focal` | OBB (5-DoF) | `swa_best.pt` | 159 | 83,56 | 87,37 | 94,39 | 86,27 |
-| `fam4_y11m_pre_cp_focal` | OBB (5-DoF) | `swa_best.pt` | 42 | 86,33 | 83,84 | 96,65 | 88,91 |
+| `fam1_yv8s_hbb` | HBB (4-DoF) | `best.pt` | 53 | 80,47 | 74,19 | 73,26 | 78,67 |
+| `fam2_retinanet` | HBB (4-DoF) | `retinanet_best.pth` | 20 | 56,36 | 47,65 | 39,34 | 52,10 |
+| `fam3_rtdetr_l` | HBB (4-DoF) | `best.pt` | 27 | 80,17 | 76,39 | 40,39 | 70,22 |
+| `fam4_y11s_pre_raw` *(Không CP+Focal)* | OBB (5-DoF) | `best.pt` | 39 | 84,60 | 83,24 | 56,76 | 77,64 |
+| `fam4_y11s_scratch_raw` *(Không CP+Focal)* | OBB (5-DoF) | `best.pt` | 234 | 87,97 | 81,06 | 64,42 | 82,08 |
+| `fam4_y11n_pre_cp_focal` | OBB (5-DoF) | `swa_best.pt` | 58 | 78,81 | 68,40 | 47,74 | 71,04 |
+| `fam4_yv8s_pre_cp_focal` | OBB (5-DoF) | `swa_best.pt` | 60 | 74,72 | 73,64 | 60,38 | 71,14 |
+| **`fam4_y11s_pre_cp_focal` (ĐỀ XUẤT)** | **OBB (5-DoF)** | **`swa_best.pt`** | **51** | **76,58** | **80,31** | **59,21** | **72,24** |
+| `fam4_y11s_scratch_cp_focal` | OBB (5-DoF) | `swa_best.pt` | 159 | 83,56 | 87,37 | 56,14 | 76,70 |
+| `fam4_y11m_pre_cp_focal` | OBB (5-DoF) | `swa_best.pt` | 42 | 86,33 | 83,84 | 65,54 | 81,13 |
 
 - **Kết luận chọn mô hình đa mục tiêu (Pareto `Accuracy – VRAM – GFLOPs – Tốc độ hội tụ`) 100% trên `Valid`:**
   - `RetinaNet` (`52,10%`), `YOLOv8s-HBB` / `RT-DETR-L` (thiếu góc xoay `5-DoF` và `Skew-IoU Recall` thấp hơn `4–6%`) đều bị loại trực tiếp trên `Valid`.

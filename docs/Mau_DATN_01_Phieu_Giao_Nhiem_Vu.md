@@ -29,7 +29,7 @@
 - **03 Tên đề tài riêng trên Quyển thuyết minh 7 chương cá nhân (tách rõ ranh giới cá nhân trên `Hình 1.1`):**
   - **SV1 — Phạm Hồng Thái (`0127067`):** *Phát hiện tấm pin xoay hướng và tái cấu trúc tô-pô lưới bản sao số vùng biến dạng đường ghép trên ảnh trực giao UAV.*
   - **SV2 — Lã Minh Khánh (`4004267`):** *Chẩn đoán khuyết tật nhiệt theo chuẩn IEC TS 62446-3 và định vị cấp tấm pin từ cặp ảnh UAV đa cảm biến.*
-  - **SV3 — Nguyễn Hải Cường (`[Điền MSSV]`):** *Phân tích thiết kế và xây dựng nền tảng bản sao số hiệu năng cao quản lý, giám sát khuyết tật nhà máy điện mặt trời.*
+  - **SV3 — Nguyễn Hải Cường (`0174067`):** *Phân tích thiết kế và xây dựng nền tảng bản sao số hiệu năng cao quản lý, giám sát khuyết tật nhà máy điện mặt trời.*
 
 ### 2. Các dữ liệu ban đầu và tài liệu chính
 - Bộ cơ sở dữ liệu bản đồ số `.gpkg` (`145.979` tấm pin chuẩn V3 trên hệ quy chiếu phẳng `EPSG:32649`) và ảnh trực giao `.tif` của **04 nhà máy điện mặt trời tại Ninh Thuận** (`Thuận Nam 19`, `BIM 2`, `Thuận Nam Đức Long`, `Thiên Tân 1.2`) cùng dữ liệu bay khảo sát thực tế ở các độ cao `87m`, `42m`, `39m`, `35m`, `31m`, `30m`, `20m` (cặp ảnh lẻ RGB `_W.JPG` và ảnh nhiệt bức xạ 16-bit R-JPEG `_T.JPG` thu từ cảm biến `DJI Zenmuse H20T`, `DJI Mavic 2 Enterprise Advanced`, `DJI Zenmuse P1`).

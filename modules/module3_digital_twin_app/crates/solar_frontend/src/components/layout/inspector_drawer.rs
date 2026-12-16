@@ -566,7 +566,7 @@ pub fn RightInspectorDrawer() -> impl IntoView {
                                                 <input
                                                     type="text"
                                                     class="control-input tabular-mono"
-                                                    placeholder="VD: TN19-B01-S02-R1-P05"
+                                                    placeholder="VD: tn19_block1_string4_00459"
                                                     prop:value=move || corrected_module_id.get()
                                                     on:input=move |ev| corrected_module_id.set(event_target_value(&ev))
                                                 />
