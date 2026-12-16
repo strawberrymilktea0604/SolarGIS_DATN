@@ -207,12 +207,9 @@ fn render_history_section(
                         style="margin-top: 4px; text-align: left;"
                         title="Chuyển sang xem bản đồ đợt bay này (không Ghost State)"
                         on:click=move |_| {
-                            let is_top = signals
-                                .campaigns
-                                .get_untracked()
-                                .first()
-                                .map(|c| c.id == cid)
-                                .unwrap_or(false);
+                            let is_top = crate::state::latest_valid_campaign_id(
+                                &signals.campaigns.get_untracked(),
+                            ) == Some(cid);
                             signals.selected_campaign_id.set(Some(cid));
                             signals.is_latest_campaign.set(is_top);
                         }

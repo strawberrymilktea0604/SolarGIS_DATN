@@ -3,7 +3,7 @@
 ## 1. Tóm tắt Kết quả Tuần 6 (Nghiệm thu Mốc Giữa kỳ M2 — `30%`)
 1. **Nghiệm thu Toàn trình 4 Nhà máy (`Đầu việc 6.1`):**
    - Nạp và xác thực đồng bộ 100% **`145,979` tấm pin chuẩn V3** (trong đó **`5,955` tấm khôi phục vùng méo đường ghép**) cùng **`77.82 MB`** bản đồ nền `.pmtiles` trên cả 4 nhà máy (`TN19`, `BIM2`, `TNDL`, `TT12`) qua PostGIS 16-3.4, Redis 7, Rust Axum Backend và Leptos WASM WebGL (`60 FPS`).
-   - Tầng cache RAM của Rust Axum rút ngắn thời gian trả toàn bộ khung Vector Tile `z=16` (`581 – 3.701 KB`) xuống chỉ còn **`15.70 – 26.71 ms`** (`15× – 47×` nhanh hơn truy vấn trực tiếp toàn trạm trên SQL).
+   - Tầng cache RAM của Rust Axum rút ngắn thời gian trả toàn bộ khung Vector Tile `z=16` (`581 – 3.701 KB`) xuống chỉ còn **`15.70 – 26.71 ms`** (`4.7× – 47.1×` nhanh hơn truy vấn trực tiếp toàn trạm trên SQL).
 2. **Chứng minh Cơ sở Vật lý Kiến trúc Bay 2 Tầng (`Đầu việc 6.2A`):**
    - **Tầng 1 (Module 1 — Lập Bản sao số Ortho RGB):** `DJI_ZH20T @ 87m` (`26.06 ha/giờ`, $\eta=0.85$) và `DJI_P1 @ 100m` (`78.34 ha/giờ`, $\eta=0.85$) cho phép bao phủ nhanh gấp **`3.2× – 9.7×`** tầng bay nhiệt (`31m: 8.10 ha/giờ`) và giữ `AI 1 mAP@50 = 98.63%`, nhưng ở `87m` kênh nhiệt `ZH20T` chỉ đạt `2.02 px/cell << 5×5` (không thể chẩn đoán lỗi nhiệt).
    - **Tầng 2 (Module 2 — Chẩn đoán Nhiệt chuẩn Phụ lục A.1 IEC TS 62446-3):** Dải khuyến nghị **`31m – 35m`** cho `ZH20T` (`5.66 → 5.02 px/cell ≥ 5×5`) và **`≤ 23.4m`** (`20m` thực địa: `5.81 px/cell`) cho `M2EA`, tránh suy giảm *Spot-Size Effect* ở `39m – 42m`.
@@ -18,16 +18,16 @@
 ### 2.1. Ma trận Tương quan Độ cao – `GSD` – `px/cell` – Năng suất (`ha/giờ`) – Độ chính xác & `ΔT`
 | Dải bay / Tầng | Cảm biến | AGL TB | `GSD_T` (cm/px) | `px/cell` (`15.6cm`) | Chuẩn `5×5` IEC | Năng suất (`ha/giờ`) | `RGB OBB mAP@50` | `AI 2B mAP@50` | `ΔT IEC (°C)` |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| `BIM2_20M` | `DJI_M2EA` | `20.14 m` | `2.685` | `5.81` | **ĐẠT (≥ 5×5)** | `7.10` | `—%` | `54.26%` | `14.59` |
+| `BIM2_20M` | `DJI_M2EA` | `20.14 m` | `2.685` | `5.81` | **ĐẠT (≥ 5×5)** | `7.10` | `—` | `54.26%` | `14.59` |
 | `BIM2_GSD3_T1_30M` | `DJI_M2EA` | `29.96 m` | `3.995` | `3.91` | Không đạt / Tầng RGB | `10.56` | `98.99%` | `54.26%` | `6.01` |
 | `TNDL_GSD3_T1_30M` | `DJI_ZH20T` | `30.96 m` | `2.752` | `5.67` | **ĐẠT (≥ 5×5)** | `8.08` | `98.99%` | `84.33%` | `14.60` |
 | `TN19_31M_T1` | `DJI_ZH20T` | `30.99 m` | `2.755` | `5.66` | **ĐẠT (≥ 5×5)** | `8.09` | `98.99%` | `84.33%` | `8.46` |
 | `TNDL_GSD3_T2_35M` | `DJI_ZH20T` | `34.99 m` | `3.110` | `5.02` | **ĐẠT (≥ 5×5)** | `9.14` | `98.93%` | `63.54%` | `14.23` |
 | `TN19_35M_T1` | `DJI_ZH20T` | `36.60 m` | `3.253` | `4.80` | Không đạt / Tầng RGB | `9.56` | `98.93%` | `63.54%` | `13.11` |
-| `TT12_GSD1_T1` | `DJI_ZH20T` | `39.00 m` | `3.467` | `4.50` | Không đạt / Tầng RGB | `10.18` | `—%` | `6.40%` | `14.27` |
+| `TT12_GSD1_T1` | `DJI_ZH20T` | `39.00 m` | `3.467` | `4.50` | Không đạt / Tầng RGB | `10.18` | `—` | `6.40%` | `14.27` |
 | `TN19_42M_T1` | `DJI_ZH20T` | `43.22 m` | `3.842` | `4.06` | Không đạt / Tầng RGB | `11.29` | `98.98%` | `77.01%` | `16.70` |
-| `ORTHO_87M_ZH20T` | `DJI_ZH20T` | `87.00 m` | `7.733` | `2.02` | Không đạt / Tầng RGB | `26.06` | `98.63%` | `—%` | `—` |
-| `ORTHO_100M_DJI_P1` | `DJI_P1` | `100.00 m` | `—` | `—` | Không đạt / Tầng RGB | `78.34` | `98.63%` | `—%` | `—` |
+| `ORTHO_87M_ZH20T` | `DJI_ZH20T` | `87.00 m` | `7.733` | `2.02` | Không đạt / Tầng RGB | `26.06` | `98.63%` | `—` | `—` |
+| `ORTHO_100M_DJI_P1` | `DJI_P1` | `100.00 m` | `—` | `—` | Không đạt / Tầng RGB | `78.34` | `98.63%` | `—` | `—` |
 
 ![Phân tích quang học đa độ cao IEC 5x5 và kiến trúc bay 2 tầng](figures/fig1_iec_5x5_cross_altitude_optics.png)
 

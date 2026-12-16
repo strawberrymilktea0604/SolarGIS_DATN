@@ -36,7 +36,7 @@ end fork
 
 :Ghép cặp nội tại RGB - Nhiệt theo tầng độ cao (<i>31m / 35m / 42m</i>);
 if (Dải bay thấy >= 2 điểm neo biên qua get_block_string_boundary_landmarks?) then (Đủ 2 đầu / Khe giữa Block)
-  :<b>Chế độ chuẩn (anchoring_mode = 'BIDIRECTIONAL'):</b>\nNeo cứng 2 đầu dải bay & nội suy song phương với biến đổi\n<i>4-DoF Similarity / 6-DoF Affine</i> liên khung + kẹp tâm RTK (±10 cm);
+  :<b>Chế độ chuẩn (anchoring_mode = 'BIDIRECTIONAL'):</b>\nNeo cứng 2 đầu dải bay & nội suy song phương với biến đổi\n<i>4-DoF Similarity / 6-DoF Affine</i> liên khung + hàng rào RTK (±45 cm);
 else (Ngắt dải RTH thay pin - Chỉ thấy 1 đầu biên)
   :<b>Chế độ suy giảm an toàn (anchoring_mode = 'UNIDIRECTIONAL_RTK_CLAMPED'):</b>\nLan truyền <i>4-DoF Similarity</i> từ 1 đầu biên + kẹp cứng bán kính RTK (<i>rtk_fix_flag == 50</i>)\n<i>(Nếu rtk_fix_flag != 50 hoặc độ lệch tích lũy > 35 cm -> đánh dấu bắt buộc PENDING_QC)</i>;
 endif
@@ -54,7 +54,7 @@ endif
 |CSDL Không gian PostGIS 16-3.4|
 :UPSERT vào bảng <b>module_inspection_logs</b>\n& Tự động kích hoạt Trigger <i>trg_sync_module_health_after_inspection</i>;
 
-if (Đợt bay có flight_date == MAX(flight_date) của nhà máy?) then (Đúng là đợt bay mới nhất)
+if (Thuộc đợt bay hợp lệ mới nhất?\nfn_get_latest_valid_campaign_id: bỏ qua PENDING/FAILED) then (Đúng là đợt bay hợp lệ mới nhất)
   :Lọc các bản ghi <i>qc_status != 'QC_REJECTED'</i>\nChọn lỗi nghiêm trọng nhất (<i>ORDER BY iec_coa_class DESC, severity DESC</i>)\nCập nhật <b>solar_modules.current_coa_class</b> & <b>current_health_status</b>;
 else (Đợt bay lịch sử cũ)
   :<b>KHÔNG ghi đè</b> bảng <i>solar_modules</i>\n(Bảo vệ trạng thái hiện tại của nhà máy);

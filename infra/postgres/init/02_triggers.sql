@@ -129,15 +129,13 @@ CREATE TRIGGER trg_sync_module_health_after_inspection
 AFTER INSERT OR UPDATE OR DELETE ON module_inspection_logs
 FOR EACH ROW EXECUTE FUNCTION fn_sync_module_health_after_inspection();
 
--- Trigger hậu kiểm khi xóa trực tiếp 1 chiến dịch bay (tránh Ghost State khi ON DELETE CASCADE)
-CREATE OR REPLACE FUNCTION fn_reconcile_plant_after_campaign_delete()
-RETURNS TRIGGER AS $$
-DECLARE
-    v_latest_cid UUID;
-BEGIN
-    SELECT fc.id INTO v_latest_cid
+-- Hàm chuẩn hóa duy nhất tìm đợt bay hợp lệ mới nhất của 1 nhà máy
+-- (Bỏ qua PENDING/FAILED rỗng, nhưng chấp nhận đợt bay COMPLETED 0 lỗi như TT12)
+CREATE OR REPLACE FUNCTION fn_get_latest_valid_campaign_id(p_plant_id INT)
+RETURNS UUID AS $$
+    SELECT fc.id
     FROM flight_campaigns fc
-    WHERE fc.plant_id = OLD.plant_id
+    WHERE fc.plant_id = p_plant_id
       AND fc.status NOT IN ('PENDING', 'FAILED')
       AND (
           fc.status = 'COMPLETED'
@@ -147,6 +145,15 @@ BEGIN
       )
     ORDER BY fc.flight_date DESC, fc.created_at DESC
     LIMIT 1;
+$$ LANGUAGE sql STABLE;
+
+-- Trigger hậu kiểm khi xóa trực tiếp 1 chiến dịch bay (tránh Ghost State khi ON DELETE CASCADE)
+CREATE OR REPLACE FUNCTION fn_reconcile_plant_after_campaign_delete()
+RETURNS TRIGGER AS $$
+DECLARE
+    v_latest_cid UUID;
+BEGIN
+    v_latest_cid := fn_get_latest_valid_campaign_id(OLD.plant_id);
 
     IF v_latest_cid IS NULL THEN
         UPDATE solar_modules
@@ -192,3 +199,54 @@ DROP TRIGGER IF EXISTS trg_reconcile_plant_after_campaign_delete ON flight_campa
 CREATE TRIGGER trg_reconcile_plant_after_campaign_delete
 AFTER DELETE ON flight_campaigns
 FOR EACH ROW EXECUTE FUNCTION fn_reconcile_plant_after_campaign_delete();
+
+-- Trigger tự động đối soát khi đợt bay mới nhất chuyển sang COMPLETED (đảm bảo đợt 0 lỗi như TT12 reset tấm cũ về NORMAL)
+CREATE OR REPLACE FUNCTION fn_reconcile_plant_after_campaign_complete()
+RETURNS TRIGGER AS $$
+DECLARE
+    v_latest_cid UUID;
+BEGIN
+    IF NEW.status <> 'COMPLETED' OR OLD.status IS NOT DISTINCT FROM NEW.status THEN
+        RETURN NEW;
+    END IF;
+
+    v_latest_cid := fn_get_latest_valid_campaign_id(NEW.plant_id);
+    IF v_latest_cid IS DISTINCT FROM NEW.id THEN
+        RETURN NEW;
+    END IF;
+
+    UPDATE solar_modules m
+    SET current_health_status = COALESCE(top_log.fault_class, 'NORMAL'),
+        current_coa_class = COALESCE(top_log.iec_coa_class, 1)
+    FROM solar_modules m2
+    LEFT JOIN LATERAL (
+        SELECT l.fault_class, l.iec_coa_class
+        FROM module_inspection_logs l
+        WHERE l.campaign_id = NEW.id
+          AND l.module_id = m2.module_id
+          AND l.qc_status <> 'QC_REJECTED'
+        ORDER BY l.iec_coa_class DESC,
+                 CASE l.fault_class
+                     WHEN 'ModuleOpenCircuit' THEN 4
+                     WHEN 'Bypass' THEN 3
+                     WHEN 'MultiHotSpot' THEN 2
+                     ELSE 1
+                 END DESC,
+                 l.temp_delta_measured_c DESC
+        LIMIT 1
+    ) top_log ON TRUE
+    WHERE m.module_id = m2.module_id
+      AND m2.plant_id = NEW.plant_id
+      AND (
+          m.current_health_status IS DISTINCT FROM COALESCE(top_log.fault_class, 'NORMAL')
+          OR m.current_coa_class IS DISTINCT FROM COALESCE(top_log.iec_coa_class, 1)
+      );
+
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS trg_reconcile_plant_after_campaign_complete ON flight_campaigns;
+CREATE TRIGGER trg_reconcile_plant_after_campaign_complete
+AFTER UPDATE OF status ON flight_campaigns
+FOR EACH ROW EXECUTE FUNCTION fn_reconcile_plant_after_campaign_complete();

@@ -157,12 +157,9 @@ pub fn TopCommandBar() -> impl IntoView {
                             signals.selected_campaign_id.set(None);
                             signals.is_latest_campaign.set(true);
                         } else if let Ok(uuid) = uuid::Uuid::parse_str(&val) {
-                            let is_top = signals
-                                .campaigns
-                                .get_untracked()
-                                .first()
-                                .map(|c| c.id == uuid)
-                                .unwrap_or(false);
+                            let is_top = crate::state::latest_valid_campaign_id(
+                                &signals.campaigns.get_untracked(),
+                            ) == Some(uuid);
                             signals.selected_campaign_id.set(Some(uuid));
                             signals.is_latest_campaign.set(is_top);
                         }

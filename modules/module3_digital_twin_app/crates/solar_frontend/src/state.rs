@@ -143,6 +143,25 @@ pub struct CampaignSummary {
     pub pending_qc_count: i64,
 }
 
+/// Chọn đợt bay hợp lệ mới nhất (khớp hoàn toàn với fn_get_latest_valid_campaign_id ở PostGIS):
+/// Ưu tiên đợt không phải PENDING/FAILED và đã COMPLETED hoặc đã có ít nhất 1 log lỗi.
+pub fn latest_valid_campaign_id(campaigns: &[CampaignSummary]) -> Option<Uuid> {
+    campaigns
+        .iter()
+        .find(|c| {
+            c.status != "PENDING"
+                && c.status != "FAILED"
+                && (c.status == "COMPLETED" || c.fault_count > 0)
+        })
+        .or_else(|| {
+            campaigns
+                .iter()
+                .find(|c| c.status != "PENDING" && c.status != "FAILED")
+        })
+        .or_else(|| campaigns.first())
+        .map(|c| c.id)
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct BlockSummary {
     pub block_code: String,

@@ -21,7 +21,7 @@ Tất cả **5 nhóm kiểm thử gia cố** (`all_passed: true`) trên hạ t�
 | **2. Cột `geom_3857` & Chỉ mục `pg_trgm` GIN** | `145.979 / 145.979` tấm đã nạp `geom_3857`; `4` chỉ mục hardening hoạt động; truy vấn tìm kiếm `pg_trgm` DB chỉ **`0,207 ms`** (`HTTP P50 = 71,91 ms`, `25` kết quả); `ST_AsMVT` Z16 (`1.036,6 KB`) `DB = 165,89 ms`, `HTTP nocache P50 = 125,65 ms`. | **PASS** |
 | **3. `tile_cache` theo `plant_id` & `ETag 304`** | Lần đầu `112,56 ms` → Cache `HIT` **`7,77 ms`** → `ETag 304 Not Modified` **`2,99 ms`**. Sau `PATCH /qc` trên `TN19` (`33,19 ms`), chỉ xóa cache `TN19` (`MISS`) trong khi `BIM2` vẫn giữ nguyên `HIT`. | **PASS** |
 | **4. Chống Ghost State Trigger `PENDING` & `AFTER DELETE CASCADE`** | `3` tấm lỗi `CoA 3` giữ đúng `is_latest` dù có đợt bay `PENDING` mới hơn; sau khi xóa chiến dịch (`ON DELETE CASCADE`), `3/3` tấm tự động hoàn nguyên `NORMAL / CoA 1` trong `392,72 ms`. | **PASS** |
-| **5. Streaming Upload + Kiểm tra JPEG Magic (`FF D8 FF`) + RAM** | Từ chối tệp giả mạo (`FAKE_0001_W.JPG`) ngay lập tức (`HTTP 400` trong `14,32 ms`); tải `3` lô (`36` tệp / `18` cặp) hết `295,33 ms` server (`59,1 cặp/s`), RAM backend chỉ tăng nhẹ từ `9,19 MiB` → `13,56 MiB`. | **PASS** |
+| **5. Streaming Upload + Kiểm tra JPEG Magic (`FF D8 FF`) + RAM** | Từ chối tệp giả mạo (`FAKE_0001_W.JPG`) ngay lập tức (`HTTP 400` trong `14,32 ms`); tải `3` lô (`36` tệp / `18` cặp) hết `295,33 ms` server (`60,95 cặp/s`; `304,78 ms` HTTP E2E tương ứng `59,1 cặp/s`), RAM backend chỉ tăng nhẹ từ `9,19 MiB` → `13,56 MiB`. | **PASS** |
 
 ---
 
@@ -35,7 +35,7 @@ Tất cả **5 nhóm kiểm thử gia cố** (`all_passed: true`) trên hạ t�
 | **BIM2** | `DJI_M2EA` (`30m`) | `42` | `12` / **`11`** | `199,34 ms` | **`3,40 ms`** | `6` / `6` |
 | **TNDL** | `DJI_ZH20T` (`34m`) | `56` | `5` / **`5`** | `256,04 ms` | **`1,43 ms`** | `4` / `1` |
 | **TT12** | `DJI_ZH20T` (`39m`) | `29` | `0` / **`0`** | `74,83 ms` | **`1,58 ms`** | `0` / `0` |
-| **Tổng 4 trạm** | **3 cảm biến** | **`171`** | **`135` / `131`** | **`74,83 – 256,04 ms`** | **Median `2,37 ms` / Max `3,40 ms`** | **`104` / `31`** |
+| **Tổng 4 trạm** | **2 cảm biến nhiệt (`ZH20T`, `M2EA`)** | **`171`** | **`135` / `131`** | **`74,83 – 256,04 ms`** | **Median `2,37 ms` / Max `3,40 ms`** | **`104` / `31`** |
 
 - **Kiểm chứng chống Ghost State (`ghost_state_check`):** `TN19` giữ nguyên `115 → 115` tấm lỗi trước và sau khi tạo/xóa đợt bay nháp (`passed: true`, **`0% Ghost State`**).
 - **Tổng số tấm pin đồng bộ PostGIS:** **`145.979`** tấm chuẩn V3 (`TN19: 36.739`, `BIM2: 21.418`, `TNDL: 50.825`, `TT12: 36.997`).
@@ -46,7 +46,7 @@ Tất cả **5 nhóm kiểm thử gia cố** (`all_passed: true`) trên hạ t�
 
 - **Hàng đợi hậu kiểm `Human-in-the-Loop` (`GET /api/campaigns/:id/qc_queue` & `PATCH /api/inspections/:id/qc`):**
   - Hỗ trợ duyệt trực tiếp trên WebGIS (`HUMAN_CONFIRMED`, `QC_REJECTED`, `HUMAN_CORRECTED` đổi `module_id` kèm ghi chú `reviewer_note`), tự động đồng bộ lại WebGL và vô hiệu hóa chọn lọc cache MVT theo `plant_id`.
-  - Tách bạch rõ 2 chỉ số vận hành `CLO2`: tỷ lệ hậu kiểm trên tổng quy mô trạm (`human_review_ratio_pct = 0,01% < 1,5%`, mẫu số `total_modules`) và tỷ lệ ca lỗi bất định cần kỹ sư duyệt (`~15–23%`, mẫu số `total_faults`).
+  - Tách bạch rõ 2 chỉ số vận hành `CLO2`: tỷ lệ hậu kiểm trên tổng quy mô trạm (`human_review_ratio_pct = 0,02%` trên thực nghiệm thật 4 trạm `31/145.979`, và `0,01%` trên kịch bản benchmark giả lập `3/36.739` — đều `< 1,5%`, mẫu số `total_modules`) và tỷ lệ ca lỗi bất định cần kỹ sư duyệt (`15,1%` trên Task 5.2 `TN19`; `22,96%` [`31/135`] trên Task 6.1 toàn 4 trạm, mẫu số `total_faults`).
 - **Biên dịch PDF chuẩn IEC TS 62446-3 bằng `Typst` CLI trong `tokio::task::spawn_blocking` (`POST /api/campaigns/:id/report.pdf`):**
   - Sử dụng mẫu [iec_62446_3_report.typ](../../../modules/module3_digital_twin_app/templates/iec_62446_3_report.typ), thư mục tạm dọn dẹp tự động theo mẫu RAII (`TempDirGuard`), chống Path Traversal (`sanitize_crop_subpath`) và chống CSV Formula Injection khi xuất CSV O&M.
   - Kết quả đo tải song song (`week6_typst_pdf_benchmark.json`) chứng minh không chặn Tokio Event Loop (`40/40` truy vấn MVT song song đều thành công ở mức `3,58 – 6,93 ms`):
