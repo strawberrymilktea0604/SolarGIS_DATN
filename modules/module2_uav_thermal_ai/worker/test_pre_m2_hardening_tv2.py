@@ -310,3 +310,26 @@ def test_decode_single_pair_agc_saturated_uses_valid_ironbow_kwargs(tmp_path: Pa
     assert pkt.thermal_img.dtype == np.uint8
     # Sau khi tái tạo Ironbow động, ảnh không còn bão hòa phẳng 240 nữa
     assert float(np.std(pkt.thermal_img)) > 5.0
+
+
+def test_decode_thermal_temp_map_accepts_native_sdk_backend_without_error_log(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Chặn hồi quy P0: decoder_backend='DJI_DIRP_NATIVE_SDK' không được spam log ERROR giả."""
+    import logging
+    from modules.module2_uav_thermal_ai.worker.redis_consumer import RealAIStripPipeline
+
+    pipeline = RealAIStripPipeline.__new__(RealAIStripPipeline)
+    fake_temp = np.full((16, 16), 42.0, dtype=np.float32)
+    pipeline.dirp_decoder = mock.MagicMock()
+    pipeline.dirp_decoder.measure_celsius.return_value = (
+        fake_temp,
+        {"decoder_backend": "DJI_DIRP_NATIVE_SDK"},
+    )
+
+    with caplog.at_level(logging.ERROR):
+        out = pipeline._decode_thermal_temp_map("fake_T.JPG", {"recorded_agl_m": 31.0}, {})
+
+    assert out is fake_temp
+    assert not [rec for rec in caplog.records if rec.levelno >= logging.ERROR]
+

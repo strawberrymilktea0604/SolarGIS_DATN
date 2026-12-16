@@ -324,6 +324,7 @@ CREATE TABLE IF NOT EXISTS solar_strings (
 );
 
 CREATE INDEX IF NOT EXISTS idx_solar_strings_geom ON solar_strings USING GIST (geom);
+CREATE INDEX IF NOT EXISTS idx_solar_strings_code_trgm ON solar_strings USING GIN (string_code gin_trgm_ops);
 
 -- -----------------------------------------------------------------------------
 -- Bảng 4: Tấm pin mặt trời - Master Digital Twin Inventory (solar_modules)
@@ -526,7 +527,7 @@ AFTER INSERT OR UPDATE OR DELETE ON module_inspection_logs
 FOR EACH ROW EXECUTE FUNCTION fn_sync_module_health_after_inspection();
 ```
 
-> *Ghi chú đồng bộ hậu-Task 6.0 (`Pre-M2 Hardening`):* Bản triển khai hiện hành trong [01_schema.sql](../infra/postgres/init/01_schema.sql) và [02_triggers.sql](../infra/postgres/init/02_triggers.sql) bổ sung cột hình học chiếu sẵn `solar_modules.geom_3857` (chỉ mục GIST) cùng 2 chỉ mục `GIN pg_trgm` tìm kiếm nhanh (`idx_solar_modules_id_trgm`, `idx_solar_blocks_code_trgm`) và 4 trigger đồng bộ toàn diện (`trg_sync_solar_module_geom_3857`, `trg_sync_module_health_after_inspection`, `trg_reconcile_plant_after_campaign_complete`, `trg_reconcile_plant_after_campaign_delete`) nhằm bảo đảm `0%` Ghost State cả khi hoàn tất đợt bay 0 lỗi hoặc xóa `ON DELETE CASCADE`.
+> *Ghi chú đồng bộ hậu-Task 6.0 (`Pre-M2 Hardening`):* Bản triển khai hiện hành trong [01_schema.sql](../infra/postgres/init/01_schema.sql) và [02_triggers.sql](../infra/postgres/init/02_triggers.sql) bổ sung cột hình học chiếu sẵn `solar_modules.geom_3857` (chỉ mục GIST) cùng 3 chỉ mục `GIN pg_trgm` tìm kiếm nhanh (`idx_solar_modules_id_trgm`, `idx_solar_blocks_code_trgm`, `idx_solar_strings_code_trgm`) và 4 trigger đồng bộ toàn diện (`trg_sync_solar_module_geom_3857`, `trg_sync_module_health_after_inspection`, `trg_reconcile_plant_after_campaign_complete`, `trg_reconcile_plant_after_campaign_delete`) nhằm bảo đảm `0%` Ghost State cả khi hoàn tất đợt bay 0 lỗi hoặc xóa `ON DELETE CASCADE`.
 
 ---
 
@@ -624,10 +625,10 @@ pub fn filter_modules_on_webgl(faults: &[ModuleFaultStateItem], target_coa: Opti
 ```javascript
 // [B] Phía Thin JS Bridge: crates/solar_frontend/js/maplibre_bridge.js
 export function apply_campaign_fault_states(isLatest, faults) {
-  map.removeFeatureState({ source: "solar_modules", sourceLayer: "solar_modules_layer" });
+  map.removeFeatureState({ source: "solargis-mvt", sourceLayer: "solar_modules_layer" });
   for (const item of faults) {
     map.setFeatureState(
-      { source: "solar_modules", sourceLayer: "solar_modules_layer", id: item.mvt_id },
+      { source: "solargis-mvt", sourceLayer: "solar_modules_layer", id: item.mvt_id },
       { coa_class: item.iec_coa_class, fault_class: item.fault_class, om_priority: item.om_priority }
     );
   }

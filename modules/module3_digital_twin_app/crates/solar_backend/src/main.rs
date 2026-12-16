@@ -70,6 +70,7 @@ pub struct AppState {
     pub plant_id_map: Arc<RwLock<HashMap<String, i32>>>,
     pub total_mvt_requests: Arc<AtomicU64>,
     pub cache_hits: Arc<AtomicU64>,
+    pub pdf_export_semaphore: Arc<tokio::sync::Semaphore>,
 }
 
 fn fnv1a_64(data: &[u8]) -> u64 {
@@ -241,10 +242,18 @@ async fn spawn_redis_pubsub_bridge(
     }
 }
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
+fn main() -> anyhow::Result<()> {
+    // Nạp .env trên luồng đơn TRƯỚC khi khởi tạo Tokio multi-thread runtime (an toàn Rust 2024 env::set_var)
     load_dotenv_file();
     tracing_subscriber::fmt::init();
+
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+    runtime.block_on(async_main())
+}
+
+async fn async_main() -> anyhow::Result<()> {
 
     let db_url = std::env::var("DATABASE_URL").unwrap_or_else(|_| {
         let user = std::env::var("POSTGRES_USER").unwrap_or_else(|_| "solargis".to_string());
@@ -274,6 +283,12 @@ async fn main() -> anyhow::Result<()> {
         tile_cache.clone(),
     ));
 
+    let max_pdf_concurrent: usize = std::env::var("PDF_EXPORT_MAX_CONCURRENT")
+        .ok()
+        .and_then(|s| s.parse::<usize>().ok())
+        .map(|n| n.clamp(1, 8))
+        .unwrap_or(2);
+
     let state = AppState {
         db_pool,
         redis_client,
@@ -282,16 +297,18 @@ async fn main() -> anyhow::Result<()> {
         plant_id_map: Arc::new(RwLock::new(HashMap::new())),
         total_mvt_requests: Arc::new(AtomicU64::new(0)),
         cache_hits: Arc::new(AtomicU64::new(0)),
+        pdf_export_semaphore: Arc::new(tokio::sync::Semaphore::new(max_pdf_concurrent)),
     };
 
-    // Phục vụ trực tiếp các file tĩnh `.pmtiles` tại route `/tiles` (ưu tiên `TILES_DIR`,
+    // Phục vụ trực tiếp các file tĩnh `.pmtiles` tại route `/tiles` (ưu tiên `TILES_DIR` nếu tồn tại,
     // sau đó chọn thư mục thực sự có chứa ít nhất 1 file `.pmtiles` để tránh thư mục rỗng `.gitkeep`)
-    let tiles_dir = match std::env::var("TILES_DIR") {
-        Ok(val) => val,
-        Err(_) => {
+    let tiles_dir = match std::env::var("TILES_DIR").ok().filter(|v| !v.trim().is_empty() && std::path::Path::new(v.trim()).exists()) {
+        Some(val) => val,
+        None => {
             let mut chosen = "../../data/artifacts".to_string();
             for candidate in &[
                 "../../data/artifacts",
+                "data/artifacts",
                 "crates/solar_frontend/public/tiles",
                 "/app/data/artifacts",
             ] {
@@ -1027,7 +1044,10 @@ async fn delete_empty_campaigns(
         r#"
         DELETE FROM flight_campaigns fc
         WHERE fc.plant_id = $1
-          AND fc.status IN ('PENDING', 'PROCESSING')
+          AND (
+              fc.status = 'PENDING'
+              OR (fc.status = 'PROCESSING' AND fc.created_at < NOW() - INTERVAL '60 minutes')
+          )
           AND NOT EXISTS (
               SELECT 1 FROM module_inspection_logs l WHERE l.campaign_id = fc.id
           )
@@ -3024,6 +3044,17 @@ async fn export_campaign_report_pdf(
 
     let template_path = resolve_templates_dir().join("iec_62446_3_report.typ");
     let crops_dir = resolve_crops_dir();
+
+    // Giới hạn song song tiến trình OS Typst (chống DoS CPU/RAM trên VPS)
+    let _pdf_permit = match state.pdf_export_semaphore.clone().acquire_owned().await {
+        Ok(permit) => permit,
+        Err(_) => {
+            return AppError::ServiceUnavailable(
+                "Hệ thống kết xuất PDF đang bận. Vui lòng thử lại sau.".to_string(),
+            )
+            .into_response();
+        }
+    };
 
     let render_res = tokio::task::spawn_blocking(move || {
         report::render_iec_report_pdf_blocking(data, template_path, crops_dir)

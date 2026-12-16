@@ -284,7 +284,7 @@ BEGIN
             m.current_health_status,
             m.current_coa_class,
             ST_AsMVTGeom(
-                COALESCE(m.geom_3857, ST_Transform(m.geom, 3857)),
+                m.geom_3857,
                 v_env,
                 4096,
                 64,
@@ -292,10 +292,7 @@ BEGIN
             ) AS geom
         FROM solar_modules m
         WHERE m.plant_id = p_plant_id
-          AND (
-              m.geom_3857 && v_env_margin
-              OR (m.geom_3857 IS NULL AND m.geom && ST_Transform(v_env_margin, 32649))
-          )
+          AND m.geom_3857 && v_env_margin
     ) AS tile
     WHERE geom IS NOT NULL;
 
