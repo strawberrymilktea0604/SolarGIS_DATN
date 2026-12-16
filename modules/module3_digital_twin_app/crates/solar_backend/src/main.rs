@@ -3,11 +3,12 @@
 //! phát luồng thời gian thực SSE từ Redis Pub/Sub, duyệt QC & xuất PDF bằng Typst.
 
 use axum::{
-    extract::{DefaultBodyLimit, Multipart, Path, Query, State},
-    http::{header, HeaderMap, HeaderValue, StatusCode},
+    extract::{DefaultBodyLimit, Multipart, Path, Query, Request, State},
+    http::{header, HeaderMap, HeaderValue, Method, StatusCode},
+    middleware::{self, Next},
     response::{
         sse::{Event, KeepAlive, Sse},
-        IntoResponse,
+        IntoResponse, Response,
     },
     routing::{delete, get, patch, post},
     Json, Router,
@@ -31,7 +32,10 @@ use std::{
 };
 use tokio::{io::AsyncWriteExt, sync::broadcast};
 use tokio_stream::wrappers::BroadcastStream;
-use tower_http::{cors::CorsLayer, services::ServeDir};
+use tower_http::{
+    cors::{AllowOrigin, CorsLayer},
+    services::ServeDir,
+};
 use uuid::Uuid;
 
 mod errors;
@@ -66,6 +70,7 @@ pub struct AppState {
     pub plant_id_map: Arc<RwLock<HashMap<String, i32>>>,
     pub total_mvt_requests: Arc<AtomicU64>,
     pub cache_hits: Arc<AtomicU64>,
+    pub pdf_export_semaphore: Arc<tokio::sync::Semaphore>,
 }
 
 fn fnv1a_64(data: &[u8]) -> u64 {
@@ -237,10 +242,18 @@ async fn spawn_redis_pubsub_bridge(
     }
 }
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
+fn main() -> anyhow::Result<()> {
+    // Nạp .env trên luồng đơn TRƯỚC khi khởi tạo Tokio multi-thread runtime (an toàn Rust 2024 env::set_var)
     load_dotenv_file();
     tracing_subscriber::fmt::init();
+
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+    runtime.block_on(async_main())
+}
+
+async fn async_main() -> anyhow::Result<()> {
 
     let db_url = std::env::var("DATABASE_URL").unwrap_or_else(|_| {
         let user = std::env::var("POSTGRES_USER").unwrap_or_else(|_| "solargis".to_string());
@@ -270,6 +283,12 @@ async fn main() -> anyhow::Result<()> {
         tile_cache.clone(),
     ));
 
+    let max_pdf_concurrent: usize = std::env::var("PDF_EXPORT_MAX_CONCURRENT")
+        .ok()
+        .and_then(|s| s.parse::<usize>().ok())
+        .map(|n| n.clamp(1, 8))
+        .unwrap_or(2);
+
     let state = AppState {
         db_pool,
         redis_client,
@@ -278,16 +297,18 @@ async fn main() -> anyhow::Result<()> {
         plant_id_map: Arc::new(RwLock::new(HashMap::new())),
         total_mvt_requests: Arc::new(AtomicU64::new(0)),
         cache_hits: Arc::new(AtomicU64::new(0)),
+        pdf_export_semaphore: Arc::new(tokio::sync::Semaphore::new(max_pdf_concurrent)),
     };
 
-    // Phục vụ trực tiếp các file tĩnh `.pmtiles` tại route `/tiles` (ưu tiên `TILES_DIR`,
+    // Phục vụ trực tiếp các file tĩnh `.pmtiles` tại route `/tiles` (ưu tiên `TILES_DIR` nếu tồn tại,
     // sau đó chọn thư mục thực sự có chứa ít nhất 1 file `.pmtiles` để tránh thư mục rỗng `.gitkeep`)
-    let tiles_dir = match std::env::var("TILES_DIR") {
-        Ok(val) => val,
-        Err(_) => {
+    let tiles_dir = match std::env::var("TILES_DIR").ok().filter(|v| !v.trim().is_empty() && std::path::Path::new(v.trim()).exists()) {
+        Some(val) => val,
+        None => {
             let mut chosen = "../../data/artifacts".to_string();
             for candidate in &[
                 "../../data/artifacts",
+                "data/artifacts",
                 "crates/solar_frontend/public/tiles",
                 "/app/data/artifacts",
             ] {
@@ -321,30 +342,34 @@ async fn main() -> anyhow::Result<()> {
     let _ = tokio::fs::create_dir_all(&crops_dir).await;
     tracing::info!("Serving static Nadir fault crops from '{}' at /data/crops", crops_dir.display());
 
+    let mutating_routes = Router::new()
+        .route("/api/plants/:plant_key/campaigns/empty", delete(delete_empty_campaigns))
+        .route("/api/campaigns", post(create_campaign))
+        .route("/api/campaigns/:campaign_id/upload", post(upload_campaign_images))
+        .route("/api/campaigns/mock_run_10pairs", post(trigger_mock_run_10pairs))
+        .route("/api/inspections/:log_id/qc", patch(patch_inspection_qc))
+        .layer(middleware::from_fn(require_api_key_for_mutating));
+
     let app = Router::new()
         .route("/api/health", get(health_check))
         .route("/api/metrics", get(get_metrics))
         .route("/api/plants", get(list_plants))
         .route("/api/plants/:plant_key/campaigns", get(list_plant_campaigns))
-        .route("/api/plants/:plant_key/campaigns/empty", delete(delete_empty_campaigns))
         .route("/api/plants/:plant_key/blocks_summary", get(get_blocks_summary))
         .route("/api/plants/:plant_key/sample_fault_mvt_ids", get(get_sample_fault_mvt_ids))
         .route("/api/tiles/:plant_key/:z/:x/:y_mvt", get(get_mvt_tile))
-        .route("/api/campaigns", post(create_campaign))
-        .route("/api/campaigns/:campaign_id/upload", post(upload_campaign_images))
-        .route("/api/campaigns/mock_run_10pairs", post(trigger_mock_run_10pairs))
         .route("/api/campaigns/:campaign_id/fault_states", get(get_campaign_fault_states))
         .route("/api/campaigns/:campaign_id/qc_queue", get(get_campaign_qc_queue))
         .route("/api/modules/search", get(search_modules))
         .route("/api/modules/:module_id/detail", get(get_module_detail))
         .route("/api/events/stream", get(sse_campaign_events))
-        .route("/api/inspections/:log_id/qc", patch(patch_inspection_qc))
         .route("/api/campaigns/:campaign_id/report.pdf", post(export_campaign_report_pdf))
         .route("/api/campaigns/:campaign_id/report.csv", get(export_campaign_report_csv))
+        .merge(mutating_routes)
         .nest_service("/tiles", ServeDir::new(tiles_dir))
         .nest_service("/data/crops", ServeDir::new(crops_dir))
         .layer(DefaultBodyLimit::max(512 * 1024 * 1024))
-        .layer(CorsLayer::permissive())
+        .layer(build_cors_layer())
         .with_state(state);
 
     let port: u16 = std::env::var("BACKEND_PORT")
@@ -363,9 +388,91 @@ async fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
+fn verify_mutating_api_key(headers: &HeaderMap, expected_key: &str) -> bool {
+    if expected_key.is_empty() {
+        return true;
+    }
+    if let Some(auth_val) = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()) {
+        if let Some(token) = auth_val.strip_prefix("Bearer ").or_else(|| auth_val.strip_prefix("bearer ")) {
+            if token.trim() == expected_key {
+                return true;
+            }
+        }
+    }
+    if let Some(api_key_val) = headers.get("x-api-key").and_then(|v| v.to_str().ok()) {
+        if api_key_val.trim() == expected_key {
+            return true;
+        }
+    }
+    false
+}
+
+/// Bảo vệ các API ghi/xóa (POST/PATCH/DELETE) bằng `SOLARGIS_API_KEY` khi triển khai công cộng (.id.vn).
+/// Khi `SOLARGIS_API_KEY` để trống (dev nội bộ / CI), cho qua để bảo toàn tương thích ngược.
+async fn require_api_key_for_mutating(req: Request, next: Next) -> Response {
+    let expected = std::env::var("SOLARGIS_API_KEY").unwrap_or_default();
+    let expected = expected.trim();
+    if !verify_mutating_api_key(req.headers(), expected) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({
+                "error": "Unauthorized: thiếu hoặc sai khóa xác thực (Authorization: Bearer <key> hoặc X-API-Key)."
+            })),
+        )
+            .into_response();
+    }
+    next.run(req).await
+}
+
 async fn shutdown_signal() {
     let _ = tokio::signal::ctrl_c().await;
     tracing::info!("Ctrl+C received, shutting down gracefully...");
+}
+
+/// Cấu hình CORS an toàn theo mô hình Single-Origin (Tuần 7 - V6.3):
+/// - Mặc định (khi đi qua NGINX Single-Origin): không mở wildcard Access-Control-Allow-Origin.
+/// - Khi dev local khác cổng: đọc danh sách origin hợp lệ từ biến môi trường CORS_ALLOWED_ORIGINS.
+fn build_cors_layer() -> CorsLayer {
+    let raw = std::env::var("CORS_ALLOWED_ORIGINS").unwrap_or_default();
+    let origins: Vec<HeaderValue> = raw
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .filter_map(|s| HeaderValue::from_str(s).ok())
+        .collect();
+
+    if origins.is_empty() {
+        tracing::info!("CORS: Single-Origin mode active (wildcard CORS disabled)");
+        CorsLayer::new()
+    } else {
+        tracing::info!("CORS: Explicit allowed origins active ({} origins)", origins.len());
+        CorsLayer::new()
+            .allow_origin(AllowOrigin::list(origins))
+            .allow_methods([
+                Method::GET,
+                Method::POST,
+                Method::PATCH,
+                Method::DELETE,
+                Method::OPTIONS,
+            ])
+            .allow_headers([
+                header::CONTENT_TYPE,
+                header::AUTHORIZATION,
+                header::ACCEPT,
+                header::RANGE,
+                header::IF_NONE_MATCH,
+                header::HeaderName::from_static("x-api-key"),
+            ])
+            .expose_headers([
+                header::CONTENT_RANGE,
+                header::CONTENT_LENGTH,
+                header::ACCEPT_RANGES,
+                header::ETAG,
+                header::CONTENT_DISPOSITION,
+                header::HeaderName::from_static("x-report-compile-ms"),
+                header::HeaderName::from_static("x-report-fault-count"),
+            ])
+    }
 }
 
 async fn health_check(State(state): State<AppState>) -> impl IntoResponse {
@@ -378,18 +485,27 @@ async fn health_check(State(state): State<AppState>) -> impl IntoResponse {
         Err(_) => false,
     };
 
-    Json(json!({
-        "status": if db_ok && redis_ok { "ok" } else { "degraded" },
-        "service": "solargis-rust-backend",
-        "postgis_connected": db_ok,
-        "redis_connected": redis_ok,
-        "db_ping_ms": (ping_ms * 100.0).round() / 100.0,
-        "supported_coa_classes": [
-            IecCoaClass::Coa1Normal as i16,
-            IecCoaClass::Coa2ThermalAbnormality as i16,
-            IecCoaClass::Coa3SafetyRelevant as i16
-        ]
-    }))
+    let status_code = if db_ok && redis_ok {
+        StatusCode::OK
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
+    };
+
+    (
+        status_code,
+        Json(json!({
+            "status": if db_ok && redis_ok { "ok" } else { "degraded" },
+            "service": "solargis-rust-backend",
+            "postgis_connected": db_ok,
+            "redis_connected": redis_ok,
+            "db_ping_ms": (ping_ms * 100.0).round() / 100.0,
+            "supported_coa_classes": [
+                IecCoaClass::Coa1Normal as i16,
+                IecCoaClass::Coa2ThermalAbnormality as i16,
+                IecCoaClass::Coa3SafetyRelevant as i16
+            ]
+        })),
+    )
 }
 
 async fn get_metrics(State(state): State<AppState>) -> impl IntoResponse {
@@ -587,6 +703,7 @@ async fn trigger_mock_run_10pairs(
         "plant_code": plant_code,
         "uav_camera_model": "DJI_ZH20T",
         "strip_id": strip_id,
+        "is_final_strip": true,
         "env_params": {
             "irradiance_wm2": irradiance,
             "wind_speed_ms": 2.8,
@@ -745,7 +862,10 @@ async fn get_mvt_tile(
     headers: HeaderMap,
 ) -> impl IntoResponse {
     state.total_mvt_requests.fetch_add(1, Ordering::Relaxed);
-    let y: i32 = y_mvt.trim_end_matches(".mvt").parse().unwrap_or(0);
+    let Ok(y) = y_mvt.trim_end_matches(".mvt").parse::<i32>() else {
+        return AppError::BadRequest(format!("Tọa độ mảnh y không hợp lệ: '{}'", y_mvt))
+            .into_response();
+    };
     let bypass_cache = params.nocache.unwrap_or(false);
     let if_none_match = headers
         .get(header::IF_NONE_MATCH)
@@ -821,8 +941,11 @@ async fn get_campaign_fault_states(
                     FROM flight_campaigns fc
                     WHERE fc.plant_id = c.plant_id
                       AND fc.status NOT IN ('PENDING', 'FAILED')
-                      AND EXISTS (
-                          SELECT 1 FROM module_inspection_logs l WHERE l.campaign_id = fc.id
+                      AND (
+                          fc.status = 'COMPLETED'
+                          OR EXISTS (
+                              SELECT 1 FROM module_inspection_logs l WHERE l.campaign_id = fc.id
+                          )
                       )
                     ORDER BY fc.flight_date DESC, fc.created_at DESC
                     LIMIT 1
@@ -891,7 +1014,9 @@ async fn get_campaign_fault_states(
                 })
             })
             .collect(),
-        Err(_) => Vec::new(),
+        Err(e) => {
+            return AppError::internal("get_campaign_fault_states query", e).into_response();
+        }
     };
 
     (
@@ -919,7 +1044,10 @@ async fn delete_empty_campaigns(
         r#"
         DELETE FROM flight_campaigns fc
         WHERE fc.plant_id = $1
-          AND fc.status IN ('PENDING', 'PROCESSING')
+          AND (
+              fc.status = 'PENDING'
+              OR (fc.status = 'PROCESSING' AND fc.created_at < NOW() - INTERVAL '60 minutes')
+          )
           AND NOT EXISTS (
               SELECT 1 FROM module_inspection_logs l WHERE l.campaign_id = fc.id
           )
@@ -1048,6 +1176,12 @@ async fn create_campaign(
     };
     let emissivity = payload.emissivity.clamp(0.10, 1.00);
     let humidity = payload.relative_humidity_pct.clamp(20.0, 100.0);
+    if !payload.irradiance_wm2.is_finite() || payload.irradiance_wm2 <= 0.0 {
+        return AppError::BadRequest(
+            "Bức xạ mặt trời irradiance_wm2 phải là số thực dương hợp lệ (> 0).".to_string(),
+        )
+        .into_response();
+    }
     let low_irradiance_warning = payload.irradiance_wm2 < 600.0;
 
     let campaign_id = Uuid::new_v4();
@@ -1336,6 +1470,7 @@ struct ParsedMultipartUpload {
     is_final_strip: bool,
     uploaded_files: usize,
     pair_map: UploadPairMap,
+    written_paths: Vec<std::path::PathBuf>,
 }
 
 async fn fetch_campaign_upload_context(
@@ -1486,7 +1621,16 @@ async fn parse_upload_multipart(
     let mut written_paths: Vec<std::path::PathBuf> = Vec::new();
     let mut uploaded_files: usize = 0;
 
-    while let Ok(Some(field)) = multipart.next_field().await {
+    loop {
+        let field = match multipart.next_field().await {
+            Ok(Some(f)) => f,
+            Ok(None) => break,
+            Err(e) => {
+                cleanup_saved_upload_files(&written_paths).await;
+                tracing::warn!("parse_upload_multipart stream error: {}", e);
+                return Err("Lỗi đọc luồng multipart upload. Vui lòng kiểm tra kết nối và thử lại.".to_string());
+            }
+        };
         let field_name = field.name().unwrap_or("").to_string();
         if let Some(raw_fname) = field.file_name().map(str::to_string) {
             let safe_name = sanitize_upload_filename(&raw_fname);
@@ -1496,7 +1640,13 @@ async fn parse_upload_multipart(
                     Ok(res) => res,
                     Err(reason) => {
                         cleanup_saved_upload_files(&written_paths).await;
-                        return Err(format!("Tệp '{}' không hợp lệ: {}", safe_name, reason));
+                        tracing::warn!("parse_upload_multipart rejected file '{}': {}", safe_name, reason);
+                        let client_msg = if reason.contains("JPEG") || reason.contains("rỗng") || reason.contains("giới hạn") {
+                            format!("Tệp '{}' không hợp lệ: {}", safe_name, reason)
+                        } else {
+                            format!("Không thể lưu tệp '{}' lên máy chủ.", safe_name)
+                        };
+                        return Err(client_msg);
                     }
                 };
 
@@ -1558,6 +1708,7 @@ async fn parse_upload_multipart(
         is_final_strip,
         uploaded_files,
         pair_map,
+        written_paths,
     })
 }
 
@@ -1571,12 +1722,22 @@ async fn persist_image_pairs(
     pair_map: UploadPairMap,
 ) -> Result<(Vec<serde_json::Value>, usize, usize), String> {
     let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
+    // Nối tiếp strip_sequence_idx cho các lô thuộc cùng 01 strip_id duy nhất
+    let seq_offset: i32 = sqlx::query_scalar(
+        "SELECT COALESCE(MAX(strip_sequence_idx), 0) FROM raw_image_pairs WHERE campaign_id = $1 AND strip_id = $2",
+    )
+    .bind(campaign_id)
+    .bind(strip_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|e| format!("Lỗi đọc strip_sequence_idx offset: {}", e))?;
+
     let mut image_pairs_json = Vec::with_capacity(pair_map.len());
     let mut dewarp_applied_count: usize = 0;
     let mut rtk_fixed_count: usize = 0;
 
     for (idx, (_stem, (rgb_opt, thm_opt))) in pair_map.into_iter().enumerate() {
-        let seq_idx = (idx + 1) as i32;
+        let seq_idx = seq_offset + (idx as i32) + 1;
         let pair_id = Uuid::new_v4();
         let ref_meta = rgb_opt
             .as_ref()
@@ -1665,6 +1826,59 @@ async fn persist_image_pairs(
 
     tx.commit().await.map_err(|e| e.to_string())?;
     Ok((image_pairs_json, dewarp_applied_count, rtk_fixed_count))
+}
+
+async fn fetch_all_strip_pairs_json(
+    pool: &PgPool,
+    campaign_id: Uuid,
+    strip_id: &str,
+) -> Result<Vec<serde_json::Value>, sqlx::Error> {
+    let rows = sqlx::query(
+        r#"
+        SELECT
+            id,
+            strip_sequence_idx,
+            rgb_path,
+            thermal_path,
+            ST_X(camera_center_geom) AS gps_x_utm,
+            ST_Y(camera_center_geom) AS gps_y_utm,
+            recorded_agl_m,
+            lrf_target_distance_m,
+            gimbal_yaw,
+            gimbal_pitch,
+            rtk_fix_flag,
+            dewarp_applied_in_camera,
+            dewarp_params
+        FROM raw_image_pairs
+        WHERE campaign_id = $1 AND strip_id = $2
+        ORDER BY strip_sequence_idx ASC
+        "#,
+    )
+    .bind(campaign_id)
+    .bind(strip_id)
+    .fetch_all(pool)
+    .await?;
+
+    Ok(rows
+        .into_iter()
+        .map(|r| {
+            json!({
+                "image_pair_id": r.get::<Uuid, _>("id"),
+                "strip_sequence_idx": r.get::<i32, _>("strip_sequence_idx"),
+                "rgb_path": r.get::<String, _>("rgb_path"),
+                "thermal_path": r.get::<Option<String>, _>("thermal_path"),
+                "gps_x_utm": r.get::<f64, _>("gps_x_utm"),
+                "gps_y_utm": r.get::<f64, _>("gps_y_utm"),
+                "recorded_agl_m": r.get::<Option<f64>, _>("recorded_agl_m"),
+                "lrf_target_distance_m": r.get::<Option<f64>, _>("lrf_target_distance_m"),
+                "gimbal_yaw": r.get::<Option<f64>, _>("gimbal_yaw"),
+                "gimbal_pitch": r.get::<Option<f64>, _>("gimbal_pitch"),
+                "rtk_fix_flag": r.get::<Option<i16>, _>("rtk_fix_flag"),
+                "dewarp_applied_in_camera": r.get::<bool, _>("dewarp_applied_in_camera"),
+                "dewarp_params": r.get::<Option<serde_json::Value>, _>("dewarp_params")
+            })
+        })
+        .collect())
 }
 
 async fn dispatch_strip_job_to_redis(
@@ -1766,17 +1980,11 @@ async fn upload_campaign_images(
             .into_response();
     }
 
-    let new_status = if parsed.dispatch_redis {
-        "PROCESSING"
-    } else {
-        "UPLOADED"
-    };
-
     let (image_pairs_json, dewarp_applied_count, rtk_fixed_count) = match persist_image_pairs(
         &state.db_pool,
         campaign_id,
         &strip_id,
-        new_status,
+        "UPLOADED",
         ctx.center_lon,
         ctx.center_lat,
         parsed.pair_map,
@@ -1785,22 +1993,36 @@ async fn upload_campaign_images(
     {
         Ok(res) => res,
         Err(err_msg) => {
+            cleanup_saved_upload_files(&parsed.written_paths).await;
             return AppError::internal("upload_campaign_images persist_image_pairs", err_msg)
                 .into_response();
         }
     };
 
     let paired_count = image_pairs_json.len();
+    let mut final_status = "UPLOADED";
     let strips_dispatched = if parsed.dispatch_redis {
-        dispatch_strip_job_to_redis(
+        // Truy vấn toàn bộ ảnh đã nạp của strip_id (qua mọi lô upload) để bắn 01 job dải bay hoàn chỉnh
+        let full_strip_pairs = fetch_all_strip_pairs_json(&state.db_pool, campaign_id, &strip_id)
+            .await
+            .unwrap_or(image_pairs_json);
+        let dispatched = dispatch_strip_job_to_redis(
             &state.redis_client,
             campaign_id,
             &ctx,
             &strip_id,
             parsed.is_final_strip,
-            &image_pairs_json,
+            &full_strip_pairs,
         )
-        .await
+        .await;
+        if dispatched > 0 {
+            let _ = sqlx::query("UPDATE flight_campaigns SET status = 'PROCESSING' WHERE id = $1")
+                .bind(campaign_id)
+                .execute(&state.db_pool)
+                .await;
+            final_status = "PROCESSING";
+        }
+        dispatched
     } else {
         0
     };
@@ -1823,7 +2045,7 @@ async fn upload_campaign_images(
             "low_irradiance_warning": ctx.irradiance_wm2 < 600.0,
             "elapsed_ms": elapsed_ms,
             "throughput_pairs_per_sec": throughput_pairs_per_sec,
-            "status": new_status
+            "status": final_status
         })),
     )
         .into_response()
@@ -1919,6 +2141,24 @@ async fn search_modules(
 
     let rows = sqlx::query(
         r#"
+        WITH matched_modules AS (
+            SELECT m.module_id
+            FROM solar_modules m
+            WHERE ($1::INT IS NULL OR m.plant_id = $1)
+              AND m.module_id ILIKE $2
+            UNION
+            SELECT m.module_id
+            FROM solar_modules m
+            JOIN solar_blocks b ON b.id = m.block_id
+            WHERE ($1::INT IS NULL OR m.plant_id = $1)
+              AND b.block_code ILIKE $2
+            UNION
+            SELECT m.module_id
+            FROM solar_modules m
+            JOIN solar_strings s ON s.id = m.string_id
+            WHERE ($1::INT IS NULL OR m.plant_id = $1)
+              AND s.string_code ILIKE $2
+        )
         SELECT
             m.mvt_id,
             m.module_id,
@@ -1932,12 +2172,11 @@ async fn search_modules(
             m.current_coa_class,
             ST_X(ST_Transform(m.centroid_geom, 4326)) AS lon,
             ST_Y(ST_Transform(m.centroid_geom, 4326)) AS lat
-        FROM solar_modules m
+        FROM matched_modules mm
+        JOIN solar_modules m ON m.module_id = mm.module_id
         JOIN solar_plants p ON p.id = m.plant_id
         JOIN solar_blocks b ON b.id = m.block_id
         JOIN solar_strings s ON s.id = m.string_id
-        WHERE ($1::INT IS NULL OR m.plant_id = $1)
-          AND (m.module_id ILIKE $2 OR b.block_code ILIKE $2 OR s.string_code ILIKE $2)
         ORDER BY m.current_coa_class DESC, m.module_id
         LIMIT 25
         "#,
@@ -2096,8 +2335,11 @@ async fn get_module_detail(
                       FROM flight_campaigns fc_latest
                       WHERE fc_latest.plant_id = $3
                         AND fc_latest.status NOT IN ('PENDING', 'FAILED')
-                        AND EXISTS (
-                            SELECT 1 FROM module_inspection_logs l2 WHERE l2.campaign_id = fc_latest.id
+                        AND (
+                            fc_latest.status = 'COMPLETED'
+                            OR EXISTS (
+                                SELECT 1 FROM module_inspection_logs l2 WHERE l2.campaign_id = fc_latest.id
+                            )
                         )
                       ORDER BY fc_latest.flight_date DESC, fc_latest.created_at DESC
                       LIMIT 1
@@ -2267,6 +2509,32 @@ async fn patch_inspection_qc(
         .unwrap_or(&old_module_id)
         .to_string();
 
+    if new_module_id != old_module_id {
+        let same_plant = sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM solar_modules WHERE module_id = $1 AND plant_id = $2)",
+        )
+        .bind(&new_module_id)
+        .bind(plant_id)
+        .fetch_one(&state.db_pool)
+        .await;
+
+        match same_plant {
+            Ok(true) => {}
+            Ok(false) => {
+                return AppError::BadRequest(format!(
+                    "module_id '{}' không tồn tại hoặc không thuộc cùng nhà máy với chiến dịch hiện tại.",
+                    new_module_id
+                ))
+                .into_response();
+            }
+            Err(e) => {
+                tracing::error!("QC same-plant validation query failed: {}", e);
+                return AppError::Internal("Lỗi kiểm tra hợp lệ module_id trên CSDL.".to_string())
+                    .into_response();
+            }
+        }
+    }
+
     let update_res = sqlx::query(
         r#"
         UPDATE module_inspection_logs
@@ -2313,7 +2581,13 @@ async fn patch_inspection_qc(
             COALESCE(top_log.iec_coa_class, 1::SMALLINT) AS eff_coa_class,
             COALESCE(top_log.fault_class, 'NORMAL') AS eff_fault_class,
             COALESCE(top_log.om_priority, 'LOW') AS eff_om_priority,
-            COALESCE(top_log.qc_status, $3) AS eff_qc_status
+            COALESCE(
+                top_log.qc_status,
+                CASE
+                    WHEN m.module_id = $4 AND $4 <> $5 THEN 'AUTO_VERIFIED'
+                    ELSE $3
+                END
+            ) AS eff_qc_status
         FROM solar_modules m
         LEFT JOIN LATERAL (
             SELECT l.iec_coa_class, l.fault_class, l.om_priority, l.qc_status
@@ -2337,6 +2611,8 @@ async fn patch_inspection_qc(
     .bind(&affected_ids)
     .bind(campaign_id)
     .bind(&qc_status_str)
+    .bind(&old_module_id)
+    .bind(&new_module_id)
     .fetch_all(&state.db_pool)
     .await
     .unwrap_or_default();
@@ -2769,6 +3045,17 @@ async fn export_campaign_report_pdf(
     let template_path = resolve_templates_dir().join("iec_62446_3_report.typ");
     let crops_dir = resolve_crops_dir();
 
+    // Giới hạn song song tiến trình OS Typst (chống DoS CPU/RAM trên VPS)
+    let _pdf_permit = match state.pdf_export_semaphore.clone().acquire_owned().await {
+        Ok(permit) => permit,
+        Err(_) => {
+            return AppError::ServiceUnavailable(
+                "Hệ thống kết xuất PDF đang bận. Vui lòng thử lại sau.".to_string(),
+            )
+            .into_response();
+        }
+    };
+
     let render_res = tokio::task::spawn_blocking(move || {
         report::render_iec_report_pdf_blocking(data, template_path, crops_dir)
     })
@@ -2799,7 +3086,13 @@ async fn export_campaign_report_pdf(
             pdf_bytes,
         )
             .into_response(),
-        Ok(Err(e)) => AppError::ServiceUnavailable(e).into_response(),
+        Ok(Err(e)) => {
+            tracing::error!("export_campaign_report_pdf typst error: {}", e);
+            AppError::ServiceUnavailable(
+                "Không thể kết xuất báo cáo PDF lúc này. Vui lòng thử lại sau.".to_string(),
+            )
+            .into_response()
+        }
         Err(e) => AppError::internal("export_campaign_report_pdf spawn_blocking", e).into_response(),
     }
 }
@@ -2909,5 +3202,19 @@ mod tests {
         assert!(!body_str.contains("secret_table"));
         assert!(!body_str.contains("sqlx"));
         assert!(body_str.contains("Lỗi hệ thống nội bộ"));
+    }
+
+    #[test]
+    fn mutating_api_key_verification_works() {
+        let mut h = HeaderMap::new();
+        assert!(verify_mutating_api_key(&h, ""));
+        assert!(!verify_mutating_api_key(&h, "secret-key-123"));
+        h.insert(header::AUTHORIZATION, HeaderValue::from_static("Bearer secret-key-123"));
+        assert!(verify_mutating_api_key(&h, "secret-key-123"));
+        assert!(!verify_mutating_api_key(&h, "wrong-key"));
+
+        let mut h2 = HeaderMap::new();
+        h2.insert("x-api-key", HeaderValue::from_static("secret-key-123"));
+        assert!(verify_mutating_api_key(&h2, "secret-key-123"));
     }
 }

@@ -439,7 +439,7 @@ def _try_recover_cross_row_cell(
         ctx["rejected_raster"] += 1
         return False
 
-    ctx["plant_new_geoms"].append(cand_geom)
+    ctx["plant_new_geoms"].add(cand_geom)
     new_rec = {
         "geom": cand_geom,
         "ID_Pin": int(ref_row["ID_Pin"]),

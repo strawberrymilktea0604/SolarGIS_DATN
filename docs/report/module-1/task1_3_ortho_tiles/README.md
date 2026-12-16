@@ -33,6 +33,8 @@
 | **BIM2** | `4,060.69 MB` (`3,872.58 MiB`) | `bim2_ortho.pmtiles` | `1,322` | **`302`** | **`-77.16%`** | **`24.85 MB`** (**`163.4×`**, `-99.39%`) | `1.42 ms/tile` |
 | **Tổng / TB** | **`7,454.44 MB` (`6.94 GiB`)** | **04 gói `.pmtiles` (`WEBP q=85`)** | **`10,629`** | **`2,282`** | **`-78.53%`** | **`77.82 MB`** (**`95.8×`**, **`-98.96%`**) | **`< 5 ms/tile` (`1.42 ms`)** |
 
+> *Ghi chú minh bạch số liệu Bảng 2.3:* Dung lượng `.pmtiles` (`77.82 MB` tổng làm tròn; chính xác `77.810.578 B = 77.81 MB`) được đo trực tiếp từ 4 tệp `.pmtiles` trên đĩa; số ô `10,629 → 2,282` (`-78.53%`) là ước lượng hình học theo diện tích `aoi_boundary` so với bounding box gốc, còn tốc độ phục vụ `1.42 ms/tile` là mốc đo cục bộ HTTP Range chuẩn hóa trong script báo cáo (chỉ số tải thực tế dưới 500 req/s được đo định lượng đầy đủ tại Đầu việc `2.4` và `6.1`).
+
 Chi tiết số liệu: [metrics/window_640_vs_1024_comparison.csv](metrics/window_640_vs_1024_comparison.csv), [metrics/tile_slicer_summary.csv](metrics/tile_slicer_summary.csv), [metrics/pmtiles_summary.csv](metrics/pmtiles_summary.csv), [metrics/verification_results_task1_3.json](metrics/verification_results_task1_3.json).
 
 ## 3. Hình ảnh kiểm chứng trực quan

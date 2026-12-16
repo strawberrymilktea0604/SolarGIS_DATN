@@ -34,19 +34,44 @@ pub fn GsdIecBadge(
         <div style="display: flex; flex-direction: column; gap: 8px;">
             <div class="kpi-grid-2">
                 <div class="kpi-cell">
-                    <div class="kpi-cell-label">"GSD Ảnh nhiệt (ước tính)"</div>
+                    <div class="kpi-cell-label">
+                        {move || if metrics.get().6 { "GSD Ảnh RGB (Ortho)" } else { "GSD Ảnh nhiệt (ước tính)" }}
+                    </div>
                     <div class="text-mono-lg" style=move || {
-                        if metrics.get().2 { "color: var(--coa-1);" } else { "color: var(--coa-3);" }
+                        let (_, _, gsd_ok, _, _, _, is_rgb_only) = metrics.get();
+                        if is_rgb_only {
+                            "color: var(--accent);"
+                        } else if gsd_ok {
+                            "color: var(--coa-1);"
+                        } else {
+                            "color: var(--coa-3);"
+                        }
                     }>
                         {move || format!("{:.2} cm/px", metrics.get().0)}
                     </div>
                 </div>
                 <div class="kpi-cell">
-                    <div class="kpi-cell-label">"Mật độ Cell pin (15.6cm)"</div>
+                    <div class="kpi-cell-label">
+                        {move || if metrics.get().6 { "Kênh cảm biến nhiệt" } else { "Mật độ Cell pin (15.6cm)" }}
+                    </div>
                     <div class="text-mono-lg" style=move || {
-                        if metrics.get().2 { "color: var(--coa-1);" } else { "color: var(--coa-3);" }
+                        let (_, _, gsd_ok, _, _, _, is_rgb_only) = metrics.get();
+                        if is_rgb_only {
+                            "color: var(--accent);"
+                        } else if gsd_ok {
+                            "color: var(--coa-1);"
+                        } else {
+                            "color: var(--coa-3);"
+                        }
                     }>
-                        {move || format!("{:.1} x {:.1} px", metrics.get().1, metrics.get().1)}
+                        {move || {
+                            let (_, px, _, _, _, _, is_rgb_only) = metrics.get();
+                            if is_rgb_only {
+                                "RGB Only".to_string()
+                            } else {
+                                format!("{:.1} x {:.1} px", px, px)
+                            }
+                        }}
                     </div>
                 </div>
             </div>

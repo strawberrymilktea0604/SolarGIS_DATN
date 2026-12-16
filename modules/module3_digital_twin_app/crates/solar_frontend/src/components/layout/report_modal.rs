@@ -10,7 +10,7 @@ use crate::api;
 use crate::components::icons::{IconFileText, IconX};
 use crate::components::primitives::{format_vn_int, DataRow, KpiCell};
 use crate::map_bridge::download_binary_file;
-use crate::state::{find_plant_preset, AppSignals};
+use crate::state::{find_plant_preset, latest_valid_campaign_id, AppSignals};
 
 #[component]
 pub fn IecReportModal() -> impl IntoView {
@@ -22,7 +22,7 @@ pub fn IecReportModal() -> impl IntoView {
         signals
             .selected_campaign_id
             .get_untracked()
-            .or_else(|| signals.campaigns.get_untracked().first().map(|c| c.id))
+            .or_else(|| latest_valid_campaign_id(&signals.campaigns.get_untracked()))
     };
 
     let on_export_pdf = move |_| {

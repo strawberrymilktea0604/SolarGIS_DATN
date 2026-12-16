@@ -133,8 +133,9 @@ def main() -> None:
 
     if rows:
         args.metrics_dir.mkdir(parents=True, exist_ok=True)
-        csv_path = args.metrics_dir / "ai1_onnx_autocomplete_summary.csv"
-        json_path = args.metrics_dir / "ai1_onnx_autocomplete_summary.json"
+        suffix = "_cached" if args.use_cached_preds else ""
+        csv_path = args.metrics_dir / f"ai1_onnx_autocomplete{suffix}_summary.csv"
+        json_path = args.metrics_dir / f"ai1_onnx_autocomplete{suffix}_summary.json"
         pd.DataFrame(rows).to_csv(csv_path, index=False, encoding="utf-8-sig")
         json_path.write_text(json.dumps(rows, indent=2, ensure_ascii=False), encoding="utf-8")
         print(f"\n[DONE] Đã lưu thống kê tại:\n  - {csv_path}\n  - {json_path}")

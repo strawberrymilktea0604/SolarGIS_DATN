@@ -25,7 +25,7 @@ pub const PLANTS_CATALOG: &[PlantPreset] = &[
     PlantPreset {
         code: "TN19",
         name: "Nhà máy Điện mặt trời Thuận Nam 19",
-        capacity_mwp: 61.0,
+        capacity_mwp: 49.0,
         module_count: 36_739,
         distorted_recovered: 195,
         center_lon: 108.851834,
@@ -47,7 +47,7 @@ pub const PLANTS_CATALOG: &[PlantPreset] = &[
     PlantPreset {
         code: "TNDL",
         name: "Nhà máy Điện mặt trời Thuận Nam Đức Long",
-        capacity_mwp: 450.0,
+        capacity_mwp: 50.0,
         module_count: 50_825,
         distorted_recovered: 259,
         center_lon: 108.855014,
@@ -58,7 +58,7 @@ pub const PLANTS_CATALOG: &[PlantPreset] = &[
     PlantPreset {
         code: "TT12",
         name: "Nhà máy Điện mặt trời Thiên Tân 1.2",
-        capacity_mwp: 50.0,
+        capacity_mwp: 100.0,
         module_count: 36_997,
         distorted_recovered: 5_219,
         center_lon: 108.778551,
@@ -117,6 +117,8 @@ pub struct PlantApiItem {
     pub plant_name: String,
     #[serde(default)]
     pub capacity_mwp: Option<f64>,
+    #[serde(default)]
+    pub pmtiles_url: Option<String>,
 }
 
 #[allow(dead_code)]
@@ -139,6 +141,25 @@ pub struct CampaignSummary {
     pub coa2_count: i64,
     pub coa3_count: i64,
     pub pending_qc_count: i64,
+}
+
+/// Chọn đợt bay hợp lệ mới nhất (khớp hoàn toàn với fn_get_latest_valid_campaign_id ở PostGIS):
+/// Ưu tiên đợt không phải PENDING/FAILED và đã COMPLETED hoặc đã có ít nhất 1 log lỗi.
+pub fn latest_valid_campaign_id(campaigns: &[CampaignSummary]) -> Option<Uuid> {
+    campaigns
+        .iter()
+        .find(|c| {
+            c.status != "PENDING"
+                && c.status != "FAILED"
+                && (c.status == "COMPLETED" || c.fault_count > 0)
+        })
+        .or_else(|| {
+            campaigns
+                .iter()
+                .find(|c| c.status != "PENDING" && c.status != "FAILED")
+        })
+        .or_else(|| campaigns.first())
+        .map(|c| c.id)
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -382,6 +403,7 @@ pub struct AppSignals {
     pub selected_plant_code: RwSignal<String>,
     pub plant_db_id_map: RwSignal<Vec<(String, i32)>>,
     pub plant_capacity_map: RwSignal<Vec<(String, f64)>>,
+    pub plant_pmtiles_map: RwSignal<Vec<(String, String)>>,
     pub plant_request_epoch: RwSignal<u64>,
     pub campaign_request_epoch: RwSignal<u64>,
     pub module_detail_epoch: RwSignal<u64>,
@@ -457,6 +479,12 @@ impl AppSignals {
                 PLANTS_CATALOG
                     .iter()
                     .map(|p| (p.code.to_string(), p.capacity_mwp))
+                    .collect(),
+            ),
+            plant_pmtiles_map: create_rw_signal(
+                PLANTS_CATALOG
+                    .iter()
+                    .map(|p| (p.code.to_string(), p.pmtiles_url.to_string()))
                     .collect(),
             ),
             plant_request_epoch: create_rw_signal(0),

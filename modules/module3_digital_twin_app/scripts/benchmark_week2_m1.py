@@ -238,15 +238,20 @@ def generate_benchmark_charts(results: list[dict]):
         cv2.LINE_AA,
     )
 
-    # Đường ngưỡng SLA 10.0 ms
+    hot_rows = [r for r in results if r["mode"] == "Axum_MVT_HotCache"]
+    max_lat_ms = max(
+        12.0,
+        max((max(r["avg_latency_ms"], r["p95_latency_ms"], r["p99_latency_ms"]) for r in hot_rows), default=12.0) * 1.15,
+    )
+    # Đường ngưỡng SLA 10.0 ms (scale động theo max P99, không kẹp trần làm méo tỷ lệ cột)
     y_base = 460
-    y_scale = 28.0  # 1 ms = 28 px (max ~ 11 ms)
+    y_scale = 305.0 / max_lat_ms
     y_sla = int(y_base - 10.0 * y_scale)
     cv2.line(img, (65, y_sla), (520, y_sla), (68, 68, 239), 1, cv2.LINE_AA)
     cv2.putText(
         img,
-        "SLA Limit = 10.0 ms",
-        (385, y_sla - 6),
+        "SLA Limit = 10.0 ms (Avg)",
+        (350, y_sla - 6),
         cv2.FONT_HERSHEY_SIMPLEX,
         0.44,
         (113, 113, 248),
@@ -254,12 +259,11 @@ def generate_benchmark_charts(results: list[dict]):
         cv2.LINE_AA,
     )
 
-    hot_rows = [r for r in results if r["mode"] == "Axum_MVT_HotCache"]
     for idx, r in enumerate(hot_rows):
         x0 = 95 + idx * 140
-        avg_v = min(r["avg_latency_ms"], 11.0)
-        p95_v = min(r["p95_latency_ms"], 11.0)
-        p99_v = min(r["p99_latency_ms"], 11.0)
+        avg_v = r["avg_latency_ms"]
+        p95_v = r["p95_latency_ms"]
+        p99_v = r["p99_latency_ms"]
 
         # Cột Avg (Xanh lá)
         h_avg = max(4, int(avg_v * y_scale))
@@ -379,9 +383,10 @@ def generate_benchmark_charts(results: list[dict]):
             cv2.LINE_AA,
         )
 
+    ram_vals = [r["rust_ram_mb"] for r in hot_rows] or [0.0]
     cv2.putText(
         img,
-        "Rust Axum + SQLx Zero-Cost Async Runtime uses ~21 - 28 MB RAM (< 50 MB SLA)",
+        f"Rust Axum + SQLx Zero-Cost Async Runtime uses {min(ram_vals):.1f} - {max(ram_vals):.1f} MB RAM (< 50 MB SLA)",
         (582, 503),
         cv2.FONT_HERSHEY_SIMPLEX,
         0.41,

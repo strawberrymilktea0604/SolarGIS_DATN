@@ -118,5 +118,5 @@ $$ LANGUAGE plpgsql;
 --
 -- [B] Đo thời gian & kích thước xuất Vector Tiles động ST_AsMVT (< 30 KB/tile, < 8 ms):
 --   EXPLAIN (ANALYZE, BUFFERS)
---   SELECT OCTET_LENGTH(get_solar_modules_mvt(18, 209348, 122145, 1)) AS mvt_bytes;
+--   SELECT OCTET_LENGTH(get_solar_modules_mvt(18, 210335, 122697, 1)) AS mvt_bytes;
 -- =============================================================================

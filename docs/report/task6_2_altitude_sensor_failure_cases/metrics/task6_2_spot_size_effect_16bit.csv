@@ -1,5 +1,5 @@
 altitude_m,gsd_thermal_cm_px,pixels_per_cell,passes_iec_5x5,n_single_hotspots,n_coa3_base_single,single_delta_t_mean_c,single_delta_t_median_c,single_delta_t_p90_c,single_attenuation_vs_31m_pct,single_coa3_retention_pct,n_bypass_faults,bypass_delta_t_mean_c,bypass_attenuation_vs_31m_pct
 31.0,2.756,5.66,True,19,0,10.64,11.72,13.93,0.0,,28,4.2,0.0
 35.0,3.111,5.01,True,19,0,9.98,11.59,13.54,-6.22,,28,4.15,-1.06
-42.0,3.733,4.18,False,19,0,10.0,10.51,14.22,-6.06,,28,4.15,-1.12
-87.0,7.733,2.02,False,19,0,7.27,6.85,10.78,-31.64,,28,4.05,-3.41
+42.0,3.733,4.18,False,19,0,9.9,10.48,14.1,-6.99,,28,4.14,-1.35
+87.0,7.733,2.02,False,19,0,6.67,6.68,10.01,-37.3,,28,3.99,-4.83

@@ -20,6 +20,9 @@ pub fn TopCommandBar() -> impl IntoView {
     let search_loading = create_rw_signal(false);
     let search_open = create_rw_signal(false);
     let search_epoch = create_rw_signal(0u64);
+    let api_key_popover_open = create_rw_signal(false);
+    let api_key_input = create_rw_signal(api::get_stored_api_key().unwrap_or_default());
+    let api_key_unlocked = create_rw_signal(api::get_stored_api_key().is_some());
 
     let on_search_input = move |ev: web_sys::Event| {
         let val = event_target_value(&ev);
@@ -157,12 +160,9 @@ pub fn TopCommandBar() -> impl IntoView {
                             signals.selected_campaign_id.set(None);
                             signals.is_latest_campaign.set(true);
                         } else if let Ok(uuid) = uuid::Uuid::parse_str(&val) {
-                            let is_top = signals
-                                .campaigns
-                                .get_untracked()
-                                .first()
-                                .map(|c| c.id == uuid)
-                                .unwrap_or(false);
+                            let is_top = crate::state::latest_valid_campaign_id(
+                                &signals.campaigns.get_untracked(),
+                            ) == Some(uuid);
                             signals.selected_campaign_id.set(Some(uuid));
                             signals.is_latest_campaign.set(is_top);
                         }
@@ -319,6 +319,67 @@ pub fn TopCommandBar() -> impl IntoView {
                             }.into_view()
                         }
                     }}
+                </div>
+
+                <div style="position: relative;">
+                    <button
+                        class="btn-secondary"
+                        style=move || {
+                            if api_key_unlocked.get() {
+                                "border-color: var(--coa-1); color: var(--coa-1);"
+                            } else {
+                                ""
+                            }
+                        }
+                        title="Nhập SOLARGIS_API_KEY (lưu trong sessionStorage) để mở khóa quyền tạo đợt bay, upload ảnh và duyệt QC khi triển khai VPS"
+                        on:click=move |_| api_key_popover_open.set(!api_key_popover_open.get_untracked())
+                    >
+                        <span>{move || if api_key_unlocked.get() { "API Key ✓" } else { "Demo R/O" }}</span>
+                    </button>
+
+                    <Show when=move || api_key_popover_open.get()>
+                        <div
+                            style="position: absolute; right: 0; top: 34px; z-index: 60; width: 270px; padding: 10px; border-radius: 6px; border: 1px solid var(--border-subtle); background: var(--bg-panel); box-shadow: 0 8px 24px rgba(0,0,0,0.35); display: flex; flex-direction: column; gap: 8px;"
+                        >
+                            <div style="font-size: 12px; font-weight: 600; color: var(--text-primary);">
+                                "Xác thực quyền ghi (X-API-Key)"
+                            </div>
+                            <div style="font-size: 11px; color: var(--text-muted); line-height: 1.35;">
+                                "Lưu cục bộ trong sessionStorage. Để trống nếu chạy nội bộ không bật SOLARGIS_API_KEY."
+                            </div>
+                            <input
+                                type="password"
+                                class="control-input"
+                                placeholder="Nhập SOLARGIS_API_KEY..."
+                                prop:value=move || api_key_input.get()
+                                on:input=move |ev| api_key_input.set(event_target_value(&ev))
+                            />
+                            <div style="display: flex; gap: 6px; justify-content: flex-end;">
+                                <button
+                                    class="btn-secondary"
+                                    on:click=move |_| {
+                                        api::set_stored_api_key("");
+                                        api_key_input.set(String::new());
+                                        api_key_unlocked.set(false);
+                                        api_key_popover_open.set(false);
+                                    }
+                                >
+                                    "Xóa khóa"
+                                </button>
+                                <button
+                                    class="btn-primary"
+                                    on:click=move |_| {
+                                        let val = api_key_input.get_untracked();
+                                        api::set_stored_api_key(&val);
+                                        api_key_unlocked.set(!val.trim().is_empty());
+                                        api_key_popover_open.set(false);
+                                    }
+                                >
+                                    "Lưu"
+                                </button>
+                            </div>
+                        </div>
+                    </Show>
                 </div>
 
                 <button

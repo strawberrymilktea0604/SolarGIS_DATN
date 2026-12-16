@@ -12,7 +12,7 @@
     - `BIM2`: Train–Valid = **15,91m**, Valid–Test = **15,93m**
   - Tập giữ lại chính thức: **966 ảnh** (**Train: 577 / 59,73%**, **Valid: 145 / 15,01%**, **Test: 244 / 25,26%**); loại bỏ trong dải đệm 15m: **606 ảnh**.
 - **Khử méo ống kính (`DewarpFlag`, Gốc tâm ảnh `(W/2, H/2)`, `SonarPanel.xml` fallback & `P=K` trong `cv2.undistortPoints`):**
-  - Toàn bộ **1.572 / 1.572 ảnh** `_W.JPG` thực tế có `DewarpFlag = 1` (`dewarp_applied_in_camera = True`), camera DJI đã khử méo sẵn trong thân máy nên ảnh và nhãn YOLO-OBB được giữ nguyên 100%.
+  - Toàn bộ `1.572 / 1.572` ảnh `_W.JPG` trong tập dữ liệu khảo sát thực địa đều đã được camera DJI bật khử méo nội tại (`DewarpFlag = 1`, `dewarp_applied_in_camera = True` trong `split_manifest_15m.csv`); đồng thời pipeline hỗ trợ sẵn nhánh dự phòng tự động phát hiện ảnh thiếu thẻ XMP `DewarpFlag` hoặc có `DewarpFlag = 0` khi xuất ảnh gốc để khử méo bằng `cv2.undistortPoints(..., P=K)`.
   - Kiểm thử tự động cho nhánh `DewarpFlag = 0` (`DJI_ZH20T`):
     - `cv2.undistortPoints(..., P=K)`: **RMSE = `0.00000 px`** (`< 0.05 px`)
     - Nếu thiếu `P=K` (`P=None`): sai số **`797.9 px`** (toàn bộ đỉnh OBB bị đưa về miền tọa độ chuẩn hóa camera `[-0.5, 0.5]`).

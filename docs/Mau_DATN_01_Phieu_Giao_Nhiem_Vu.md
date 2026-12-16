@@ -12,11 +12,11 @@
 
 | TT | Họ và tên sinh viên | Mã số SV | Lớp | Email học vụ / Liên hệ | Phân hệ độc lập & Tỷ trọng |
 | :-: | :--- | :---: | :---: | :--- | :--- |
-| **1** | **Phạm Hồng Thái** *(Nhóm trưởng)* | `0127067` | `[Điền Lớp]` | `0127067@st.huce.edu.vn` | **Module 1 (`33%`):** Pipeline AI 1 Ortho-OBB, Nội suy PCA & `spatial_grid_index`, `PMTiles` |
-| **2** | **Lã Minh Khánh** | `4004267` | `[Điền Lớp]` | `4004267@st.huce.edu.vn` | **Module 2 (`33%`):** Pipeline AI 2A/2B, `DJI Thermal SDK`, Chuẩn `IEC 62446-3` & `Strip Homography` |
-| **3** | **Nguyễn Hải Cường** | `[Điền MSSV]` | `[Điền Lớp]` | `nguyenhaicuong1707@gmail.com` | **Module 3 (`34%`):** PTTKHT 6 bước, CSDL `PostGIS 7 bảng` & Web `100% Full-Stack Rust` |
+| **1** | **Phạm Hồng Thái** | `0127067` | `67CS` | `0127067@st.huce.edu.vn` | **Module 1 (`33%`):** Pipeline AI 1 Ortho-OBB, Nội suy PCA & `spatial_grid_index`, `PMTiles` |
+| **2** | **Lã Minh Khánh** *(Nhóm trưởng)* | `4004267` | `67CS` | `4004267@st.huce.edu.vn` | **Module 2 (`33%`):** Pipeline AI 2A/2B, `DJI Thermal SDK`, Chuẩn `IEC 62446-3` & `Strip Homography` |
+| **3** | **Nguyễn Hải Cường** | `0174067` | `67CS` | `0174067@st.huce.edu.vn` | **Module 3 (`34%`):** PTTKHT 6 bước, CSDL `PostGIS 7 bảng` & Web `100% Full-Stack Rust` |
 
-- **Giảng viên hướng dẫn (GVHD):** `[Họ hàm, Học vị, Họ và tên GVHD]` — Bộ môn Khoa học Máy tính, Khoa CNTT.
+- **Giảng viên hướng dẫn (GVHD):** `Ths. Nguyễn Đình Quý` — Bộ môn Khoa học Máy tính, Khoa CNTT.
 
 ---
 
@@ -29,7 +29,7 @@
 - **03 Tên đề tài riêng trên Quyển thuyết minh 7 chương cá nhân (tách rõ ranh giới cá nhân trên `Hình 1.1`):**
   - **SV1 — Phạm Hồng Thái (`0127067`):** *Phát hiện tấm pin xoay hướng và tái cấu trúc tô-pô lưới bản sao số vùng biến dạng đường ghép trên ảnh trực giao UAV.*
   - **SV2 — Lã Minh Khánh (`4004267`):** *Chẩn đoán khuyết tật nhiệt theo chuẩn IEC TS 62446-3 và định vị cấp tấm pin từ cặp ảnh UAV đa cảm biến.*
-  - **SV3 — Nguyễn Hải Cường (`[Điền MSSV]`):** *Phân tích thiết kế và xây dựng nền tảng bản sao số hiệu năng cao quản lý, giám sát khuyết tật nhà máy điện mặt trời.*
+  - **SV3 — Nguyễn Hải Cường (`0174067`):** *Phân tích thiết kế và xây dựng nền tảng bản sao số hiệu năng cao quản lý, giám sát khuyết tật nhà máy điện mặt trời.*
 
 ### 2. Các dữ liệu ban đầu và tài liệu chính
 - Bộ cơ sở dữ liệu bản đồ số `.gpkg` (`145.979` tấm pin chuẩn V3 trên hệ quy chiếu phẳng `EPSG:32649`) và ảnh trực giao `.tif` của **04 nhà máy điện mặt trời tại Ninh Thuận** (`Thuận Nam 19`, `BIM 2`, `Thuận Nam Đức Long`, `Thiên Tân 1.2`) cùng dữ liệu bay khảo sát thực tế ở các độ cao `87m`, `42m`, `39m`, `35m`, `31m`, `30m`, `20m` (cặp ảnh lẻ RGB `_W.JPG` và ảnh nhiệt bức xạ 16-bit R-JPEG `_T.JPG` thu từ cảm biến `DJI Zenmuse H20T`, `DJI Mavic 2 Enterprise Advanced`, `DJI Zenmuse P1`).

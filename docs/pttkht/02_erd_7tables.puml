@@ -34,7 +34,7 @@ entity "2. solar_blocks\n(Khu vực / Block Inverter)" as solar_blocks {
     * <b>id</b> : SERIAL <<PK>>
     --
     * plant_id : INT <<FK, UQ1>>
-    * block_code : VARCHAR(32) <<UQ1>>
+    * block_code : VARCHAR(32) <<UQ1, GIN pg_trgm>>
     * geom : GEOMETRY(MultiPolygon, 32649) <<GIST>>
 }
 
@@ -42,7 +42,7 @@ entity "3. solar_strings\n(Chuỗi / Bàn pin & Trục Nội tại PCA)" as sola
     * <b>id</b> : SERIAL <<PK>>
     --
     * block_id : INT <<FK, UQ1>>
-    * string_code : VARCHAR(32) <<UQ1>>
+    * string_code : VARCHAR(32) <<UQ1, GIN pg_trgm>>
     * tilt_deg : DOUBLE PRECISION = 12.0
     * azimuth_deg : DOUBLE PRECISION = 180.0
       pca_axis_u_x : DOUBLE PRECISION
@@ -143,18 +143,18 @@ entity "7. module_inspection_logs\n(Kết quả Chẩn đoán Đã Khử Trùng 
 }
 
 note right of module_inspection_logs
-  <b>Trigger Đồng bộ Ngược An toàn Thời gian:</b>
-  <i>trg_sync_module_health_after_inspection</i>
-  (AFTER INSERT OR UPDATE OR DELETE)
+  <b>04 Triggers Đồng bộ An toàn Thời gian (02_triggers.sql — Task 6.0):</b>
+  - <i>trg_sync_module_health_after_inspection</i> (AFTER INSERT/UPDATE/DELETE)
+  - <i>trg_reconcile_plant_after_campaign_delete</i> (AFTER DELETE CASCADE)
+  - <i>trg_reconcile_plant_after_campaign_complete</i> (AFTER UPDATE status)
+  - <i>trg_sync_solar_module_geom_3857</i> (BEFORE INSERT/UPDATE geom)
   -------------------------------------------------------
-  1. Kiểm tra: <b>v_camp_date = MAX(flight_date)</b> của nhà máy.
-     Nếu re-upload đợt bay cũ -> KHÔNG ghi đè <i>solar_modules</i>.
-  2. Lọc bỏ các bản ghi có <i>qc_status = 'QC_REJECTED'</i>.
-  3. Chọn lỗi nghiêm trọng nhất trên tấm pin:
-     <i>ORDER BY iec_coa_class DESC, fault_severity DESC,</i>
-     <i>temp_delta_measured_c DESC LIMIT 1</i>.
-  4. Nếu không còn lỗi (do DELETE / QC_REJECTED):
-     Tự động trả <i>solar_modules</i> về <b>'NORMAL' & CoA 1</b>.
+  1. Dùng <i>fn_get_latest_valid_campaign_id(plant_id)</i>: bỏ qua đợt
+     PENDING/FAILED rỗng, chấp nhận COMPLETED 0 lỗi (TT12).
+     Re-upload đợt cũ -> KHÔNG ghi đè <i>solar_modules</i>.
+  2. Lọc bỏ <i>qc_status = 'QC_REJECTED'</i>; tính lại cả OLD & NEW khi QC sửa mã.
+  3. Chọn lỗi nặng nhất: <i>ORDER BY iec_coa_class DESC, severity DESC, ΔT DESC</i>.
+  4. Hết lỗi / xóa đợt bay: Tự động trả <i>solar_modules</i> về <b>'NORMAL' & CoA 1</b>.
 end note
 
 ' Quan hệ khóa ngoại (Crow's Foot Notation)

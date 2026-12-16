@@ -403,7 +403,7 @@ class _OnnxObbRunner:
         imgsz: int,
         conf: float,
         iou_thres: float = 0.45,
-        max_det: int = 800,
+        max_det: int = 1000,
     ) -> None:
         import onnxruntime as ort
 
@@ -467,9 +467,11 @@ class _OnnxObbRunner:
         xywh = preds[:, :4]
         angles_rad = preds[:, -1]
         angles_deg = angles_rad * (180.0 / np.pi)
+        # Class-aware NMS (cộng offset cls_id * max_wh để không xóa mất lỗi lớp thứ 2 trên cùng 1 tấm pin)
+        max_wh = 7680.0 if num_classes > 1 else 0.0
         rotated_boxes = [
-            ((float(cx), float(cy)), (float(w), float(h)), float(ang))
-            for (cx, cy, w, h), ang in zip(xywh, angles_deg)
+            ((float(cx) + float(cid) * max_wh, float(cy) + float(cid) * max_wh), (float(w), float(h)), float(ang))
+            for (cx, cy, w, h), ang, cid in zip(xywh, angles_deg, cls_ids_all)
         ]
         keep = cv2.dnn.NMSBoxesRotated(rotated_boxes, scores.tolist(), self.conf, self.iou_thres)
         if len(keep) == 0:
@@ -570,6 +572,7 @@ class RealAIPipelineConfig:
     ai2a_imgsz: int = 1024
     ai2b_imgsz: int = 640
     use_dynamic_ironbow_for_agc: bool = False
+    auto_dynamic_ironbow_on_saturated_agc: bool = True
     crop_output_dir: Optional[str | Path] = None
     min_observations_for_auto_verify: int = 1
     max_cached_fault_frames: int = 16
@@ -604,6 +607,7 @@ class RealAIStripPipeline:
         self.ai2a_imgsz = int(cfg.ai2a_imgsz)
         self.ai2b_imgsz = int(cfg.ai2b_imgsz)
         self.use_dynamic_ironbow_for_agc = bool(cfg.use_dynamic_ironbow_for_agc)
+        self.auto_dynamic_ironbow_on_saturated_agc = bool(cfg.auto_dynamic_ironbow_on_saturated_agc)
         self.crop_output_dir = cfg.crop_output_dir
         self.max_cached_fault_frames = int(max(0, cfg.max_cached_fault_frames))
         self.allowed_data_roots = (
@@ -640,12 +644,20 @@ class RealAIStripPipeline:
             relative_humidity_pct=float(env_params.get("relative_humidity_pct", 70.0)),
             reflected_temp_c=float(env_params.get("reflected_temp_c", 5.0)),
         )
+        allow_fallback = os.environ.get("ALLOW_DIRP_SIMULATION", "0") == "1"
         try:
-            temp_map_c, _ = self.dirp_decoder.measure_celsius(
+            temp_map_c, meta = self.dirp_decoder.measure_celsius(
                 str(thermal_path),
                 env=t_env,
-                allow_physics_fallback=True,
+                allow_physics_fallback=allow_fallback,
             )
+            backend_name = meta.get("decoder_backend") if isinstance(meta, dict) else None
+            if backend_name not in (None, "DJI_DIRP_NATIVE_SDK", "dji_dirp_native", "native"):
+                logger.error(
+                    "CẢNH BÁO: Ảnh %s đang dùng chế độ mô phỏng nhiệt (%s) thay vì libdirp gốc!",
+                    thermal_path,
+                    backend_name,
+                )
             return temp_map_c
         except Exception as exc:
             logger.warning("Không thể giải mã nhiệt độ R-JPEG %s: %s", thermal_path, exc)
@@ -684,8 +696,12 @@ class RealAIStripPipeline:
         temp_map_c: Optional[np.ndarray] = None
         if has_thermal and thermal_path:
             temp_map_c = self._decode_thermal_temp_map(thermal_path, pair, env_params)
-            if self.use_dynamic_ironbow_for_agc and temp_map_c is not None:
-                thermal_img = render_dynamic_ironbow_from_celsius(temp_map_c)
+            is_agc_saturated = False
+            if thermal_img is not None and self.auto_dynamic_ironbow_on_saturated_agc:
+                y_luma = cv2.cvtColor(thermal_img, cv2.COLOR_BGR2GRAY)
+                is_agc_saturated = float(np.median(y_luma)) > 155.0
+            if (self.use_dynamic_ironbow_for_agc or is_agc_saturated) and temp_map_c is not None:
+                thermal_img = render_dynamic_ironbow_from_celsius(temp_map_c, p_low=20.0, p_high=99.7)
 
         d_along_m = self._extract_intershutter_displacement(rgb_path, thermal_path)
 
@@ -745,7 +761,9 @@ class RealAIStripPipeline:
                     temp_map_c=pkt.temp_map_c,
                     d_along_m=pkt.d_along_m,
                     infer_ms=per_item_ms,
-                    rgb_img=pkt.rgb_img if has_faults else None,
+                    # Không giữ ảnh full-frame RGB 4056x3040 (~37 MB/ảnh) trên RAM qua Stage 2;
+                    # Stage 3 multiview_agg chỉ đọc 1 lần đúng ảnh best_image_pair_id thắng cuộc.
+                    rgb_img=None,
                     thermal_img=pkt.thermal_img if has_faults else None,
                 )
             )
@@ -1229,7 +1247,43 @@ def _mock_detect_faults_for_strip(
     return updated_modules
 
 
-def process_strip_job(conn: psycopg.Connection, job: Dict[str, Any]) -> Dict[str, Any]:
+def _mark_campaign_processing_ai(conn: psycopg.Connection, campaign_id: str) -> None:
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            UPDATE flight_campaigns
+            SET status = 'PROCESSING_AI'
+            WHERE id = %s AND status IN ('PENDING', 'UPLOADED', 'PROCESSING')
+            """,
+            (campaign_id,),
+        )
+    conn.commit()
+
+
+def _mark_campaign_failed(db_pool, campaign_id: str) -> None:
+    if not campaign_id:
+        return
+    try:
+        with _acquire_db_connection(db_pool, DATABASE_URL) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    UPDATE flight_campaigns
+                    SET status = 'FAILED'
+                    WHERE id = %s AND status NOT IN ('COMPLETED', 'FAILED')
+                    """,
+                    (campaign_id,),
+                )
+            conn.commit()
+    except Exception as db_exc:
+        logger.warning("Không thể cập nhật status='FAILED' cho campaign_id=%s: %s", campaign_id, db_exc)
+
+
+def process_strip_job(
+    conn: Optional[psycopg.Connection],
+    job: Dict[str, Any],
+    db_pool=None,
+) -> Dict[str, Any]:
     """
     Điểm móc (Hook) xử lý 1 dải bay (`strip_id`):
       - `WORKER_MODE=MOCK`: Luồng kiểm thử Mock 10 cặp ảnh mẫu.
@@ -1256,33 +1310,43 @@ def process_strip_job(conn: psycopg.Connection, job: Dict[str, Any]) -> Dict[str
 
     is_latest = True
     if WORKER_MODE in ("REAL_AI", "REAL"):
+        # Bước 1: Đánh dấu PROCESSING_AI TRƯỚC khi chạy suy luận (nhả kết nối DB ngay sau commit)
+        if conn is not None:
+            _mark_campaign_processing_ai(conn, campaign_id)
+        else:
+            with _acquire_db_connection(db_pool, DATABASE_URL) as short_conn:
+                _mark_campaign_processing_ai(short_conn, campaign_id)
+
+        # Bước 2: Chạy suy luận AI 2A/2B + Homography + Hungarian không giữ kết nối PostGIS
         pipeline = _get_or_init_real_ai_pipeline()
         agg_summary, diag = pipeline.run_strip_pipelined(job)
-        with conn.cursor() as cur:
-            cur.execute(
-                """
-                UPDATE flight_campaigns
-                SET status = 'PROCESSING_AI'
-                WHERE id = %s AND status IN ('PENDING', 'UPLOADED', 'PROCESSING')
-                """,
-                (campaign_id,),
+
+        # Bước 3: Mượn kết nối ngắn để Bulk UPSERT + đối soát hoàn tất chiến dịch
+        def _commit_real_ai_results(active_conn: psycopg.Connection):
+            upd_mods, latest_flag = upsert_aggregated_faults_to_postgis(
+                conn=active_conn,
+                records=agg_summary.records,
+                replace_observation_count=False,
+                commit=True,
+                campaign_id=campaign_id,
             )
-        conn.commit()
-        updated_modules, is_latest = upsert_aggregated_faults_to_postgis(
-            conn=conn,
-            records=agg_summary.records,
-            replace_observation_count=False,
-            commit=True,
-        )
-        if is_final_strip:
-            reconciled = reconcile_latest_campaign_solar_modules(conn, campaign_id, commit=True)
-            with conn.cursor() as cur:
-                cur.execute(
-                    "UPDATE flight_campaigns SET status = 'COMPLETED' WHERE id = %s",
-                    (campaign_id,),
-                )
-            conn.commit()
-            logger.info("Hoàn tất chiến dịch %s | đối soát reset %d tấm lành về NORMAL/CoA 1.", campaign_id, reconciled)
+            if is_final_strip:
+                # Trigger trg_reconcile_plant_after_campaign_complete (02_triggers.sql)
+                # tự động đối soát toàn trạm ngay khi status chuyển sang 'COMPLETED' (tránh reconcile kép).
+                with active_conn.cursor() as cur:
+                    cur.execute(
+                        "UPDATE flight_campaigns SET status = 'COMPLETED' WHERE id = %s",
+                        (campaign_id,),
+                    )
+                active_conn.commit()
+                logger.info("Hoàn tất chiến dịch %s (trigger PostGIS đã tự động đối soát toàn trạm).", campaign_id)
+            return upd_mods, latest_flag
+
+        if conn is not None:
+            updated_modules, is_latest = _commit_real_ai_results(conn)
+        else:
+            with _acquire_db_connection(db_pool, DATABASE_URL) as short_conn:
+                updated_modules, is_latest = _commit_real_ai_results(short_conn)
         logger.info(
             "REAL_AI strip_id=%s | raw=%d -> agg=%d (dedup=%.1f%%, auto=%d, pending_qc=%d, conflicts=%d) | mode=%s",
             strip_id,
@@ -1295,32 +1359,44 @@ def process_strip_job(conn: psycopg.Connection, job: Dict[str, Any]) -> Dict[str
             diag.get("anchoring_mode"),
         )
     else:
-        updated_modules = _mock_detect_faults_for_strip(conn, job)
-        with conn.cursor() as cur:
-            cur.execute(
-                """
-                SELECT (
-                    c.status NOT IN ('PENDING', 'FAILED')
-                    AND c.id = (
-                        SELECT fc.id
-                        FROM flight_campaigns fc
-                        WHERE fc.plant_id = c.plant_id
-                          AND fc.status NOT IN ('PENDING', 'FAILED')
-                          AND EXISTS (
-                              SELECT 1 FROM module_inspection_logs l2 WHERE l2.campaign_id = fc.id
-                          )
-                        ORDER BY fc.flight_date DESC, fc.created_at DESC
-                        LIMIT 1
+        def _run_mock(active_conn: psycopg.Connection):
+            upd_mods = _mock_detect_faults_for_strip(active_conn, job)
+            latest_flag = True
+            with active_conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT (
+                        c.status NOT IN ('PENDING', 'FAILED')
+                        AND c.id = (
+                            SELECT fc.id
+                            FROM flight_campaigns fc
+                            WHERE fc.plant_id = c.plant_id
+                              AND fc.status NOT IN ('PENDING', 'FAILED')
+                              AND (
+                                  fc.status = 'COMPLETED'
+                                  OR EXISTS (
+                                      SELECT 1 FROM module_inspection_logs l2 WHERE l2.campaign_id = fc.id
+                                  )
+                              )
+                            ORDER BY fc.flight_date DESC, fc.created_at DESC
+                            LIMIT 1
+                        )
                     )
+                    FROM flight_campaigns c
+                    WHERE c.id = %s
+                    """,
+                    (campaign_id,),
                 )
-                FROM flight_campaigns c
-                WHERE c.id = %s
-                """,
-                (campaign_id,),
-            )
-            row = cur.fetchone()
-            if row is not None and row[0] is not None:
-                is_latest = bool(row[0])
+                row = cur.fetchone()
+                if row is not None and row[0] is not None:
+                    latest_flag = bool(row[0])
+            return upd_mods, latest_flag
+
+        if conn is not None:
+            updated_modules, is_latest = _run_mock(conn)
+        else:
+            with _acquire_db_connection(db_pool, DATABASE_URL) as short_conn:
+                updated_modules, is_latest = _run_mock(short_conn)
 
     elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
     logger.info(
@@ -1368,6 +1444,7 @@ def main():
 
     try:
         while _running:
+            job = None
             try:
                 item = r_client.blpop(QUEUE_STRIP_JOBS, timeout=3)
                 if item is None:
@@ -1375,8 +1452,7 @@ def main():
                 _queue_name, raw_payload = item
                 job = json.loads(raw_payload)
 
-                with _acquire_db_connection(db_pool, DATABASE_URL) as conn:
-                    event_payload = process_strip_job(conn, job)
+                event_payload = process_strip_job(None, job, db_pool=db_pool)
 
                 event_payload["published_at_unix_ms"] = round(time.time() * 1000.0, 3)
                 r_client.publish(PUBSUB_CAMPAIGN_EVENTS, json.dumps(event_payload, ensure_ascii=False))
@@ -1386,6 +1462,20 @@ def main():
                 time.sleep(3)
             except Exception as exc:
                 logger.exception("Lỗi khi xử lý job dải bay: %s", exc)
+                if isinstance(job, dict) and job.get("campaign_id"):
+                    _mark_campaign_failed(db_pool, str(job["campaign_id"]))
+                    try:
+                        fail_evt = {
+                            "event_type": "STRIP_FAILED",
+                            "campaign_id": str(job["campaign_id"]),
+                            "plant_id": job.get("plant_id"),
+                            "strip_id": str(job.get("strip_id", "STRIP_UNKNOWN")),
+                            "error": str(exc)[:300],
+                            "published_at_unix_ms": round(time.time() * 1000.0, 3),
+                        }
+                        r_client.publish(PUBSUB_CAMPAIGN_EVENTS, json.dumps(fail_evt, ensure_ascii=False))
+                    except Exception:
+                        pass
                 time.sleep(1)
     finally:
         if db_pool is not None:

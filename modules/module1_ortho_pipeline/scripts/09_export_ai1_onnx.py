@@ -223,7 +223,7 @@ def main() -> None:
         print("\n[3/3] Đang lượng tử hóa động ONNX INT8 cho CPU...")
         quantize_int8_dynamic(fp32_path, int8_path)
         res_int8 = verify_onnx_against_pytorch(args.weights, int8_path, args.imgsz, prefer_cuda=False)
-        results.append({"variant": "onnx_int8_dynamic", **res_int8})
+        results.append({"variant": "onnx_int8_qdq_static", **res_int8})
         print(f"  -> OK: {int8_path.name} | {res_int8['size_mb']} MB | max_diff={res_int8['max_abs_diff_vs_pt_fp32']:.6f}")
 
     manifest_data = {

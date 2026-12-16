@@ -482,11 +482,45 @@ def sync_gpkg_to_postgis(
                         SELECT 1
                         FROM solar_modules m2
                         WHERE m2.plant_id = p.id
+                          AND m2.block_id = b.id
+                          AND m2.string_id = s.id
+                          AND m2.row_id = t.row_id
+                          AND m2.pin_index = t.pin_index
+                    )
+                    AND NOT EXISTS (
+                        SELECT 1
+                        FROM solar_modules m2
+                        WHERE m2.plant_id = p.id
+                          AND m2.geom && ST_Expand(
+                              t.centroid_geom,
+                              0.524
+                          )
                           AND ST_DWithin(
                               m2.centroid_geom,
                               t.centroid_geom,
-                              0.35
+                              0.524
                           )
+                    )
+                    AND NOT EXISTS (
+                        SELECT 1
+                        FROM solar_modules m2
+                        WHERE m2.plant_id = p.id
+                          AND ST_Intersects(
+                              m2.geom,
+                              t.geom
+                          )
+                          AND ST_Area(
+                              ST_Intersection(
+                                  m2.geom,
+                                  t.geom
+                              )
+                          ) / GREATEST(
+                              LEAST(
+                                  ST_Area(m2.geom),
+                                  ST_Area(t.geom)
+                              ),
+                              1e-6
+                          ) > 0.15
                     );
                     """,
                     (code,),

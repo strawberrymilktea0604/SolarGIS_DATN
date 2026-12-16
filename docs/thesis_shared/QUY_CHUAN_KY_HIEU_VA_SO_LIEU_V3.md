@@ -1,0 +1,100 @@
+# QUY CHUẨN KÝ HIỆU TOÁN HỌC, CHỮ VIẾT TẮT & BỘ SỐ LIỆU KHÓA CỨNG V3 (SAU MỐC M2)
+
+Tài liệu này khóa cứng **tên đề tài, bảng chữ viết tắt, ký hiệu toán học và bộ số liệu thực nghiệm chuẩn V3** để cả 03 quyển thuyết minh 7 chương cá nhân (`SV1`, `SV2`, `SV3`) và bộ Slide bảo vệ chung đồng nhất tuyệt đối 100%.
+
+---
+
+## 1. TÊN ĐỀ TÀI CHUNG & 03 TÊN QUYỂN THUYẾT MINH CÁ NHÂN
+
+- **Tên chung trên Slide bảo vệ nhóm:**
+  *Hệ thống bản sao số và trí tuệ nhân tạo đa luồng trong giám sát, định vị khuyết tật nhà máy điện mặt trời từ dữ liệu UAV.*
+- **Quyển riêng SV1 — Phạm Hồng Thái (`0127067`, Module 1 – 33%):**
+  *Phát hiện tấm pin xoay hướng và tái cấu trúc tô-pô lưới bản sao số vùng biến dạng đường ghép trên ảnh trực giao UAV.*
+- **Quyển riêng SV2 — Lã Minh Khánh (`4004267`, Module 2 – 33%):**
+  *Chẩn đoán khuyết tật nhiệt theo chuẩn IEC TS 62446-3 và định vị cấp tấm pin từ cặp ảnh UAV đa cảm biến.*
+- **Quyển riêng SV3 — Nguyễn Hải Cường (`0174067`, Module 3 – 34%):**
+  *Phân tích thiết kế và xây dựng nền tảng bản sao số hiệu năng cao quản lý, giám sát khuyết tật nhà máy điện mặt trời.*
+
+---
+
+## 2. DANH MỤC CHỮ VIẾT TẮT THỐNG NHẤT
+
+| Viết tắt | Thuật ngữ tiếng Anh | Nghĩa tiếng Việt chuẩn trong quyển |
+| :--- | :--- | :--- |
+| `AGL` | Above Ground Level | Độ cao bay tương đối so với mặt đất |
+| `AOI` | Area of Interest | Vùng ranh giới khu vực quan tâm (nhà máy) |
+| `CoA` | Classes of Abnormality | Phân hạng mức độ bất thường nhiệt (`CoA 1, 2, 3` theo IEC TS 62446-3) |
+| `CSR` | Compressed Sparse Row | Định dạng lưu trữ ma trận thưa nén theo hàng |
+| `DBSCAN` | Density-Based Spatial Clustering of Applications with Noise | Thuật toán phân cụm không gian dựa trên mật độ có nhiễu |
+| `DLT` | Direct Linear Transformation | Phép biến đổi tuyến tính trực tiếp |
+| `DSR` | Design Science Research | Phương pháp nghiên cứu khoa học thiết kế |
+| `FFI` | Foreign Function Interface | Giao diện lời gọi hàm ngoại lai đa ngôn ngữ |
+| `GCS` | Ground Control Station | Trạm điều khiển và xử lý mặt đất tại hiện trường |
+| `GIST` | Generalized Search Tree | Cấu trúc chỉ mục cây tìm kiếm tổng quát (R-Tree trong PostGIS) |
+| `GSD` | Ground Sample Distance | Độ phân giải không gian mặt đất trên mỗi điểm ảnh (`cm/px`) |
+| `HBB` | Horizontal Bounding Box | Hộp giới hạn chữ nhật ngang không xoay |
+| `ICPs` | Independent Check Points | Tập điểm kiểm tra độc lập |
+| `LRF` | Laser Range Finder | Cảm biến đo khoảng cách bằng tia Laser trên cụm camera UAV |
+| `MVT` | Mapbox Vector Tiles | Chuẩn mảnh bản đồ vector nhị phân Protobuf |
+| `NMS` | Non-Maximum Suppression | Thuật toán triệt tiêu phi cực đại khử hộp trùng |
+| `OBB` | Oriented Bounding Box | Hộp giới hạn xoay hướng theo góc nghiêng vật thể |
+| `O&M` | Operations and Maintenance | Công tác vận hành và bảo trì nhà máy điện mặt trời |
+| `PCA` | Principal Component Analysis | Phân tích thành phần chính |
+| `POA` | Plane of Array | Mặt phẳng nghiêng của giàn tấm pin quang điện |
+| `QDQ` | Quantize-Dequantize | Đồ thị lượng tử hóa và giải lượng tử hóa `INT8` trong ONNX |
+| `R-JPEG` | Radiometric JPEG | Định dạng ảnh JPEG nhúng ma trận bức xạ nhiệt 16-bit |
+| `RTK` | Real-Time Kinematic | Định vị động thời gian thực độ chính xác cấp centimet |
+| `SSE` | Server-Sent Events | Giao thức đẩy sự kiện thời gian thực một chiều qua HTTP |
+| `SWA` | Stochastic Weight Averaging | Kỹ thuật trung bình hóa trọng số ngẫu nhiên |
+| `UAV` | Unmanned Aerial Vehicle | Thiết bị bay không người lái |
+| `UTM` | Universal Transverse Mercator | Hệ tọa độ chiếu phẳng Mercator ngang toàn cầu (`EPSG:32649`) |
+| `WASM` | WebAssembly | Mã nhị phân thực thi hiệu năng cao trên trình duyệt Web |
+
+---
+
+## 3. DANH MỤC KÝ HIỆU TOÁN HỌC THỐNG NHẤT
+
+| Ký hiệu | Đơn vị / Miền giá trị | Ý nghĩa định nghĩa thống nhất |
+| :---: | :---: | :--- |
+| $\vec{u}, \vec{v}$ | Vector đơn vị $\in \mathbb{R}^2$ | Vector chỉ phương dọc hàng pin và vector pháp tuyến vuông góc hàng pin của từng String |
+| $\Delta u, \Delta v$ | $\text{m}$ | Bước nhảy tâm tấm pin dọc theo trục hàng ($\vec{u}$) và vuông góc hàng ($\vec{v}$) |
+| $\text{Cov}_r(u, \text{ID\_Pin})$ | — | Hiệp phương sai dọc theo từng hàng $r$ dùng để khóa dấu $\vec{u}$ chống bất định $\pm 180^\circ$ |
+| $G_{\text{POA}}$ | $\text{W/m}^2$ | Cường độ bức xạ mặt trời trên mặt phẳng giàn pin (chuẩn IEC yêu cầu $G_{\text{POA}} \ge 600\text{ W/m}^2$) |
+| $\varepsilon$ | Không thứ nguyên (`0,85`) | Hệ số phát xạ bức xạ nhiệt của mặt kính cường lực tấm pin ở góc chụp nadir |
+| $T_{\max}, T_{\text{median\_string}}$ | $^\circ\text{C}$ | Nhiệt độ cực đại vùng lỗi và nhiệt độ trung vị tham chiếu của chuỗi pin |
+| $\Delta T_{\text{measured}}$ | $^\circ\text{C}$ | Độ chênh lệch nhiệt độ đo thực tế: $\Delta T_{\text{measured}} = T_{\max} - T_{\text{median\_string}}$ |
+| $\Delta T_{\text{norm}}$ | $^\circ\text{C}$ | Độ chênh lệch nhiệt độ quy chuẩn về $1000\text{ W/m}^2$: $\Delta T_{\text{norm}} = \Delta T_{\text{measured}} \times (1000 / G_{\text{POA}})$ |
+| $K$ | $\mathbb{R}^{3\times 3}$ | Ma trận thông số nội tại camera sau quy đổi gốc tâm quang học OpenCV (`P = K`) |
+| $H_{\text{thermal}\rightarrow\text{rgb}}^{(h)}$ | $\mathbb{R}^{3\times 3}$ | Ma trận đồng đăng ký cảm biến Nhiệt sang RGB hiệu chuẩn tại tầng độ cao $h$ |
+| $H_t$ | $\mathbb{R}^{3\times 3}$ | Ma trận chiếu phối cảnh `8-DoF Homography` từ khung ảnh $t$ xuống mặt phẳng `EPSG:32649` |
+| $\kappa_8(A)$ | Không thứ nguyên | Số điều kiện của ma trận hệ phương trình DLT trước và sau chuẩn hóa đẳng hướng Hartley |
+| $C_{ij}$ | $[0, 1]$ | Chi phí ghép cặp Hungarian giữa hộp lỗi dự đoán $i$ và tấm pin ứng viên $j$ trong bán kính $r = 0,524\text{ m}$ |
+| $\Delta X(\%)$ | $\%$ | Độ chênh lệch tương đối: $\Delta X(\%) = \frac{X_{\text{đề xuất}} - X_{\text{cơ sở}}}{X_{\text{cơ sở}}} \times 100\%$ |
+
+---
+
+## 4. BỘ SỐ LIỆU CHUẨN V3 KHÓA CỨNG SAU MỐC GIỮA KỲ M2 (4 NHÀ MÁY NINH THUẬN)
+
+### 4.1. Thống kê quy mô lưới Bản sao số chuẩn V3 (`EPSG:32649`) & Bản đồ `.pmtiles`
+
+| Mã trạm | Tên nhà máy | Công suất (`MWp`) | Cảm biến Ortho (Module 1) | Số tấm gốc QGIS | Số tấm khôi phục vùng méo (`PCA`) | Tổng số tấm chuẩn V3 (`PostGIS`) | Dung lượng `.pmtiles` (`-z 15-21`) |
+| :---: | :--- | :---: | :--- | :---: | :---: | :---: | :---: |
+| **`TN19`** | Thuận Nam 19 | `49,0` | `DJI_ZH20T` (`87m`, `1,05 cm/px`) | `36.544` | `+195` | **`36.739`** | `12,72 MB` |
+| **`BIM2`** | BIM 2 | `250,0` | `DJI_P1` (`100m`, `1,25 cm/px`) | `21.136` | `+282` | **`21.418`** | `24,85 MB` |
+| **`TNDL`** | Thuận Nam Đức Long | `50,0` | `DJI_ZH20T` (`87m`, `1,05 cm/px`) | `50.566` | `+259` | **`50.825`** | `19,04 MB` |
+| **`TT12`** | Thiên Tân 1.2 | `100,0` | `DJI_ZH20T` (`87m`, `1,05 cm/px`) | `31.778` | `+5.219` | **`36.997`** | `21,21 MB` |
+| **TỔNG** | **04 Nhà máy** | **`449,0`** | **Đa cảm biến (`ZH20T` & `P1`)** | **`140.024`** | **`+5.955`** *(18 dãy ngược)* | **`145.979`** | **`77,82 MB`** *(-78,53% tổng số ô; -18,76% ô viền rỗng)* |
+
+### 4.2. Các chỉ số thực nghiệm tham chiếu chéo liên Module (Không viết lệch khi nhắc tới Module khác)
+- **Module 1 (SV1):** Bộ cắt mảnh Ortho V3 gồm **`927` mảnh gốc** (`1.076` train có `SeamAug`, `BIM2 Val = 7` ảnh / `585` hộp, `TNDL Val = 2`); `AI 1 (YOLO11s-OBB)` đạt **`98,63% mAP@50`** (Full Test; `98,55%` Strict Test; tiết kiệm `-22,90% GFLOPs` và `-14,97%` tham số so với `YOLOv8s-OBB`; `SeamlineShift` tăng `+3,48%` Recall vùng méo; `ONNX INT8 QDQ Static = 21,42 MiB`, `422,81 ms` CPU, `ΔmAP@50 = +0,0062%`); `cKDTree` `5.000` truy vấn mất **`0,0496 – 0,0764s`** (nhanh gấp **`491× – 1.619×`** vét cạn); `Sparse CG` giải `M = 3.000` trong **`1,43 ms`** (`3,63 ms` tổng gồm CSR) vs Dense `482,35 ms`; độ phủ khớp toàn trạm sau `Topological Snapping` đạt **`99,65%`** có trọng số (`145.471/145.979`; trung bình cộng 4 trạm `99,64%`, `BIM2` đạt `99,89%`), `Collinearity RMS -> 0,00 cm`, giảm **`90,05%`** khuyết lưới (`3,50% -> 0,35%`).
+- **Module 2 (SV2):** Chia tập `footprint_strict 15m` đạt **`0,00%` rò rỉ** (`966` ảnh RGB, `2.306` ảnh Thermal); `AI 2A = 98,98% mAP@50` (`Strict Test = 99,46%` chấm trên Ultralytics `8.3.163` vs `8.4.224`, `8,64 ms`, `57,69 GFLOPs`, `ONNX INT8 = 9,59 MiB`), `AI 2B Overall = 69,60%` / `31m = 84,33% mAP@50` (`Strict Untouched 3 lớp = 79,15%`; `ONNX INT8 = 9,59 MiB`; *lưu ý: `ModuleOpenCircuit` có 0 mẫu Valid thực địa và 18 mẫu Test nằm trong tập chọn mô hình*); `Dual-Sensor` nâng tỷ lệ khớp `48,68% -> 79,25%` TB 3 độ cao TN19 (`75,83%` riêng 31m, `E2E 79,17%`); `Bidirectional Strip Homography + Negative-Space + Mass-Spring` trên `10.313 ICPs` đạt **`Median = 10,30 cm`**, **`P95 = 30,83 cm`** *(riêng `TT12` `109,96 cm` và `BIM2` `94,09 cm` duy trì QC thủ công)*, **`Mean IoU = 0,7473`**, **`RMSE_2D = 25,81 cm`** (`-93,3%` vs GPS thô); `Pruned Hungarian` trên `Golden Audit Set (N = 40)` đạt **`81,48%` độ chính xác trên nhóm tự xác nhận `AUTO_VERIFIED` (`22/27`)**, `13/40` chuyển `PENDING_QC`, Top-1 tổng thể `60%` (`+16,62%` trên nhóm tự xác nhận so với Greedy `64,86%`, `0,000%` xung đột gán trùng); `Multi-View` khử **`51,03%`** bản ghi trùng; Pipeline E2E Tuần 6 (`171` cặp ảnh 4 nhà máy) đồng bộ **`135` bản ghi / `131` tấm pin duy nhất** (`104 AUTO / 31 PENDING_QC = 22,96%`; `TN19: 118 [115 tấm]`, `BIM2: 12 [11 tấm]`, `TNDL: 5`, `TT12: 0` — kết quả âm có ý nghĩa vật lý tại `39m / 4,50 px/cell`).
+- **Module 3 (SV3):** `PostGIS ST_AsMVT` đạt **`2,8 – 6,4 ms/tile`** (`< 30 KB/tile` ở zoom sâu chi tiết; đối chứng đo trực tiếp `EXPLAIN ANALYZE` tại `TN19`: `Z18 = 63,65 ms / 662,3 KB` nhanh hơn `140,33×` GeoJSON toàn trạm `8.931,47 ms`, `Z19 = 20,53 ms / 169,2 KB` nhanh hơn `43,83×` GeoJSON `899,71 ms` trên cache ấm; nhẹ hơn `3,55×` & nhanh hơn `1,78×` MongoDB `2dsphere`); Backend `Rust Axum` chịu tải **`498,3 req/s`** đạt độ trễ TB **`5,26 ms`** (tốn **`15,11 MiB RAM`**); WASM sau `wasm-opt -Oz` đạt **`990,25 KiB` raw / `343,91 KiB` gzip-6**; `setFeatureState` khóa nguyên `mvt_id` mất **`0,42 – 1,15 ms`** (`60 FPS`); độ trễ đẩy màu lỗi `SSE` Tuần 6 đạt **`Median 2,37 ms` (`Max 3,40 ms` `< 100 ms`)**; xuất biên bản PDF thật bằng `Typst v0.12.0` CLI trong `spawn_blocking` đạt **`226,86 – 513,29 ms`** (mục tiêu CLI `< 550 ms`; `< 150 ms` áp dụng cho crate nhúng nội tiến trình).
+
+### 4.3. Quy ước công thức Năng suất bay khảo sát (`ha/giờ`) thống nhất liên Module (Task 6.2)
+- Công thức chung cho cảm biến nhiệt `DJI_ZH20T` (`640×512`, `v = 5,0 m/s`, `sidelap = 0,70`, hệ số hiệu dụng quay đầu hai đầu dải bay $\eta = 0,85$):
+  $$\text{Swath} = 640 \times \frac{\text{GSD}_{\text{thermal}}}{100}, \quad \text{Năng suất (ha/giờ)} = \text{Swath} \times (1 - 0,70) \times 5,0 \times \frac{3600}{10000} \times 0,85$$
+- Bảng chuẩn thống nhất cả TV1 & TV2: **`31m = 8,10 ha/giờ`** *(tại độ cao danh định `31,00 m`: `GSD = 2,756 ≈ 2,76 cm/px`; tại độ cao thực địa trung bình TN19 `30,99 m`: `GSD = 2,755 ≈ 2,75 cm/px`, năng suất `8,09 ha/giờ`)*, **`35m = 9,14 ha/giờ`**, **`42m = 10,97 ha/giờ`**, **`87m (Thermal) = 22,72 ha/giờ`** (`87m Ortho RGB ZH20T = 26,06 ha/giờ` với `v = 8,0 m/s`, `100m Ortho RGB DJI P1 = 78,34 ha/giờ` với `v = 10,0 m/s`).
+
+### 4.4. Quy ước đơn vị dung lượng bộ nhớ & lưu trữ (`MB/MiB`, `KB/KiB`)
+- **Hệ nhị phân (`1 KiB = 1.024 B`, `1 MiB = 1.048.576 B`):** Áp dụng thống nhất cho trọng số AI (`.pt`, `.onnx`: `AI 1 INT8 = 21,42 MiB`, `AI 2A/2B INT8 = 9,59 MiB`), gói biên dịch WebAssembly (`990,25 KiB` raw / `343,91 KiB` gzip-6), tệp PDF đầu ra (`51,15 KiB`) và RAM/VRAM tiến trình.
+- **Hệ thập phân (`1 KB = 1.000 B`, `1 MB = 1.000.000 B`):** Áp dụng cho dung lượng lưu trữ/truyền tải mạng (`.pmtiles`: tổng `77,81 MB` chính xác / `77,82 MB` tổng làm tròn từng tệp; payload MVT/GeoJSON trong benchmark HTTP). Khi một bảng trong báo cáo ghi `MB`/`KB` theo công cụ đo, cần chú thích rõ hệ đếm ngay dưới bảng để tránh nhầm lẫn `~2,4%–4,8%`.
