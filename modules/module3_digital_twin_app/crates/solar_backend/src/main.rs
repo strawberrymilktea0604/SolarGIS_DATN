@@ -882,8 +882,11 @@ async fn get_campaign_fault_states(
                     FROM flight_campaigns fc
                     WHERE fc.plant_id = c.plant_id
                       AND fc.status NOT IN ('PENDING', 'FAILED')
-                      AND EXISTS (
-                          SELECT 1 FROM module_inspection_logs l WHERE l.campaign_id = fc.id
+                      AND (
+                          fc.status = 'COMPLETED'
+                          OR EXISTS (
+                              SELECT 1 FROM module_inspection_logs l WHERE l.campaign_id = fc.id
+                          )
                       )
                     ORDER BY fc.flight_date DESC, fc.created_at DESC
                     LIMIT 1
@@ -2069,6 +2072,24 @@ async fn search_modules(
 
     let rows = sqlx::query(
         r#"
+        WITH matched_modules AS (
+            SELECT m.module_id
+            FROM solar_modules m
+            WHERE ($1::INT IS NULL OR m.plant_id = $1)
+              AND m.module_id ILIKE $2
+            UNION
+            SELECT m.module_id
+            FROM solar_modules m
+            JOIN solar_blocks b ON b.id = m.block_id
+            WHERE ($1::INT IS NULL OR m.plant_id = $1)
+              AND b.block_code ILIKE $2
+            UNION
+            SELECT m.module_id
+            FROM solar_modules m
+            JOIN solar_strings s ON s.id = m.string_id
+            WHERE ($1::INT IS NULL OR m.plant_id = $1)
+              AND s.string_code ILIKE $2
+        )
         SELECT
             m.mvt_id,
             m.module_id,
@@ -2082,12 +2103,11 @@ async fn search_modules(
             m.current_coa_class,
             ST_X(ST_Transform(m.centroid_geom, 4326)) AS lon,
             ST_Y(ST_Transform(m.centroid_geom, 4326)) AS lat
-        FROM solar_modules m
+        FROM matched_modules mm
+        JOIN solar_modules m ON m.module_id = mm.module_id
         JOIN solar_plants p ON p.id = m.plant_id
         JOIN solar_blocks b ON b.id = m.block_id
         JOIN solar_strings s ON s.id = m.string_id
-        WHERE ($1::INT IS NULL OR m.plant_id = $1)
-          AND (m.module_id ILIKE $2 OR b.block_code ILIKE $2 OR s.string_code ILIKE $2)
         ORDER BY m.current_coa_class DESC, m.module_id
         LIMIT 25
         "#,
@@ -2246,8 +2266,11 @@ async fn get_module_detail(
                       FROM flight_campaigns fc_latest
                       WHERE fc_latest.plant_id = $3
                         AND fc_latest.status NOT IN ('PENDING', 'FAILED')
-                        AND EXISTS (
-                            SELECT 1 FROM module_inspection_logs l2 WHERE l2.campaign_id = fc_latest.id
+                        AND (
+                            fc_latest.status = 'COMPLETED'
+                            OR EXISTS (
+                                SELECT 1 FROM module_inspection_logs l2 WHERE l2.campaign_id = fc_latest.id
+                            )
                         )
                       ORDER BY fc_latest.flight_date DESC, fc_latest.created_at DESC
                       LIMIT 1
@@ -2416,6 +2439,32 @@ async fn patch_inspection_qc(
         .filter(|s| !s.is_empty() && matches!(payload.qc_status, QcStatus::HumanCorrected))
         .unwrap_or(&old_module_id)
         .to_string();
+
+    if new_module_id != old_module_id {
+        let same_plant = sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM solar_modules WHERE module_id = $1 AND plant_id = $2)",
+        )
+        .bind(&new_module_id)
+        .bind(plant_id)
+        .fetch_one(&state.db_pool)
+        .await;
+
+        match same_plant {
+            Ok(true) => {}
+            Ok(false) => {
+                return AppError::BadRequest(format!(
+                    "module_id '{}' không tồn tại hoặc không thuộc cùng nhà máy với chiến dịch hiện tại.",
+                    new_module_id
+                ))
+                .into_response();
+            }
+            Err(e) => {
+                tracing::error!("QC same-plant validation query failed: {}", e);
+                return AppError::Internal("Lỗi kiểm tra hợp lệ module_id trên CSDL.".to_string())
+                    .into_response();
+            }
+        }
+    }
 
     let update_res = sqlx::query(
         r#"

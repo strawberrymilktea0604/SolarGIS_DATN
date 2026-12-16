@@ -271,11 +271,7 @@ fn fetch_plant_campaigns_and_blocks(signals: AppSignals, p_code_async: String) {
                 {
                     return;
                 }
-                let latest_id_opt = list
-                    .iter()
-                    .find(|c| c.status != "PENDING" && c.status != "FAILED")
-                    .or_else(|| list.first())
-                    .map(|c| c.id);
+                let latest_id_opt = state::latest_valid_campaign_id(&list);
                 signals.campaigns.set(list);
                 if signals.selected_campaign_id.get_untracked().is_none() {
                     if let Some(latest_id) = latest_id_opt {
@@ -331,11 +327,7 @@ fn sync_selected_campaign_faults(signals: AppSignals, camp_opt: Option<uuid::Uui
 
     let Some(cid) = camp_opt else {
         let campaigns_now = signals.campaigns.get_untracked();
-        let latest_id_opt = campaigns_now
-            .iter()
-            .find(|c| c.status != "PENDING" && c.status != "FAILED")
-            .or_else(|| campaigns_now.first())
-            .map(|c| c.id);
+        let latest_id_opt = state::latest_valid_campaign_id(&campaigns_now);
         if let Some(latest_id) = latest_id_opt {
             refresh_qc_queue_for_campaign(signals, latest_id, camp_epoch);
             spawn_local(async move {

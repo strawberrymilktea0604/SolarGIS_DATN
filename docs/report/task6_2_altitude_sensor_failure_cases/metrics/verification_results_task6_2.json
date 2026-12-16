@@ -232,7 +232,7 @@
       "strip_mean_iou": null,
       "stride1_cf_id_agree_pct": null,
       "stride1_aisle_intr_pct": null,
-      "notes": "Chỉ có cảm biến RGB full-frame 45MP phục vụ Module 1 (Ortho AI 1 đạt 99.89% Recall & khôi phục vùng méo), không đi qua luồng nhiệt Module 2."
+      "notes": "Chỉ có cảm biến RGB full-frame 45MP phục vụ Module 1 (Ortho AI 1 + Topological Snapping đạt 99.89% độ phủ khớp lưới V3; AI 1 Test Skew-Recall = 93.72%), không đi qua luồng nhiệt Module 2."
     }
   ],
   "failure_cases_taxonomy": [

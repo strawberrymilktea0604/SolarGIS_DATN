@@ -12,11 +12,13 @@ let pendingOrthoOpacity = null;
 let pendingLayerVisibility = null;
 let pendingHighlightId = null;
 let pendingSingleUpdates = [];
+const activeHeatmapIds = new Set();
 
 function isMapStyleReady() {
-  return Boolean(
-    mapInstance && mapReadyForFeatureState && mapInstance.isStyleLoaded()
-  );
+  // Sau sự kiện 'load', style và toàn bộ layer đã tồn tại cố định.
+  // Không dùng mapInstance.isStyleLoaded() vì MapLibre trả false mỗi khi có tile đang tải lúc pan/zoom,
+  // gây rớt các sự kiện SSE/filter/đổi đợt bay nếu queue chỉ xả 1 lần trong map.once('load').
+  return Boolean(mapInstance && mapReadyForFeatureState);
 }
 
 // Tên source-layer phải khớp chính xác với ST_AsMVT(..., 'solar_modules_layer', ...) trong PostGIS
@@ -504,6 +506,10 @@ export function apply_campaign_fault_states(isLatest, faults) {
 
   // Bước 3: Bơm feature-state mới (mvt_id số nguyên 53-bit an toàn) & đồng bộ heatmap
   const faultHeatmapIds = applyFaultFeatureStates(safeFaults);
+  activeHeatmapIds.clear();
+  for (const id of faultHeatmapIds) {
+    activeHeatmapIds.add(id);
+  }
   syncHeatmapLayer(faultHeatmapIds);
 
   return Math.round((performance.now() - t0) * 100) / 100;
@@ -555,15 +561,22 @@ export function upsert_single_module_state(mvtId, coaClass, faultClass, omPriori
     return;
   }
 
+  const coaNum = Number(coaClass);
   mapInstance.setFeatureState(
     { source: 'solargis-mvt', sourceLayer: MVT_SOURCE_LAYER, id },
     {
-      coa_class: Number(coaClass),
+      coa_class: coaNum,
       fault_class: String(faultClass || 'NORMAL'),
       om_priority: String(omPriority || 'LOW'),
     }
   );
   activeFeatureStateIds.add(id);
+  if (coaNum >= 2) {
+    activeHeatmapIds.add(id);
+  } else {
+    activeHeatmapIds.delete(id);
+  }
+  syncHeatmapLayer(Array.from(activeHeatmapIds));
 }
 
 // ----------------------------------------------------------------------------

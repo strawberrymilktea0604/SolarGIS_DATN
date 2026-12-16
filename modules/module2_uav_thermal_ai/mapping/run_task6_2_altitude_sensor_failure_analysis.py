@@ -488,7 +488,7 @@ def build_cross_sensor_table() -> List[Dict[str, Any]]:
             "strip_mean_iou": None,
             "stride1_cf_id_agree_pct": None,
             "stride1_aisle_intr_pct": None,
-            "notes": "Chỉ có cảm biến RGB full-frame 45MP phục vụ Module 1 (Ortho AI 1 đạt 99.89% Recall & khôi phục vùng méo), không đi qua luồng nhiệt Module 2.",
+            "notes": "Chỉ có cảm biến RGB full-frame 45MP phục vụ Module 1 (Ortho AI 1 + Topological Snapping đạt 99.89% độ phủ khớp lưới V3; AI 1 Test Skew-Recall = 93.72%), không đi qua luồng nhiệt Module 2.",
         },
     ]
 
@@ -768,7 +768,7 @@ def write_markdown_report(
             f"> - Ở **`31m`**: $\\text{{GSD}}_{{\\text{{thermal}}}} = {s31['gsd_thermal_cm_px']:.3f}\\text{{ cm/px}}$ ($\\approx {s31['pixels_per_cell']:.2f} \\times {s31['pixels_per_cell']:.2f}\\text{{ px/cell}} \\ge 5\\times 5$) — đạt chuẩn kiểm định cấp cell, `AI 2B` đạt đỉnh **`84,33% mAP@50`** (`SingleHotSpot = 94,02%`, `Bypass = 100%`).",
             f"> - Ở **`35m`** *(độ cao danh định; thực địa `TN19_35M` bay trung bình `36,60m` tương ứng `4,79 px/cell` như ghi nhận ở Đầu việc `1.5`)*: $\\text{{GSD}}_{{\\text{{thermal}}}} = {s35['gsd_thermal_cm_px']:.3f}\\text{{ cm/px}}$ ($\\approx {s35['pixels_per_cell']:.2f} \\times {s35['pixels_per_cell']:.2f}\\text{{ px/cell}}$) — chạm đúng biên chuẩn cấp cell, tăng năng suất bay thêm `+12,9%` với mức suy giảm $\\Delta T$ trung bình `{s35['single_attenuation_vs_31m_pct']:+.2f}%`.",
             f"> - Ở **`42m`**: $\\text{{GSD}}_{{\\text{{thermal}}}} = {s42['gsd_thermal_cm_px']:.3f}\\text{{ cm/px}}$ ($\\approx {s42['pixels_per_cell']:.2f} \\times {s42['pixels_per_cell']:.2f}\\text{{ px/cell}} < 5\\times 5$) — năng suất bay tăng nhưng chịu **Spot-Size Effect** làm suy giảm $\\Delta T_{{\\text{{measured}}}}$ của `SingleHotSpot` tới **`{s42['single_attenuation_vs_31m_pct']:+.2f}%`** (và `AI 2B SingleHotSpot` giảm `-12,23%` từ `94,02%` xuống `81,79%`).",
-            f"> - Ở **`87m`**: $\\text{{GSD}}_{{\\text{{thermal}}}} = {s87['gsd_thermal_cm_px']:.3f}\\text{{ cm/px}}$ (`2,02 px/cell`), `SingleHotSpot` mất tới **`{s87['single_attenuation_vs_31m_pct']:+.2f}%`** biên độ $\\Delta T$ — hoàn toàn không phù hợp kiểm định nhiệt cấp cell, chỉ dùng lập bản đồ Ortho RGB cho **Module 1 (`AI 1` đạt `99,50% mAP@50`)**.",
+            f"> - Ở **`87m`**: $\\text{{GSD}}_{{\\text{{thermal}}}} = {s87['gsd_thermal_cm_px']:.3f}\\text{{ cm/px}}$ (`2,02 px/cell`), `SingleHotSpot` mất tới **`{s87['single_attenuation_vs_31m_pct']:+.2f}%`** biên độ $\\Delta T$ — hoàn toàn không phù hợp kiểm định nhiệt cấp cell, chỉ dùng lập bản đồ Ortho RGB cho **Module 1 (`AI 1` đạt `98,63% mAP@50`)**.",
             "",
             "---",
             "",

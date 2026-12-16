@@ -59,7 +59,7 @@
 - **Luồng sự kiện chính:**
   1. AI Worker lấy job dải bay từ Redis, gọi thư viện `DJI Thermal SDK (dirp)` giải mã ma trận nhiệt độ từ `_T.JPG` với đủ 4 tham số (`emissivity = 0.85`, `distance = min(d_actual, 25.0)` ưu tiên `LRFTargetDistance` khi có, `humidity`, `reflection`).
   2. Kiểm tra cờ `dewarp_applied_in_camera`: trên dữ liệu khảo sát thực tế (`19.678` ảnh `ZH20T` & `M2EA`), `100%` ảnh `_W.JPG` đã được khử méo quang học trong camera (`DewarpFlag = 1`); chỉ khi gặp ảnh thô có `DewarpFlag == 0` thì hệ thống mới kích hoạt nhánh dự phòng `cv2.undistortPoints(..., P=K)`. Tiếp đó chạy song song mô hình **AI 2A** (nhận diện tấm pin trên ảnh lẻ RGB) và **AI 2B** (nhận diện 4 lớp lỗi nhiệt: `SingleHotSpot`, `MultiHotSpot`, `Bypass`, `ModuleOpenCircuit`), phân hạng `CoA 2 / CoA 3` và quy đổi $\Delta T_{\text{norm}}$ về $1000\text{ W/m}^2$.
-  3. Thực hiện **Định vị Dải bay Hai Chế độ (`anchoring_mode`)**: ở chế độ chuẩn `BIDIRECTIONAL` ($\ge 2$ điểm neo biên đầu/cuối hoặc khe đường nội bộ `AISLE_GAP_EDGE`), nội suy song phương hai đầu dải bay với phép biến đổi `4-DoF Similarity / 6-DoF Affine` liên khung + kẹp tâm RTK ($\pm 10\text{ cm}$); ở chế độ suy giảm an toàn `UNIDIRECTIONAL_RTK_CLAMPED` (khi drone RTH thay pin chỉ thấy 1 đầu biên), lan truyền `4-DoF Similarity` từ đầu có biên kết hợp kẹp cứng bán kính RTK (`rtk_fix_flag == 50`, tự động ép `PENDING_QC` nếu `rtk_fix_flag != 50` hoặc độ lệch tích lũy $> 35\text{ cm}$), sau đó chuẩn hóa Hartley giải `8-DoF DLT Homography` + làm mịn mạng lò xo `mass_spring_refine`.
+  3. Thực hiện **Định vị Dải bay Hai Chế độ (`anchoring_mode`)**: ở chế độ chuẩn `BIDIRECTIONAL` ($\ge 2$ điểm neo biên đầu/cuối hoặc khe đường nội bộ `AISLE_GAP_EDGE`), nội suy song phương hai đầu dải bay với phép biến đổi `4-DoF Similarity / 6-DoF Affine` liên khung + hàng rào an toàn RTK ($\pm 45\text{ cm}$); ở chế độ suy giảm an toàn `UNIDIRECTIONAL_RTK_CLAMPED` (khi drone RTH thay pin chỉ thấy 1 đầu biên), lan truyền `4-DoF Similarity` từ đầu có biên kết hợp kẹp cứng bán kính RTK ($\pm 10\text{ cm}$, `rtk_fix_flag == 50`, tự động ép `PENDING_QC` nếu `rtk_fix_flag != 50` hoặc độ lệch tích lũy $> 35\text{ cm}$), sau đó chuẩn hóa Hartley giải `8-DoF DLT Homography` + làm mịn mạng lò xo `mass_spring_refine`.
   4. Giải bài toán ghép cặp một-đối-một **Hungarian Hai Ngưỡng** trên tập ứng viên `get_candidates_in_radius(r = 0.524m)`: nếu $\text{IoU} \ge 0,50$, $\Delta d < 52,4\text{ cm}$ và `Decision Margin` $\ge 0,15$ thì gán `AUTO_VERIFIED`, ngược lại gán `PENDING_QC`.
   5. **Hợp nhất Khử trùng lặp Đa góc nhìn (`Multi-View Deduplication`):** Gom cụm các phát hiện thô đa khung hình ngay trong bộ nhớ Python Worker theo khóa `UNIQUE(campaign_id, module_id, fault_class)`, chọn bức ảnh có góc nhìn gần tâm quang học nhất (**nadir nhất** — `MIN(dist_to_image_center_px)`) làm ảnh minh chứng `best_image_pair_id` và giữ `MAX(temp_delta_measured_c)` ghi bản ghi tinh gọn vào `module_inspection_logs`.
   6. Trigger `trg_sync_module_health_after_inspection` tự động đồng bộ trạng thái lỗi nặng nhất lên bảng `solar_modules` (nếu đây là đợt bay mới nhất) và bắn sự kiện qua kênh Redis `pubsub:solargis:campaign_events` $\rightarrow$ SSE đổi màu bản đồ trực tiếp.
@@ -77,10 +77,10 @@
 - **Luồng sự kiện chính:**
   1. Trình duyệt tải luồng Vector Tiles nhị phân (`GET /api/tiles/{plant_id}/{z}/{x}/{y}.mvt`, `< 30 KB/tile`) chồng khít lên lớp nền `PMTiles / XYZ WebP`.
   2. Khi người dùng chuyển sang xem một đợt bay lịch sử (`campaign_id`):
-     - Trình duyệt gọi `map.removeFeatureState({ source: 'solar_modules', sourceLayer: 'solar_modules_layer' })` để xóa sạch "bóng ma trạng thái" cũ.
+     - Trình duyệt gọi `map.removeFeatureState({ source: 'solargis-mvt', sourceLayer: 'solar_modules_layer' })` để xóa sạch "bóng ma trạng thái" cũ.
      - Nạp gói JSON lỗi siêu nhẹ (`GET /api/campaigns/{campaign_id}/fault_states`, `~20 KB`) qua `map.setFeatureState` theo khóa nguyên `mvt_id`.
      - Chuyển biểu thức tô màu sang `["coalesce", ["feature-state", "coa_class"], 1]` (mặc định các tấm không lỗi ở đợt bay lịch sử về `1 = CoA 1 Normal`).
-  3. Khi lọc theo loại lỗi hoặc cấp độ CoA, trình duyệt lọc mảng `matchedMvtIds` trong bộ nhớ và gọi `map.setFilter('solar-modules-fill', ['in', ['id'], ['literal', matchedMvtIds]])` (khắc phục triệt để [MapLibre Issue #6213](https://github.com/maplibre/maplibre-gl-js/issues/6213)).
+  3. Khi lọc theo loại lỗi hoặc cấp độ CoA, trình duyệt lọc mảng `matchedMvtIds` trong bộ nhớ tuyến tính WASM (`Vec<f64>`) và gọi `map.setFilter('modules-coa-fill', ['in', ['id'], ['literal', matchedMvtIds]])` (khắc phục triệt để [MapLibre Issue #6213](https://github.com/maplibre/maplibre-gl-js/issues/6213)).
 
 #### **UC07: Kết xuất Biên bản Bảo trì PDF Chuẩn IEC TS 62446-3 bằng `Typst`**
 - **Tác nhân chính:** `O&M Technician`.
@@ -101,7 +101,7 @@
   *(Ghi chú kiến trúc dữ liệu: Các phát hiện thô từng khung hình trước bước khử trùng lặp đa góc nhìn được gom cụm trực tiếp trong bộ nhớ / tệp Parquet trung gian của Python Worker và chỉ lưu bản ghi tinh gọn cuối cùng vào `module_inspection_logs` nhằm giữ CSDL PostGIS chuẩn 3NF tinh gọn và truy vấn tốc độ cao).*
 - Mã nguồn thực thi SQL khởi tạo tự động trong Docker PostGIS:
   1. [01_schema.sql](../../infra/postgres/init/01_schema.sql): Khởi tạo 7 bảng không gian (`EPSG:32649`), chỉ mục R-Tree `GIST`, khóa nguyên `mvt_id BIGSERIAL` và ràng buộc chuẩn IEC TS 62446-3 (`current_coa_class DEFAULT 1`).
-  2. [02_triggers.sql](../../infra/postgres/init/02_triggers.sql): Trigger `trg_sync_module_health_after_inspection` bắt đủ `INSERT / UPDATE / DELETE`, kiểm tra điều kiện thời gian `v_camp_date = MAX(flight_date)` và tự động hạ về `'NORMAL'` (`CoA 1`) khi lỗi bị xóa hoặc bị bác bỏ (`QC_REJECTED`).
+  2. [02_triggers.sql](../../infra/postgres/init/02_triggers.sql): Bộ **04 Triggers An toàn Thời gian & Hình học** dùng chung hàm `fn_get_latest_valid_campaign_id(plant_id)` (bỏ qua đợt `PENDING`/`FAILED` rỗng nhưng chấp nhận đợt `COMPLETED` 0 lỗi như `TT12`): `trg_sync_solar_module_geom_3857`, `trg_sync_module_health_after_inspection` (bắt đủ `INSERT / UPDATE / DELETE` & tính lại cả `OLD`/`NEW` khi QC sửa mã), `trg_reconcile_plant_after_campaign_delete` (`AFTER DELETE CASCADE` chống Ghost State), và `trg_reconcile_plant_after_campaign_complete` (`AFTER UPDATE OF status` đối soát tấm lành về `NORMAL / CoA 1`).
   3. [03_mvt_funcs.sql](../../infra/postgres/init/03_mvt_funcs.sql): Hàm `get_solar_modules_mvt(z, x, y, plant_id)` sử dụng `ST_AsMVT(..., 'mvt_id')` kèm `mvt_id_prop` và `ST_TileEnvelope(..., margin => 64.0 / 4096.0)`.
   4. [04_seed_and_benchmark.sql](../../infra/postgres/init/04_seed_and_benchmark.sql) & [ingest_gpkg_to_postgis.py](../../infra/postgres/ingest_gpkg_to_postgis.py): Nạp lưới `.gpkg` 4 trang trại và đo kiểm `EXPLAIN ANALYZE` (`ST_AsMVT` vs GeoJSON thô).
 
@@ -160,7 +160,7 @@
 | Tên cột | Kiểu dữ liệu | Ràng buộc & Mặc định | Mô tả nghiệp vụ |
 | :--- | :--- | :--- | :--- |
 | `mvt_id` | `BIGSERIAL` | `UNIQUE NOT NULL`, `BTREE(plant_id, mvt_id)` | Khóa nguyên dương dùng làm Feature ID gốc cho `ST_AsMVT` và `map.setFeatureState`. |
-| `module_id` | `VARCHAR(64)` | `PRIMARY KEY`, `GIN Index (pg_trgm)` | Mã định danh toàn cục từng tấm pin (VD: `tn19_b01_s02_r1_p003`), lập chỉ mục `idx_solar_modules_id_trgm` phục vụ `ILIKE`. |
+| `module_id` | `VARCHAR(64)` | `PRIMARY KEY`, `GIN Index (pg_trgm)` | Mã định danh toàn cục từng tấm pin theo chuẩn `{plant}_block{B}_string{S}_{pin:05d}` (VD: `tn19_block1_string4_00458`), lập chỉ mục `idx_solar_modules_id_trgm` phục vụ `ILIKE`. |
 | `plant_id`, `block_id`, `string_id` | `INT` | `NOT NULL FK -> solar_plants/blocks/strings` | Liên kết phân cấp hành chính & không gian của tấm pin. |
 | `row_id` | `SMALLINT` | `NOT NULL CHECK (row_id BETWEEN 1 AND 6)` | Chỉ số hàng trên bàn giàn (hỗ trợ cả cấu hình 2, 4, 6 hàng). |
 | `pin_index` | `INT` | `NOT NULL CHECK (pin_index > 0)` | Số thứ tự vị trí tấm pin dọc theo trục PCA $\vec{u}$. |
@@ -232,7 +232,7 @@
 - **Sơ đồ Tuần tự (Sequence Diagram):** [04_sequence_diagrams.puml](./04_sequence_diagrams.puml) — Mô tả chi tiết 4 giai đoạn giao tiếp bất đồng bộ:
   1. Tải Vector Tiles động `ST_AsMVT` (`< 30 KB/tile`) ở 60 FPS.
   2. Khởi tạo đợt bay (`POST /api/campaigns`), upload cặp ảnh (`POST /api/campaigns/{id}/upload`), đẩy job qua `queue:solargis:strip_inspection_jobs` và bắn sự kiện realtime qua `pubsub:solargis:campaign_events` $\rightarrow$ SSE về `Leptos WASM`.
-  3. Chuyển đổi xem đợt bay lịch sử sạch 100% không bị "bóng ma trạng thái" qua cầu nối `#[wasm_bindgen]` (`map.removeFeatureState` + gói JSON Delta `~20 KB` khớp `solar_shared` + fallback `1 = CoA 1` + lọc `Vec<i64>` trên bộ nhớ tuyến tính WASM truyền vào `['in', ['id'], ['literal', matchedMvtIds]]`).
+  3. Chuyển đổi xem đợt bay lịch sử sạch 100% không bị "bóng ma trạng thái" qua cầu nối `#[wasm_bindgen]` (`map.removeFeatureState` + gói JSON Delta `~20 KB` khớp `solar_shared` + fallback `1 = CoA 1` + lọc `Vec<f64>` trên bộ nhớ tuyến tính WASM truyền vào `['in', ['id'], ['literal', matchedMvtIds]]`).
   4. Duyệt hậu kiểm QC và kết xuất biên bản bảo trì PDF bằng `Typst` bên trong `tokio::task::spawn_blocking`.
 
 ---
@@ -240,7 +240,7 @@
 ## 5. BƯỚC 5: SƠ ĐỒ KIẾN TRÚC HỆ THỐNG 4 TẦNG (`POLYGLOT HYBRID` & CLEAN ARCHITECTURE — 100% FULL-STACK RUST)
 - **Sơ đồ Kiến trúc Clean Architecture & Triển khai Lai (PlantUML):** [05_clean_architecture.puml](./05_clean_architecture.puml) — Tách biệt rõ 4 tầng độc lập kèm cổng biên bảo mật & phân tầng lưu trữ lai:
   0. **Edge & Reverse Proxy Gateway (`Field GCS` hoặc `VPS .id.vn`):** Tên miền `.id.vn` qua `Cloudflare DNS + SSL/TLS Full (Strict) Origin CA` trỏ về container `NGINX Single-Origin` (phục vụ tĩnh `Leptos WASM` tại `/`, định tuyến `/api/*` sang `solar_backend:8080`, tắt `proxy_buffering` cho luồng `SSE` và loại bỏ mở `CORS` tùy tiện).
-  1. **Presentation Layer (100% Rust WebAssembly + WebGL 60 FPS):** `crates/solar_frontend` (`Leptos CSR/WASM + Trunk`, Fine-Grained Reactive Signals, dùng chung `solar_shared` đạt End-to-End Type Safety) kết nối với `MapLibre GL JS (WebGL)` qua cầu nối mỏng `#[wasm_bindgen]` gồm 4 hàm FFI bậc cao.
+  1. **Presentation Layer (100% Rust WebAssembly + WebGL 60 FPS):** `crates/solar_frontend` (`Leptos CSR/WASM + Trunk`, Fine-Grained Reactive Signals, dùng chung `solar_shared` đạt End-to-End Type Safety) kết nối với `MapLibre GL JS (WebGL)` qua cầu nối mỏng `#[wasm_bindgen]` gồm 4 hàm FFI bản đồ cốt lõi (+ 11 hàm phụ trợ UX SCADA).
   2. **Application Layer (100% Rust Workspace):** `crates/solar_backend` (`Axum + Tokio + SQLx` + MVT Cache theo `plant_id`/`ETag`), `Typst PDF Engine` (`spawn_blocking`) và `crates/solar_shared` (chạy dưới quyền hạn tối thiểu non-root `appuser`).
   3. **Domain AI & Spatial Computing Layer (`linux/amd64`, non-root `worker`):** `Module 1` (`spatial_grid_index`: R-Tree/KD-Tree, PCA Row-Wise, Topological Snapping, Mass-Spring) và `Module 2` (`DJI Thermal SDK`, `YOLO-OBB / ONNX Runtime`, `Strip Anchoring`, `Hungarian`, `Multi-View Deduplication` — tách rời bất đồng bộ khỏi Web Server để không nghẽn luồng bản đồ `< 5 ms`).
   4. **Infrastructure & Hybrid Persistence Layer:** `PostGIS 16-3.4` (`EPSG:32649`, 7 bảng 3NF), `Redis 7` (`ortho_jobs`, `strip_inspection_jobs`, `campaign_events` có xác thực nội bộ), **Local Hot Volume** (chia sẻ ảnh thô `_W.JPG`/`_T.JPG` tốc độ đĩa cho C FFI `libdirp.so`) và **Cloudflare R2 Object Storage (`cdn.<ten-mien>.id.vn`)** (phân phối 4 gói `.pmtiles` qua giao thức `HTTP 206 Range Requests` không phí băng thông Egress).
