@@ -1,5 +1,5 @@
 plant_code,camera_model,rtk_status,flight_alt_m,gsd_thermal_cm_px,pixels_per_cell,iec_5x5_compliant,dual_sensor_match_pct,strip_median_2d_cm,strip_mean_iou,stride1_cf_id_agree_pct,stride1_aisle_intr_pct,notes
-TN19,DJI_ZH20T,RTK Fix (flag=50),31.0,2.756,5.66,True,79.25,9.67,0.774,92.9,2.04,Cảm biến chuẩn chính (f=13.5mm); đạt đầy đủ chuẩn IEC 5x5 px/cell & độ chính xác cao nhất.
+TN19,DJI_ZH20T,RTK Fix (flag=50),31.0,2.756,5.66,True,75.83,9.67,0.774,92.9,2.04,"Cảm biến chuẩn chính (f=13.5mm); đạt đầy đủ chuẩn IEC 5x5 px/cell & độ chính xác cao nhất (khớp riêng tầng 31m = 75.83%, E2E = 78.52%; TB 3 độ cao TN19 = 79.25%)."
 TNDL,DJI_ZH20T,RTK Fix (flag=50),34.0,3.022,5.16,True,73.91,10.78,0.7634,75.83,4.23,Zero-shot ma trận TN19 sang TNDL giữ ổn định cao nhờ cùng quang học ZH20T và RTK Fix.
 TT12,DJI_ZH20T,RTK Fix (Floating PV),39.0,3.467,4.5,False,51.25,12.45,0.6606,73.3,11.63,"ĐMT nổi mặt nước: bão hòa AGC làm tụt AI 2B xuống 6.40% (conf=0.001); ở ngưỡng vận hành conf=0.25, 16-bit Dynamic Ironbow (p20–p99.7) nâng từ 2.48% -> 13.91% (5.61x) & vùng khuyết CAD đẩy PENDING_QC."
 BIM2,DJI_M2EA,Non-RTK (flag=0),30.0,4.0,3.9,False,52.94,9.93,0.7525,81.03,0.94,"Tiêu cự nhiệt ngắn hơn (f=9.0mm -> 3.90 px/cell ở 30m, phải bay <=23.4m mới đạt 5x5); Non-RTK có P95=94.1cm nhưng 4/4 track xung đột bị chặn qua PENDING_QC."

@@ -23,7 +23,9 @@
 
 ---
 
-## 2. Định lượng Spot-Size Effect trên Ma trận Nhiệt độ 16-bit R-JPEG Thật (`DJI Thermal SDK libdirp`, `emissivity=0.85`)
+## 2. Định lượng Spot-Size Effect bằng Mô phỏng Quang học Có kiểm soát (PSF Gaussian + `INTER_AREA`) trên Ma trận Nhiệt độ 16-bit R-JPEG Thật `31m` (`DJI Thermal SDK libdirp`, `emissivity=0.85`)
+
+> *Ghi chú phương pháp luận:* Các mốc `35m`, `42m` và `87m` trong Bảng 2 được tạo bằng **mô phỏng quang học có kiểm soát** (tích chập hàm truyền điểm *PSF Gaussian* kết hợp suy giảm tỷ lệ bảo toàn năng lượng `cv2.INTER_AREA`) trực tiếp từ ma trận nhiệt độ 16-bit thực đo ở **`31m`** trên cùng tập mẫu **`19` điểm `SingleHotSpot` và `28` điểm `Bypass`** nhằm cô lập hoàn toàn hiệu ứng *Spot-Size Effect* khỏi biến thiên nắng/gió giữa các chuyến bay khác giờ. Trong 19 mẫu `SingleHotSpot` gốc ở `31m` không có mẫu nào vượt ngưỡng `> 20°C` (`n_coa3_base = 0`), do đó cột tỷ lệ giữ hạng `CoA 3` ghi `N/A`.
 
 | Độ cao (m) | `px/cell` | Số mẫu `SingleHotSpot` | $\Delta T$ TB (`SingleHotSpot`, °C) | Trung vị / P90 (°C) | Suy giảm vs 31m (%) | Tỷ lệ giữ hạng `CoA 3` (>20°C) | Số mẫu `Bypass` | $\Delta T$ TB (`Bypass`, °C) | Suy giảm `Bypass` vs 31m (%) |
 | :---: | ---: | ---: | ---: | :---: | ---: | ---: | ---: | ---: | ---: |
@@ -38,7 +40,7 @@
 
 | Nhà máy | Cảm biến | Trạng thái RTK | Độ cao (m) | $\text{GSD}_{\text{thermal}}$ (cm/px) | `px/cell` | Đạt `5×5` | Khớp RGB–Nhiệt (%) | `Strip` Median (cm) | `CF-ID Agree` (`stride=1`) | `Aisle-Intr` (%) | Nhận xét kỹ thuật |
 | :--- | :--- | :--- | ---: | ---: | ---: | :---: | ---: | ---: | ---: | ---: | :--- |
-| **TN19** | `DJI_ZH20T` | RTK Fix (flag=50) | 31 | 2.76 | 5.66 | Đạt | 79.25% | 9.67 | 92.90% | 2.04% | Cảm biến chuẩn chính (f=13.5mm); đạt đầy đủ chuẩn IEC 5x5 px/cell & độ chính xác cao nhất. |
+| **TN19** | `DJI_ZH20T` | RTK Fix (flag=50) | 31 | 2.76 | 5.66 | Đạt | 75.83% *(TB 3 tầng: 79.25%)* | 9.67 | 92.90% | 2.04% | Cảm biến chuẩn chính (f=13.5mm); đạt đầy đủ chuẩn IEC 5x5 px/cell & độ chính xác cao nhất (E2E AI2B->AI2A tầng 31m = 78.52%). |
 | **TNDL** | `DJI_ZH20T` | RTK Fix (flag=50) | 34 | 3.02 | 5.16 | Đạt | 73.91% | 10.78 | 75.83% | 4.23% | Zero-shot ma trận TN19 sang TNDL giữ ổn định cao nhờ cùng quang học ZH20T và RTK Fix. |
 | **TT12** | `DJI_ZH20T` | RTK Fix (Floating PV) | 39 | 3.47 | 4.50 | Không | 51.25% | 12.45 | 73.30% | 11.63% | ĐMT nổi mặt nước: bão hòa AGC làm tụt AI 2B xuống 6.40% (conf=0.001); ở ngưỡng vận hành conf=0.25, 16-bit Dynamic Ironbow (p20–p99.7) nâng từ 2.48% -> 13.91% (5.61x) & vùng khuyết CAD đẩy PENDING_QC. |
 | **BIM2** | `DJI_M2EA` | Non-RTK (flag=0) | 30 | 4.00 | 3.90 | Không | 52.94% | 9.93 | 81.03% | 0.94% | Tiêu cự nhiệt ngắn hơn (f=9.0mm -> 3.90 px/cell ở 30m, phải bay <=23.4m mới đạt 5x5); Non-RTK có P95=94.1cm nhưng 4/4 track xung đột bị chặn qua PENDING_QC. |

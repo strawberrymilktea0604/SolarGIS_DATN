@@ -32,7 +32,7 @@
      2. $\text{centroid\_error\_cm} < 52,4\text{ cm}$;
      3. $\text{hungarian\_margin} = C_{2\text{nd}} - C_{1\text{st}} \ge 0,15$;
      4. Khung ảnh vượt cổng `Aisle-Intrusion Rate ≤ 8%` và không bị cờ RTH `PENDING_QC` từ Đầu việc 4.2, đồng thời bức xạ $G_{\text{POA}} \ge 600\text{ W/m}^2$;
-     5. Quỹ đạo lỗi vật lý nhìn thấy trên $\ge 2$ khung liên tiếp đồng thuận về cùng 1 `module_id` (nếu xảy ra xung đột `CROSS_FRAME_ID_CONFLICT` $\rightarrow$ gộp về mã thắng đa số và ép `PENDING_QC`).
+     5. Quỹ đạo lỗi vật lý nhìn thấy trên $\ge 2$ khung liên tiếp đồng thuận về cùng 1 `module_id` ở chế độ bay tiêu chuẩn (cấu hình mặc định trong code `min_observations_for_auto_verify = 1` cho phép linh hoạt với dải ngắn/biên; nếu xảy ra xung đột `CROSS_FRAME_ID_CONFLICT` $\rightarrow$ gộp về mã thắng đa số và ép `PENDING_QC`). *(Lưu ý đọc đúng mẫu số: `81,48%` là độ chính xác trên nhóm `AUTO_VERIFIED` (`22/27`), `13/40` chuyển `PENDING_QC`, còn Top-1 tổng thể trên toàn bộ `N = 40` là `60%`; ở phần `5.2B`, CSV đo trực tiếp trên `ONNX CPU FP32/INT8`, còn mốc `~12,6 ms/cặp` GPU là ước lượng cộng lý thuyết từ PyTorch L4).*
 3. **Bước 3 — Hợp nhất Khử Trùng lặp Đa Góc nhìn (`multiview_agg.py`) & Trigger PostGIS An toàn Thời gian:**
    - Gom nhóm toàn bộ quan sát theo khóa duy nhất `UNIQUE (campaign_id, module_id, fault_class)`:
      - Chọn bức ảnh **gần tâm quang học nadir nhất** (`MIN(dist_to_image_center_px)`) làm `best_image_pair_id` và ảnh cắt minh chứng RGB/Nhiệt.

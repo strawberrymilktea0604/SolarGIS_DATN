@@ -1,5 +1,5 @@
 {
-  "weights_path": "data/artifacts/ai1_ortho_obb_best.pt",
+  "weights_path": "data/artifacts/weights/module1/ai1_ortho_obb_best.pt",
   "weights_exists": true,
   "weights_size_mb": 18.94,
   "selected_architecture": "YOLO11s-OBB (Pretrained Backbone + SeamlineShift & ElasticTransform)",
