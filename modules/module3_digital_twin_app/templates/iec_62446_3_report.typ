@@ -8,9 +8,39 @@
 #let camp = data.campaign
 #let summary = data.summary
 
+// Chèn khoảng trắng độ rộng 0 sau các ký tự phân tách để Typst tự xuống dòng gọn trong ô, chống tràn cột
+#let wrap_token(s) = {
+  str(s)
+    .replace("_", "_\u{200B}")
+    .replace("(", "(\u{200B}")
+    .replace(")", ")\u{200B}")
+    .replace(",", ",\u{200B}")
+    .replace(";", ";\u{200B}")
+    .replace("|", "|\u{200B}")
+    .replace("/", "/\u{200B}")
+}
+
+// Định dạng số thực cố định 2 chữ số thập phân (tránh +10 thay vì +10.00)
+#let fmt2(v) = {
+  let n = calc.round(float(v), digits: 2)
+  let neg = n < 0
+  let a = calc.abs(n)
+  let whole = int(calc.floor(a))
+  let frac = int(calc.round((a - whole) * 100))
+  let w = if frac >= 100 { whole + 1 } else { whole }
+  let f = if frac >= 100 { 0 } else { frac }
+  let f_str = if f < 10 { "0" + str(f) } else { str(f) }
+  (if neg { "-" } else { "" }) + str(w) + "." + f_str
+}
+
+#let fmt_signed2(v) = {
+  let n = calc.round(float(v), digits: 2)
+  (if n >= 0 { "+" } else { "" }) + fmt2(n)
+}
+
 #set page(
   paper: "a4",
-  margin: (x: 1.5cm, y: 1.8cm),
+  margin: (x: 1.15cm, y: 1.55cm),
   header: align(right)[
     #text(size: 8.5pt, fill: luma(100))[
       *SOLARGIS DIGITAL TWIN* — #plant.plant_code · Biên bản Kiểm định Nhiệt IEC TS 62446-3:2017
@@ -101,30 +131,30 @@
   ]
 ] else [
   #table(
-    columns: (24pt, 1.35fr, 0.9fr, 0.65fr, 0.7fr, 0.85fr, 0.95fr, 1fr),
-    inset: 4.5pt,
+    columns: (22pt, 1.55fr, 0.92fr, 0.62fr, 0.72fr, 0.74fr, 0.78fr, 1.47fr),
+    inset: (x: 3.5pt, y: 4pt),
     stroke: 0.45pt + luma(185),
     align: (center, left, left, center, right, right, center, left),
     fill: (_, row) => if row == 0 { rgb("#0f172a") } else if calc.odd(row) { rgb("#f8fafc") } else { none },
     table.header(
-      text(fill: white, weight: "bold", size: 8pt)[STT],
-      text(fill: white, weight: "bold", size: 8pt)[Module ID / Vị trí],
-      text(fill: white, weight: "bold", size: 8pt)[Hình thái lỗi],
-      text(fill: white, weight: "bold", size: 8pt)[CoA / O&M],
-      text(fill: white, weight: "bold", size: 8pt)[Tmax/Tref],
-      text(fill: white, weight: "bold", size: 8pt)[ΔT đo / 1k],
-      text(fill: white, weight: "bold", size: 8pt)[IoU / Margin],
-      text(fill: white, weight: "bold", size: 8pt)[Trạng thái QC],
+      text(fill: white, weight: "bold", size: 7.5pt)[STT],
+      text(fill: white, weight: "bold", size: 7.5pt)[Module ID / Vị trí],
+      text(fill: white, weight: "bold", size: 7.5pt)[Hình thái lỗi],
+      text(fill: white, weight: "bold", size: 7.5pt)[CoA / O&M],
+      text(fill: white, weight: "bold", size: 7.5pt)[Tmax / Tref (°C)],
+      text(fill: white, weight: "bold", size: 7.5pt)[ΔT đo / 1k (°C)],
+      text(fill: white, weight: "bold", size: 7.5pt)[IoU / Margin],
+      text(fill: white, weight: "bold", size: 7.5pt)[Trạng thái QC],
     ),
     ..data.faults.enumerate().map(((idx, r)) => (
-      text(size: 8pt)[#(idx + 1)],
-      text(size: 7.5pt)[#text(font: ("DejaVu Sans Mono", "DejaVu Sans"), weight: "bold")[#r.module_id] \ #r.block_code · #r.string_code (R#r.row_id P#r.pin_index)],
-      text(size: 8pt)[#r.fault_class],
-      text(size: 8pt, weight: "bold", fill: if r.iec_coa_class == 3 { rgb("#be123c") } else { rgb("#b45309") })[CoA #r.iec_coa_class \ #r.om_priority],
-      text(size: 8pt)[#r.temp_max_c / #r.temp_median_ref_c °C],
-      text(size: 8pt)[+#r.temp_delta_measured_c \ +#r.temp_delta_norm_1000wm2_c °C],
-      text(size: 7.5pt)[IoU #r.spatial_iou_label \ M #r.hungarian_margin_label],
-      text(size: 7.5pt)[#r.qc_status #if r.reviewer_note != "" [\ #text(fill: luma(80))[#r.reviewer_note]]],
+      text(size: 7.5pt)[#(idx + 1)],
+      text(size: 7pt)[#text(font: ("DejaVu Sans Mono", "DejaVu Sans"), weight: "bold", size: 6.8pt)[#wrap_token(r.module_id)] \ #text(fill: luma(60))[#r.block_code · #r.string_code (R#r.row_id P#r.pin_index)]],
+      text(size: 7.5pt)[#wrap_token(r.fault_class)],
+      text(size: 7.5pt, weight: "bold", fill: if r.iec_coa_class == 3 { rgb("#be123c") } else { rgb("#b45309") })[CoA #r.iec_coa_class \ #r.om_priority],
+      text(size: 7.5pt)[#fmt2(r.temp_max_c) \ #text(fill: luma(80))[#fmt2(r.temp_median_ref_c)]],
+      text(size: 7.5pt)[#fmt_signed2(r.temp_delta_measured_c) \ #text(weight: "bold")[#fmt_signed2(r.temp_delta_norm_1000wm2_c)]],
+      text(size: 7pt)[IoU #r.spatial_iou_label \ M #r.hungarian_margin_label],
+      text(size: 6.8pt)[#text(weight: "bold")[#r.qc_status]#if r.reviewer_note != "" [\ #text(fill: luma(75), size: 6.5pt)[#wrap_token(r.reviewer_note)]]],
     )).flatten()
   )
 ]
@@ -138,13 +168,13 @@
     column-gutter: 10pt,
     row-gutter: 8pt,
     ..data.evidence_crops.map((ev) => rect(width: 100%, inset: 6pt, stroke: 0.5pt + luma(180))[
-      #text(size: 8pt, weight: "bold")[#ev.module_id — CoA #ev.iec_coa_class (#ev.fault_class, +#ev.temp_delta_norm_1000wm2_c °C)]
+      #text(size: 7.5pt, weight: "bold")[#ev.module_id — CoA #ev.iec_coa_class (#ev.fault_class, #fmt_signed2(ev.temp_delta_norm_1000wm2_c) °C)]
       #v(3pt)
       #grid(
         columns: (1fr, 1fr),
         column-gutter: 4pt,
-        if ev.crop_thermal_rel != "" { image(ev.crop_thermal_rel, width: 100%) } else { rect(width: 100%, height: 60pt, stroke: 0.4pt + luma(200))[#align(center + horizon)[#text(size: 7.5pt)[Không có ảnh nhiệt]]] },
-        if ev.crop_rgb_rel != "" { image(ev.crop_rgb_rel, width: 100%) } else { rect(width: 100%, height: 60pt, stroke: 0.4pt + luma(200))[#align(center + horizon)[#text(size: 7.5pt)[Không có ảnh RGB]]] },
+        if ev.crop_thermal_rel != "" { align(center)[#image(ev.crop_thermal_rel, width: 100%, height: 4.8cm, fit: "contain")] } else { rect(width: 100%, height: 4.8cm, stroke: 0.4pt + luma(200))[#align(center + horizon)[#text(size: 7.5pt)[Không có ảnh nhiệt]]] },
+        if ev.crop_rgb_rel != "" { align(center)[#image(ev.crop_rgb_rel, width: 100%, height: 4.8cm, fit: "contain")] } else { rect(width: 100%, height: 4.8cm, stroke: 0.4pt + luma(200))[#align(center + horizon)[#text(size: 7.5pt)[Không có ảnh RGB]]] },
       )
     ])
   )

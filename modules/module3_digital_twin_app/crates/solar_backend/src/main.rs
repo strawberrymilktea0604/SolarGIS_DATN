@@ -3,11 +3,12 @@
 //! phát luồng thời gian thực SSE từ Redis Pub/Sub, duyệt QC & xuất PDF bằng Typst.
 
 use axum::{
-    extract::{DefaultBodyLimit, Multipart, Path, Query, State},
+    extract::{DefaultBodyLimit, Multipart, Path, Query, Request, State},
     http::{header, HeaderMap, HeaderValue, Method, StatusCode},
+    middleware::{self, Next},
     response::{
         sse::{Event, KeepAlive, Sse},
-        IntoResponse,
+        IntoResponse, Response,
     },
     routing::{delete, get, patch, post},
     Json, Router,
@@ -324,26 +325,30 @@ async fn main() -> anyhow::Result<()> {
     let _ = tokio::fs::create_dir_all(&crops_dir).await;
     tracing::info!("Serving static Nadir fault crops from '{}' at /data/crops", crops_dir.display());
 
+    let mutating_routes = Router::new()
+        .route("/api/plants/:plant_key/campaigns/empty", delete(delete_empty_campaigns))
+        .route("/api/campaigns", post(create_campaign))
+        .route("/api/campaigns/:campaign_id/upload", post(upload_campaign_images))
+        .route("/api/campaigns/mock_run_10pairs", post(trigger_mock_run_10pairs))
+        .route("/api/inspections/:log_id/qc", patch(patch_inspection_qc))
+        .layer(middleware::from_fn(require_api_key_for_mutating));
+
     let app = Router::new()
         .route("/api/health", get(health_check))
         .route("/api/metrics", get(get_metrics))
         .route("/api/plants", get(list_plants))
         .route("/api/plants/:plant_key/campaigns", get(list_plant_campaigns))
-        .route("/api/plants/:plant_key/campaigns/empty", delete(delete_empty_campaigns))
         .route("/api/plants/:plant_key/blocks_summary", get(get_blocks_summary))
         .route("/api/plants/:plant_key/sample_fault_mvt_ids", get(get_sample_fault_mvt_ids))
         .route("/api/tiles/:plant_key/:z/:x/:y_mvt", get(get_mvt_tile))
-        .route("/api/campaigns", post(create_campaign))
-        .route("/api/campaigns/:campaign_id/upload", post(upload_campaign_images))
-        .route("/api/campaigns/mock_run_10pairs", post(trigger_mock_run_10pairs))
         .route("/api/campaigns/:campaign_id/fault_states", get(get_campaign_fault_states))
         .route("/api/campaigns/:campaign_id/qc_queue", get(get_campaign_qc_queue))
         .route("/api/modules/search", get(search_modules))
         .route("/api/modules/:module_id/detail", get(get_module_detail))
         .route("/api/events/stream", get(sse_campaign_events))
-        .route("/api/inspections/:log_id/qc", patch(patch_inspection_qc))
         .route("/api/campaigns/:campaign_id/report.pdf", post(export_campaign_report_pdf))
         .route("/api/campaigns/:campaign_id/report.csv", get(export_campaign_report_csv))
+        .merge(mutating_routes)
         .nest_service("/tiles", ServeDir::new(tiles_dir))
         .nest_service("/data/crops", ServeDir::new(crops_dir))
         .layer(DefaultBodyLimit::max(512 * 1024 * 1024))
@@ -364,6 +369,42 @@ async fn main() -> anyhow::Result<()> {
 
     tracing::info!("SolarGIS Rust Axum Backend stopped cleanly.");
     Ok(())
+}
+
+fn verify_mutating_api_key(headers: &HeaderMap, expected_key: &str) -> bool {
+    if expected_key.is_empty() {
+        return true;
+    }
+    if let Some(auth_val) = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()) {
+        if let Some(token) = auth_val.strip_prefix("Bearer ").or_else(|| auth_val.strip_prefix("bearer ")) {
+            if token.trim() == expected_key {
+                return true;
+            }
+        }
+    }
+    if let Some(api_key_val) = headers.get("x-api-key").and_then(|v| v.to_str().ok()) {
+        if api_key_val.trim() == expected_key {
+            return true;
+        }
+    }
+    false
+}
+
+/// Bảo vệ các API ghi/xóa (POST/PATCH/DELETE) bằng `SOLARGIS_API_KEY` khi triển khai công cộng (.id.vn).
+/// Khi `SOLARGIS_API_KEY` để trống (dev nội bộ / CI), cho qua để bảo toàn tương thích ngược.
+async fn require_api_key_for_mutating(req: Request, next: Next) -> Response {
+    let expected = std::env::var("SOLARGIS_API_KEY").unwrap_or_default();
+    let expected = expected.trim();
+    if !verify_mutating_api_key(req.headers(), expected) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({
+                "error": "Unauthorized: thiếu hoặc sai khóa xác thực (Authorization: Bearer <key> hoặc X-API-Key)."
+            })),
+        )
+            .into_response();
+    }
+    next.run(req).await
 }
 
 async fn shutdown_signal() {
@@ -403,6 +444,7 @@ fn build_cors_layer() -> CorsLayer {
                 header::ACCEPT,
                 header::RANGE,
                 header::IF_NONE_MATCH,
+                header::HeaderName::from_static("x-api-key"),
             ])
             .expose_headers([
                 header::CONTENT_RANGE,
@@ -1565,7 +1607,8 @@ async fn parse_upload_multipart(
             Ok(None) => break,
             Err(e) => {
                 cleanup_saved_upload_files(&written_paths).await;
-                return Err(format!("Lỗi đọc luồng multipart upload: {}", e));
+                tracing::warn!("parse_upload_multipart stream error: {}", e);
+                return Err("Lỗi đọc luồng multipart upload. Vui lòng kiểm tra kết nối và thử lại.".to_string());
             }
         };
         let field_name = field.name().unwrap_or("").to_string();
@@ -1577,7 +1620,13 @@ async fn parse_upload_multipart(
                     Ok(res) => res,
                     Err(reason) => {
                         cleanup_saved_upload_files(&written_paths).await;
-                        return Err(format!("Tệp '{}' không hợp lệ: {}", safe_name, reason));
+                        tracing::warn!("parse_upload_multipart rejected file '{}': {}", safe_name, reason);
+                        let client_msg = if reason.contains("JPEG") || reason.contains("rỗng") || reason.contains("giới hạn") {
+                            format!("Tệp '{}' không hợp lệ: {}", safe_name, reason)
+                        } else {
+                            format!("Không thể lưu tệp '{}' lên máy chủ.", safe_name)
+                        };
+                        return Err(client_msg);
                     }
                 };
 
@@ -2512,7 +2561,13 @@ async fn patch_inspection_qc(
             COALESCE(top_log.iec_coa_class, 1::SMALLINT) AS eff_coa_class,
             COALESCE(top_log.fault_class, 'NORMAL') AS eff_fault_class,
             COALESCE(top_log.om_priority, 'LOW') AS eff_om_priority,
-            COALESCE(top_log.qc_status, $3) AS eff_qc_status
+            COALESCE(
+                top_log.qc_status,
+                CASE
+                    WHEN m.module_id = $4 AND $4 <> $5 THEN 'AUTO_VERIFIED'
+                    ELSE $3
+                END
+            ) AS eff_qc_status
         FROM solar_modules m
         LEFT JOIN LATERAL (
             SELECT l.iec_coa_class, l.fault_class, l.om_priority, l.qc_status
@@ -2536,6 +2591,8 @@ async fn patch_inspection_qc(
     .bind(&affected_ids)
     .bind(campaign_id)
     .bind(&qc_status_str)
+    .bind(&old_module_id)
+    .bind(&new_module_id)
     .fetch_all(&state.db_pool)
     .await
     .unwrap_or_default();
@@ -2998,7 +3055,13 @@ async fn export_campaign_report_pdf(
             pdf_bytes,
         )
             .into_response(),
-        Ok(Err(e)) => AppError::ServiceUnavailable(e).into_response(),
+        Ok(Err(e)) => {
+            tracing::error!("export_campaign_report_pdf typst error: {}", e);
+            AppError::ServiceUnavailable(
+                "Không thể kết xuất báo cáo PDF lúc này. Vui lòng thử lại sau.".to_string(),
+            )
+            .into_response()
+        }
         Err(e) => AppError::internal("export_campaign_report_pdf spawn_blocking", e).into_response(),
     }
 }
@@ -3108,5 +3171,19 @@ mod tests {
         assert!(!body_str.contains("secret_table"));
         assert!(!body_str.contains("sqlx"));
         assert!(body_str.contains("Lỗi hệ thống nội bộ"));
+    }
+
+    #[test]
+    fn mutating_api_key_verification_works() {
+        let mut h = HeaderMap::new();
+        assert!(verify_mutating_api_key(&h, ""));
+        assert!(!verify_mutating_api_key(&h, "secret-key-123"));
+        h.insert(header::AUTHORIZATION, HeaderValue::from_static("Bearer secret-key-123"));
+        assert!(verify_mutating_api_key(&h, "secret-key-123"));
+        assert!(!verify_mutating_api_key(&h, "wrong-key"));
+
+        let mut h2 = HeaderMap::new();
+        h2.insert("x-api-key", HeaderValue::from_static("secret-key-123"));
+        assert!(verify_mutating_api_key(&h2, "secret-key-123"));
     }
 }

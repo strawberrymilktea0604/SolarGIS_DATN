@@ -526,12 +526,14 @@ AFTER INSERT OR UPDATE OR DELETE ON module_inspection_logs
 FOR EACH ROW EXECUTE FUNCTION fn_sync_module_health_after_inspection();
 ```
 
+> *Ghi chú đồng bộ hậu-Task 6.0 (`Pre-M2 Hardening`):* Bản triển khai hiện hành trong [01_schema.sql](../infra/postgres/init/01_schema.sql) và [02_triggers.sql](../infra/postgres/init/02_triggers.sql) bổ sung cột hình học chiếu sẵn `solar_modules.geom_3857` (chỉ mục GIST) cùng 2 chỉ mục `GIN pg_trgm` tìm kiếm nhanh (`idx_solar_modules_id_trgm`, `idx_solar_blocks_code_trgm`) và 4 trigger đồng bộ toàn diện (`trg_sync_solar_module_geom_3857`, `trg_sync_module_health_after_inspection`, `trg_reconcile_plant_after_campaign_complete`, `trg_reconcile_plant_after_campaign_delete`) nhằm bảo đảm `0%` Ghost State cả khi hoàn tất đợt bay 0 lỗi hoặc xóa `ON DELETE CASCADE`.
+
 ---
 
 ## 6. HỢP ĐỒNG REST API & CẦU NỐI WASM-BINDGEN MAPLIBRE GL JS (`Rust Axum` $\leftrightarrow$ `solar_shared` $\leftrightarrow$ `Rust Leptos WASM`)
 
 ### 6.1. Các Endpoint bắt buộc trên Rust Axum (`crates/solar_backend`)
-*(Toàn bộ Request/Response DTO được định nghĩa duy nhất 1 lần tại `crates/solar_shared` và import trực tiếp vào cả `solar_backend` lẫn `solar_frontend` biên dịch `wasm32-unknown-unknown`).*
+*(Các kiểu Enum & DTO lõi liên-module như `ThermalFaultClass`, `IecCoaClass`, `OmPriority`, `QcStatus`, `QcReviewRequest`, `CampaignFaultStatesResponse` được định nghĩa duy nhất tại `crates/solar_shared` và import trực tiếp vào cả `solar_backend` lẫn `solar_frontend` biên dịch `wasm32-unknown-unknown`. Trên môi trường triển khai công cộng `.id.vn`, các route ghi/xóa `POST/PATCH/DELETE` được bảo vệ bằng khóa `SOLARGIS_API_KEY` qua `Authorization: Bearer <key>` hoặc `X-API-Key`.)*
 
 1. **`GET /api/tiles/{plant_id}/{z}/{x}/{y}.mvt`** *(Gọi hàm PostGIS `get_solar_modules_mvt(z, x, y, plant_id)` tại `03_mvt_funcs.sql`)*
    - Header trả về: `Content-Type: application/vnd.mapbox-vector-tile`, `Cache-Control: public, max-age=0, must-revalidate`, `ETag`.
@@ -588,7 +590,13 @@ extern "C" {
     );
     pub fn apply_campaign_fault_states(is_latest: bool, faults: JsValue);
     pub fn apply_coa_or_fault_filter(matched_mvt_ids: &[f64], show_all: bool);
-    pub fn upsert_single_module_state(mvt_id: f64, coa_class: i16, fault_class: &str, om_priority: &str);
+    pub fn upsert_single_module_state(
+        mvt_id: f64,
+        coa_class: i16,
+        fault_class: &str,
+        om_priority: &str,
+        qc_status: &str,
+    );
 }
 
 // 1. Khi đổi đợt bay (Campaign Switcher trong Leptos Effect):
@@ -628,7 +636,7 @@ export function apply_campaign_fault_states(isLatest, faults) {
     ? ["coalesce", ["feature-state", "coa_class"], ["get", "current_coa_class"]]
     : ["coalesce", ["feature-state", "coa_class"], 1];
 
-  map.setPaintProperty("solar-modules-fill", "fill-color", [
+  map.setPaintProperty("modules-coa-fill", "fill-color", [
     "match", activeCoaExpr,
     3, "#ef4444", // CoA 3 - Đỏ
     2, "#f59e0b", // CoA 2 - Vàng cam
@@ -638,9 +646,9 @@ export function apply_campaign_fault_states(isLatest, faults) {
 
 export function apply_coa_or_fault_filter(matchedMvtIds, showAll) {
   if (showAll) {
-    map.setFilter("solar-modules-fill", null);
+    map.setFilter("modules-coa-fill", null);
   } else {
-    map.setFilter("solar-modules-fill", ["in", ["id"], ["literal", Array.from(matchedMvtIds)]]);
+    map.setFilter("modules-coa-fill", ["in", ["id"], ["literal", Array.from(matchedMvtIds)]]);
   }
 }
 ```
@@ -679,7 +687,7 @@ pmtiles convert ./tn19_ortho.mbtiles ./tn19_ortho.pmtiles
 - **Lưu trữ Lai (`Local Hot Volume` + `Cloudflare R2 Object Storage`):**
   - Ảnh bay thô `_W.JPG` & `_T.JPG` giữ trên shared volume cục bộ (`/app/data/uploads/...`) để `libdirp.so` giải mã trực tiếp tốc độ đĩa.
   - 04 tệp `.pmtiles` (`77,82 MB`) lưu trên bucket **Cloudflare R2** gắn tên miền phụ `https://cdn.<ten-mien>.id.vn` (bật CORS `AllowedMethods: ["GET", "HEAD"]`, `AllowedHeaders: ["Range", "If-None-Match"]`, `ExposeHeaders: ["Content-Range", "Content-Length", "ETag", "Accept-Ranges"]`) — tương thích sẵn với hàm `buildPmtilesUrl` trong `maplibre_bridge.js`.
-- **Cổng CI/CD Tự động (`GitHub Actions -> ghcr.io -> VPS`):** Mọi bản phát hành bắt buộc vượt qua `cargo test`, `cargo check --target wasm32-unknown-unknown` và `pytest` trước khi đóng gói image gắn nhãn `git SHA` đẩy lên `ghcr.io`; máy chủ VPS đặt sẵn `.env` ngoài Git và chỉ thực thi `docker compose pull && docker compose up -d`.
+- **Cổng CI/CD Tự động (`GitHub Actions -> ghcr.io -> VPS`):** Mọi bản phát hành bắt buộc vượt qua `cargo test`, `cargo check -p solar_frontend --target wasm32-unknown-unknown` và `pytest` trước khi đóng gói image gắn nhãn `git SHA` đẩy lên `ghcr.io`; máy chủ VPS đặt sẵn `.env` ngoài Git và chỉ thực thi `docker compose pull && docker compose up -d`.
 
 ---
 

@@ -49,6 +49,7 @@ fn apply_qc_affected_modules(signals: AppSignals, affected: &[AffectedModuleStat
             aff.iec_coa_class,
             &aff.fault_class,
             &aff.om_priority,
+            &aff.qc_status,
         );
     }
 

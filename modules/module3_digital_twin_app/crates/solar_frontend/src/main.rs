@@ -152,7 +152,14 @@ fn handle_sse_campaign_event(ev: web_sys::MessageEvent, signals: AppSignals) {
     for item in &evt.updated_modules {
         let fault_s = format!("{:?}", item.fault_class);
         let prio_s = format!("{:?}", item.om_priority);
-        upsert_single_module_state(item.mvt_id as f64, item.iec_coa_class, &fault_s, &prio_s);
+        let qc_s = item.qc_status.as_str();
+        upsert_single_module_state(
+            item.mvt_id as f64,
+            item.iec_coa_class,
+            &fault_s,
+            &prio_s,
+            qc_s,
+        );
     }
 
     signals.fault_cache.update(|cache| {
@@ -418,6 +425,9 @@ fn SolarDigitalTwinApp() -> impl IntoView {
             .map(|(_, u)| u)
             .unwrap_or_else(|| preset.pmtiles_url.to_string());
 
+        let next_epoch = signals.campaign_request_epoch.get_untracked().wrapping_add(1);
+        signals.campaign_request_epoch.set(next_epoch);
+        signals.campaigns.set(Vec::new());
         signals.selected_module.set(None);
         signals.selected_campaign_id.set(None);
         signals.is_latest_campaign.set(true);

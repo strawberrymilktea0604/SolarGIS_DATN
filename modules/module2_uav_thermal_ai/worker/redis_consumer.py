@@ -651,11 +651,12 @@ class RealAIStripPipeline:
                 env=t_env,
                 allow_physics_fallback=allow_fallback,
             )
-            if isinstance(meta, dict) and meta.get("decoder_mode") not in (None, "dji_dirp_native", "native"):
+            backend_name = meta.get("decoder_backend") if isinstance(meta, dict) else None
+            if backend_name not in (None, "dji_dirp_native", "native"):
                 logger.error(
                     "CẢNH BÁO: Ảnh %s đang dùng chế độ mô phỏng nhiệt (%s) thay vì libdirp gốc!",
                     thermal_path,
-                    meta.get("decoder_mode"),
+                    backend_name,
                 )
             return temp_map_c
         except Exception as exc:
@@ -1327,16 +1328,18 @@ def process_strip_job(
                 records=agg_summary.records,
                 replace_observation_count=False,
                 commit=True,
+                campaign_id=campaign_id,
             )
             if is_final_strip:
-                reconciled = reconcile_latest_campaign_solar_modules(active_conn, campaign_id, commit=True)
+                # Trigger trg_reconcile_plant_after_campaign_complete (02_triggers.sql)
+                # tự động đối soát toàn trạm ngay khi status chuyển sang 'COMPLETED' (tránh reconcile kép).
                 with active_conn.cursor() as cur:
                     cur.execute(
                         "UPDATE flight_campaigns SET status = 'COMPLETED' WHERE id = %s",
                         (campaign_id,),
                     )
                 active_conn.commit()
-                logger.info("Hoàn tất chiến dịch %s | đối soát reset %d tấm lành về NORMAL/CoA 1.", campaign_id, reconciled)
+                logger.info("Hoàn tất chiến dịch %s (trigger PostGIS đã tự động đối soát toàn trạm).", campaign_id)
             return upd_mods, latest_flag
 
         if conn is not None:

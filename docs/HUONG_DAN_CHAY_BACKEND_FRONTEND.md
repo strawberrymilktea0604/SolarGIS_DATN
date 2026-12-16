@@ -245,7 +245,7 @@ Sau khi hoàn tất đợt gia cố `Pre-M2 Hardening` và kết xuất PDF `Typ
    - **Cấu hình NGINX Single-Origin & SSL/TLS `Full (Strict)`:**
      - Chuyển Nameserver tên miền `.id.vn` sang **Cloudflare DNS**, tạo chứng chỉ **Cloudflare Origin CA (15 năm)** gắn vào NGINX trên VPS Ubuntu `x86_64` (`>= 4GB RAM + 4GB Swap`).
      - Đặt `client_max_body_size 100M;` (giao diện chia lô upload `5–8 cặp ảnh/request` `< 50 MB` dưới trần `100 MB` của Cloudflare Proxy) và tắt bộ đệm cho luồng SSE tại `location /api/events/stream` (`proxy_buffering off; proxy_cache off; proxy_read_timeout 3600s;`).
-   - **Tự động hóa CI/CD (`GitHub Actions -> ghcr.io -> VPS`):** Pipeline [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) bắt buộc vượt qua `cargo test`, `cargo check --target wasm32-unknown-unknown` và `pytest` trước khi đẩy image gắn nhãn `git SHA` lên `ghcr.io`; trên VPS đặt sẵn tệp `.env` riêng ngoài Git và cập nhật bằng `docker compose pull && docker compose up -d` (không biên dịch Rust/WASM trực tiếp trên VPS).
+   - **Tự động hóa CI/CD (`GitHub Actions -> ghcr.io -> VPS`):** Pipeline [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) bắt buộc vượt qua `cargo test`, `cargo check -p solar_frontend --target wasm32-unknown-unknown` và `pytest` trước khi đẩy image gắn nhãn `git SHA` lên `ghcr.io`; trên VPS đặt sẵn tệp `.env` riêng ngoài Git và cập nhật bằng `docker compose pull && docker compose up -d` (không biên dịch Rust/WASM trực tiếp trên VPS).
 
 
 ### Bước 6.3: Lệnh Triển khai Thực tế trên VPS Ubuntu (`docker-compose.prod.yml` + `prod_ssl.conf`)

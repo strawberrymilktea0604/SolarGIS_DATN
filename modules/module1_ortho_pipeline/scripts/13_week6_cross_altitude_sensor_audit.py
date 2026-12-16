@@ -190,12 +190,11 @@ def build_cross_altitude_matrix() -> pd.DataFrame:
         "TT12_GSD1_T1": "HardAGC_39M_TT12",
         "TN19_42M_T1": "Altitude_42M",
         "BIM2_20M": "LowAlt_20M_BIM2_M2EA",
-        "BIM2_GSD3_T1_30M": "LowAlt_20M_BIM2_M2EA",
+        # BIM2_GSD3_T1_30M chưa có tập nhãn AI 2B/AI 2A riêng -> không copy proxy từ 20m / ZH20T 31m
     }
     strip_to_ai2a_prefix = {
         "TN19_31M_T1": "Tier_31m_Real",
         "TNDL_GSD3_T1_30M": "Tier_31m_Real",
-        "BIM2_GSD3_T1_30M": "Tier_31m_Real",
         "TNDL_GSD3_T2_35M": "Tier_35m_Real",
         "TN19_35M_T1": "Tier_35m_Real",
         "TN19_42M_T1": "Tier_42m_GSD_Scaled",

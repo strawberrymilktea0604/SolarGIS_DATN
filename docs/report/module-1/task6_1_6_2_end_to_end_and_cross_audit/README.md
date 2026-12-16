@@ -9,7 +9,7 @@
    - **Tầng 2 (Module 2 — Chẩn đoán Nhiệt chuẩn Phụ lục A.1 IEC TS 62446-3):** Dải khuyến nghị **`31m – 35m`** cho `ZH20T` (`5.66 → 5.02 px/cell ≥ 5×5`) và **`≤ 23.4m`** (`20m` thực địa: `5.81 px/cell`) cho `M2EA`, tránh suy giảm *Spot-Size Effect* ở `39m – 42m`.
 3. **Tổng quát hóa Đa Cảm biến & Phân tích Ca lỗi (`Đầu việc 6.2B`):**
    - Xuyên qua 4 nhà máy (`DJI_ZH20T 87m` vs `DJI_P1 100m`), độ phủ khớp `module_id` toàn trạm đạt trung bình **`99.64%`** (`BIM2` cảm biến `DJI_P1` đạt **`99.89%`**).
-   - Trên `137` mảnh `Test` độc lập (`24,270` hộp GT), **`70.67%` lỗi bỏ sót (`600/849`)** đến từ vùng méo `Seamline` và **`69.46%` hộp `FP` (`2,627/3,782`)** là mảnh cắt rìa ô `1024×1024`. Tầng cứu hộ hình học (`Overlap 20% + PCA + Topological Snapping`) giảm **`90.05%`** tỷ lệ khuyết lưới (`3.50% → 0.35%`) và lọc sạch **`104,683`** hộp nhiễu ngoài lưới/AOI.
+   - Trên `137` mảnh `Test` độc lập (`24,270` hộp GT), **`70.67%` lỗi bỏ sót (`600/849`)** đến từ vùng méo `Seamline` và **`69.46%` hộp `FP` (`2,627/3,782`)** là mảnh cắt rìa ô `1024×1024`. Khi ghép trượt toàn trạm (`Overlap 20% + PCA + Topological Snapping`), tỷ lệ khuyết lưới toàn trạm (`508/145,979 = 0.35%`) thấp hơn **`90.05%`** so với tỷ lệ bỏ sót trên 1 mảnh `Test` đơn lẻ (`849/24,270 = 3.50%`), đồng thời lọc sạch **`104,683`** hộp nhiễu ngoài lưới/AOI *(lưu ý mẫu số khác nhau: `3.50%` tính trên `137` mảnh `Test` đơn lẻ, còn `0.35%` tính trên độ phủ toàn trạm `145,979` tấm sau đa lượt trượt cửa sổ)*.
 
 ---
 
@@ -19,7 +19,7 @@
 | Dải bay / Tầng | Cảm biến | AGL TB | `GSD_T` (cm/px) | `px/cell` (`15.6cm`) | Chuẩn `5×5` IEC | Năng suất (`ha/giờ`) | `RGB OBB mAP@50` | `AI 2B mAP@50` | `ΔT IEC (°C)` |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | `BIM2_20M` | `DJI_M2EA` | `20.14 m` | `2.685` | `5.81` | **ĐẠT (≥ 5×5)** | `7.10` | `—` | `54.26%` | `14.59` |
-| `BIM2_GSD3_T1_30M` | `DJI_M2EA` | `29.96 m` | `3.995` | `3.91` | Không đạt / Tầng RGB | `10.56` | `98.99%` | `54.26%` | `6.01` |
+| `BIM2_GSD3_T1_30M` | `DJI_M2EA` | `29.96 m` | `3.995` | `3.91` | Không đạt / Tầng RGB | `10.56` | `—` | `—` | `6.01` |
 | `TNDL_GSD3_T1_30M` | `DJI_ZH20T` | `30.96 m` | `2.752` | `5.67` | **ĐẠT (≥ 5×5)** | `8.08` | `98.99%` | `84.33%` | `14.60` |
 | `TN19_31M_T1` | `DJI_ZH20T` | `30.99 m` | `2.755` | `5.66` | **ĐẠT (≥ 5×5)** | `8.09` | `98.99%` | `84.33%` | `8.46` |
 | `TNDL_GSD3_T2_35M` | `DJI_ZH20T` | `34.99 m` | `3.110` | `5.02` | **ĐẠT (≥ 5×5)** | `9.14` | `98.93%` | `63.54%` | `14.23` |

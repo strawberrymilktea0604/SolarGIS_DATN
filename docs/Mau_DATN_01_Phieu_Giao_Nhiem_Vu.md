@@ -12,9 +12,9 @@
 
 | TT | Họ và tên sinh viên | Mã số SV | Lớp | Email học vụ / Liên hệ | Phân hệ độc lập & Tỷ trọng |
 | :-: | :--- | :---: | :---: | :--- | :--- |
-| **1** | **Phạm Hồng Thái** *(Nhóm trưởng)* | `0127067` | `67CS` | `0127067@st.huce.edu.vn` | **Module 1 (`33%`):** Pipeline AI 1 Ortho-OBB, Nội suy PCA & `spatial_grid_index`, `PMTiles` |
-| **2** | **Lã Minh Khánh** | `4004267` | `67CS` | `4004267@st.huce.edu.vn` | **Module 2 (`33%`):** Pipeline AI 2A/2B, `DJI Thermal SDK`, Chuẩn `IEC 62446-3` & `Strip Homography` |
-| **3** | **Nguyễn Hải Cường** | `0174067` | `67CS` | `nguyenhaicuong1707@gmail.com` | **Module 3 (`34%`):** PTTKHT 6 bước, CSDL `PostGIS 7 bảng` & Web `100% Full-Stack Rust` |
+| **1** | **Phạm Hồng Thái** | `0127067` | `67CS` | `0127067@st.huce.edu.vn` | **Module 1 (`33%`):** Pipeline AI 1 Ortho-OBB, Nội suy PCA & `spatial_grid_index`, `PMTiles` |
+| **2** | **Lã Minh Khánh** *(Nhóm trưởng)* | `4004267` | `67CS` | `4004267@st.huce.edu.vn` | **Module 2 (`33%`):** Pipeline AI 2A/2B, `DJI Thermal SDK`, Chuẩn `IEC 62446-3` & `Strip Homography` |
+| **3** | **Nguyễn Hải Cường** | `0174067` | `67CS` | `0174067@st.huce.edu.vn` | **Module 3 (`34%`):** PTTKHT 6 bước, CSDL `PostGIS 7 bảng` & Web `100% Full-Stack Rust` |
 
 - **Giảng viên hướng dẫn (GVHD):** `Ths. Nguyễn Đình Quý` — Bộ môn Khoa học Máy tính, Khoa CNTT.
 

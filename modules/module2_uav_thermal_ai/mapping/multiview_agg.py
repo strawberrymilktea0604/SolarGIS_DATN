@@ -764,6 +764,7 @@ def upsert_aggregated_faults_to_postgis(
     records: Sequence[AggregatedFaultRecord],
     replace_observation_count: bool = False,
     commit: bool = True,
+    campaign_id: Optional[str] = None,
 ) -> Tuple[List[Dict[str, Any]], bool]:
     """
     Bulk UPSERT danh sách bản ghi đã khử trùng lặp vào `module_inspection_logs`.
@@ -778,9 +779,41 @@ def upsert_aggregated_faults_to_postgis(
       - `is_latest_campaign`: cờ xác nhận đợt bay này có phải đợt bay mới nhất của nhà máy hay không.
     """
     if not records:
-        return [], True
+        if not campaign_id:
+            return [], True
+        is_latest_empty = True
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT (
+                    c.status NOT IN ('PENDING', 'FAILED')
+                    AND c.id = (
+                        SELECT fc.id
+                        FROM flight_campaigns fc
+                        WHERE fc.plant_id = c.plant_id
+                          AND fc.status NOT IN ('PENDING', 'FAILED')
+                          AND (
+                              fc.status = 'COMPLETED'
+                              OR fc.id = c.id
+                              OR EXISTS (
+                                  SELECT 1 FROM module_inspection_logs l2 WHERE l2.campaign_id = fc.id
+                              )
+                          )
+                        ORDER BY fc.flight_date DESC, fc.created_at DESC
+                        LIMIT 1
+                    )
+                )
+                FROM flight_campaigns c
+                WHERE c.id = %s
+                """,
+                (campaign_id,),
+            )
+            row_e = cur.fetchone()
+            if row_e is not None and row_e[0] is not None:
+                is_latest_empty = bool(row_e[0])
+        return [], is_latest_empty
 
-    campaign_id = records[0].campaign_id
+    campaign_id = campaign_id or records[0].campaign_id
     params_batch: List[Tuple[Any, ...]] = []
     module_ids_needed = list({r.module_id for r in records})
 
@@ -830,8 +863,11 @@ def upsert_aggregated_faults_to_postgis(
                     FROM flight_campaigns fc
                     WHERE fc.plant_id = c.plant_id
                       AND fc.status NOT IN ('PENDING', 'FAILED')
-                      AND EXISTS (
-                          SELECT 1 FROM module_inspection_logs l2 WHERE l2.campaign_id = fc.id
+                      AND (
+                          fc.status = 'COMPLETED'
+                          OR EXISTS (
+                              SELECT 1 FROM module_inspection_logs l2 WHERE l2.campaign_id = fc.id
+                          )
                       )
                     ORDER BY fc.flight_date DESC, fc.created_at DESC
                     LIMIT 1
@@ -911,7 +947,8 @@ def reconcile_latest_campaign_solar_modules(
                            WHERE fc.plant_id = c.plant_id
                              AND fc.status NOT IN ('PENDING', 'FAILED')
                              AND (
-                                 fc.id = c.id
+                                 fc.status = 'COMPLETED'
+                                 OR fc.id = c.id
                                  OR EXISTS (
                                      SELECT 1 FROM module_inspection_logs l2 WHERE l2.campaign_id = fc.id
                                  )

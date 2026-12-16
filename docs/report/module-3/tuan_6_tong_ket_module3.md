@@ -57,6 +57,10 @@ Tất cả **5 nhóm kiểm thử gia cố** (`all_passed: true`) trên hạ t�
 | **`200` lỗi** | **`226,86 ms`** | `245,25 ms` | `68,07 KB` | `11,85 ms` | **`+0,00 MB`** | **`6,93 ms` / `23,36 ms`** (`40/40 OK`) |
 | **`500` lỗi** | **`477,23 ms`** | `503,55 ms` | `104,04 KB` | `17,41 ms` | `+0,25 MB` | **`3,58 ms` / `24,30 ms`** (`40/40 OK`) |
 
+- **Bằng chứng PDF mẫu nghiệm thu trực tiếp từ dữ liệu `REAL_AI` thực tế (`TN19`, `118` bản ghi lỗi):**
+  - Tệp PDF mẫu: [IEC_62446_3_TN19_4a01fc62_sample.pdf](samples/IEC_62446_3_TN19_4a01fc62_sample.pdf) (`184,68 KiB`, `X-Report-Compile-Ms: 189,95 ms`, `X-Report-Fault-Count: 118`).
+  - Metadata & SHA-256 kiểm chứng: [sample_pdf_metadata.json](samples/sample_pdf_metadata.json).
+
 ---
 
 ## 4. Tối ưu Dung lượng Gói WebAssembly (`wasm-opt -Oz` + `gzip -6`)

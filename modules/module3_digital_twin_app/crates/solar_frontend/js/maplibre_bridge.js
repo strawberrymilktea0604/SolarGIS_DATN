@@ -312,7 +312,13 @@ export function init_solargis_map(
     if (pendingSingleUpdates.length > 0) {
       const queued = pendingSingleUpdates.splice(0, pendingSingleUpdates.length);
       for (const u of queued) {
-        upsert_single_module_state(u.mvtId, u.coaClass, u.faultClass, u.omPriority);
+        upsert_single_module_state(
+          u.mvtId,
+          u.coaClass,
+          u.faultClass,
+          u.omPriority,
+          u.qcStatus || 'AUTO_VERIFIED'
+        );
       }
     }
     if (pendingFilterArgs) {
@@ -553,11 +559,17 @@ export function apply_coa_or_fault_filter(matchedMvtIds, showAll, filterMode, ta
 /**
  * 4. FFI Lõi: Cập nhật tức thì 1 tấm pin (SSE Realtime / QC Patch) không reload bản đồ
  */
-export function upsert_single_module_state(mvtId, coaClass, faultClass, omPriority) {
+export function upsert_single_module_state(
+  mvtId,
+  coaClass,
+  faultClass,
+  omPriority,
+  qcStatus = 'AUTO_VERIFIED'
+) {
   const id = Number(mvtId);
   if (!Number.isFinite(id)) return;
   if (!isMapStyleReady()) {
-    pendingSingleUpdates.push({ mvtId: id, coaClass, faultClass, omPriority });
+    pendingSingleUpdates.push({ mvtId: id, coaClass, faultClass, omPriority, qcStatus });
     return;
   }
 
@@ -568,6 +580,7 @@ export function upsert_single_module_state(mvtId, coaClass, faultClass, omPriori
       coa_class: coaNum,
       fault_class: String(faultClass || 'NORMAL'),
       om_priority: String(omPriority || 'LOW'),
+      qc_status: String(qcStatus || 'AUTO_VERIFIED'),
     }
   );
   activeFeatureStateIds.add(id);
