@@ -4,7 +4,7 @@
 - **Trường / Khoa / Bộ môn:** Trường Đại học Xây dựng Hà Nội (HUCE) — Khoa Công nghệ Thông tin — Bộ môn Khoa học Máy tính
 - **Học phần:** Đồ án tốt nghiệp Khoa học Máy tính (`7724162` – `14` tín chỉ)
 - **Phân hệ phụ trách:** **Module 3 (Tỷ trọng `34%` — Thành viên 3)**
-- **Phạm vi báo cáo Tuần 7 (Hoàn thành phần Hạ tầng chung `7.0`):** Triển khai đầy đủ **Đầu việc 7.0 (`7.0.1` – `7.0.3` và `7.0.5` cho Module 3 & Hạ tầng Lai)** gồm: Đóng gói `Field GCS Docker Compose 5 dịch vụ 1 lệnh`, `NGINX Single-Origin` + khóa `CORS_ALLOWED_ORIGINS`, đường ống `CI/CD Test Gate -> ghcr.io`, và cấu hình Production `VPS .id.vn` (`SSL Full Strict` + `Cloudflare Origin CA`), sẵn sàng cho **Đầu việc `7.3`** (Soạn thảo Chương 1–5 Quyển riêng Module 3).
+- **Phạm vi báo cáo Tuần 7 (Hoàn thành phần Hạ tầng chung `7.0` & Điểm nối `7.0B-Web`):** Triển khai đầy đủ **Đầu việc 7.0 (`7.0.1` – `7.0.3` và `7.0.5` cho Module 3 & Hạ tầng Lai)** gồm: Đóng gói `Field GCS Docker Compose 5 dịch vụ 1 lệnh`, `NGINX Single-Origin` + khóa `CORS_ALLOWED_ORIGINS`, đường ống `CI/CD Test Gate -> ghcr.io`, cấu hình Production `VPS .id.vn` (`SSL Full Strict` + `Cloudflare Origin CA`), và hoàn thiện **Đầu việc `7.0B-Web`** (endpoint chỉ đọc `GET /api/campaigns/:id/al_dataset_export` cho nhánh *Active Learning* + đồng bộ cảnh báo QC dải bay tới HUD WebGL), đồng thời soạn thảo khung LaTeX chuẩn ĐHXDHN cùng **Chương 1–5** cho **Đầu việc `7.3`**.
 
 ---
 
@@ -16,6 +16,8 @@
 | **`7.0.2`** | **Đóng gói Frontend `NGINX Single-Origin` & Khóa CORS Backend:** Tạo `.dockerignore`, multi-stage `infra/Dockerfile.frontend` (`rust:1-bookworm` + `trunk v0.22.2` build `--release` $\rightarrow$ `nginx:1.27-alpine`), cấu hình `infra/nginx/default.conf` (`gzip` cho `.wasm`/`.mvt`, `client_max_body_size 100M`, tắt buffering cho SSE `/api/events/stream`, proxy `/api/`, `/tiles/`, `/data/crops/`), và khôi phục `build_cors_layer()` trong `solar_backend/src/main.rs` đọc danh sách từ `CORS_ALLOWED_ORIGINS`. | - [.dockerignore](../../../.dockerignore)<br>- [Dockerfile.frontend](../../../infra/Dockerfile.frontend)<br>- [default.conf](../../../infra/nginx/default.conf)<br>- [solar_backend/src/main.rs](../../../modules/module3_digital_twin_app/crates/solar_backend/src/main.rs) | **Hoàn thành `100%`** |
 | **`7.0.3`** | **Hoàn thiện `infra/docker-compose.yml` Chạy 5 Dịch vụ Bằng 1 Lệnh (`Field GCS Mode`):** Tích hợp service thứ 5 `frontend`, khóa toàn bộ cổng nội bộ về loopback `127.0.0.1`, bật xác thực `--requirepass` cho Redis, thiết lập `healthcheck` cho cả `backend` & `frontend`, giới hạn `mem_limit` và xoay vòng log `json-file (10m × 3)` cho cả 5 container; đồng bộ `.env.example` và `Makefile`. | - [docker-compose.yml](../../../infra/docker-compose.yml)<br>- [.env.example](../../../.env.example)<br>- [Makefile](../../../Makefile) | **Hoàn thành `100%`** |
 | **`7.0.5`** | **CI/CD `Test Gate -> ghcr.io` & Production VPS `.id.vn` (`SSL Full Strict`):** Mở rộng `.github/workflows/ci.yml` với 3 job (`check-and-test-rust` chạy `cargo test --workspace` + `wasm32`, `test-python-packages` chạy `pytest` cả 3 phân hệ, `publish-ghcr-images` chỉ push 3 image lên `ghcr.io` khi merge vào `main` kèm tag `sha-<7>` & `latest`); tạo `infra/docker-compose.prod.yml` và `infra/nginx/prod_ssl.conf` dùng chứng chỉ `Cloudflare Origin CA` (`/etc/solargis/certs/origin.{pem,key}`); cập nhật tài liệu vận hành. | - [ci.yml](../../../.github/workflows/ci.yml)<br>- [docker-compose.prod.yml](../../../infra/docker-compose.prod.yml)<br>- [prod_ssl.conf](../../../infra/nginx/prod_ssl.conf)<br>- [HUONG_DAN_CHAY_BACKEND_FRONTEND.md](../../HUONG_DAN_CHAY_BACKEND_FRONTEND.md)<br>- [CauTrucThuMuc.md](../../CauTrucThuMuc.md) | **Hoàn thành `100%`** |
+| **`7.0B-Web`** | **Điểm nối API *Active Learning* (`al_dataset_export`) & Cảnh báo QC dải bay (không sửa ERD 7 bảng):** Bổ sung `ThermalFaultClass::yolo_class_id()` trong `solar_shared`; triển khai tuyến chỉ đọc `GET /api/campaigns/:id/al_dataset_export` (`?format=json` & `?format=yolo`) xuất các mẫu đã được kỹ sư thẩm định (`HUMAN_CONFIRMED`, `HUMAN_CORRECTED`) từ `module_inspection_logs` + `raw_image_pairs`; đồng bộ các trường `unmatched_observations_count`, `mean_aisle_intrusion_rate`, `aisle_intrusion_warning`, `strip_qc_warning` từ Redis Pub/Sub qua `/fault_states` lên HUD WebGL. | - [solar_shared/src/lib.rs](../../../modules/module3_digital_twin_app/crates/solar_shared/src/lib.rs)<br>- [solar_backend/src/main.rs](../../../modules/module3_digital_twin_app/crates/solar_backend/src/main.rs)<br>- [map_hud_overlays.rs](../../../modules/module3_digital_twin_app/crates/solar_frontend/src/components/layout/map_hud_overlays.rs) | **Hoàn thành `100%`** |
+| **`7.3`** | **Chuẩn hóa khung LaTeX ĐHXDHN (`Mẫu ĐATN-14` & `ĐATN-01`) + Bản thảo Chương 1–5:** Dựng lại `docs/latex/main.tex` (LuaLaTeX `13pt`, lề chuẩn, giãn dòng `1,3`, Việt hóa, Biber), hoàn thiện bìa phụ, trang tóm tắt 1 trang, `Mẫu ĐATN-01`, 05 chương đầu kèm đầy đủ sơ đồ PTTKHT & bảng biểu benchmark thực tế. | - [main.tex](../../latex/main.tex)<br>- [chuong1.tex](../../latex/chapters/chuong1.tex) $\rightarrow$ [chuong5.tex](../../latex/chapters/chuong5.tex) | **Hoàn thành `100%`** |
 
 ---
 
@@ -79,7 +81,7 @@ Mở trình duyệt tại **`http://localhost`** để xác nhận giao diện `
 ## 4. CHI TIẾT KỸ THUẬT VIỆC `7.0.5`: CI/CD `GHCR.IO` & TRIỂN KHAI VPS `.ID.VN` (`SSL FULL STRICT`)
 
 1. **Đường ống CI/CD 3 Tầng (*Build Once, Deploy Anywhere* — [.github/workflows/ci.yml](../../../.github/workflows/ci.yml)):**
-   - **Cổng kiểm thử Rust (`check-and-test-rust`):** Bắt buộc vượt qua `cargo test --workspace --locked` (`10` unit test: `9` `solar_backend` + `1` `solar_shared`) và `cargo check -p solar_frontend --target wasm32-unknown-unknown --locked`.
+   - **Cổng kiểm thử Rust (`check-and-test-rust`):** Bắt buộc vượt qua `cargo test --workspace --locked` (`15` unit test offline: `13` `solar_backend` + `2` `solar_shared`) và `cargo check -p solar_frontend --target wasm32-unknown-unknown --locked`.
    - **Cổng kiểm thử Python (`test-python-packages`):** Chạy `pytest` trên cả `packages/spatial_grid_index`, `modules/module1_ortho_pipeline` và `modules/module2_uav_thermal_ai`.
    - **Đóng gói & Xuất bản (`publish-ghcr-images`):** Chỉ chạy khi push/merge vào `main` và cả 2 cổng test đều xanh; build & đẩy 3 image `solargis-frontend`, `solargis-backend`, `solargis-worker` lên `ghcr.io/strawberrymilktea0604/` với 2 nhãn `:latest` và `:sha-<7_ky_tu>` (cho phép rollback tức thì).
 2. **Production Compose & HTTPS `Full (Strict)` ([docker-compose.prod.yml](../../../infra/docker-compose.prod.yml) & [prod_ssl.conf](../../../infra/nginx/prod_ssl.conf)):**
@@ -88,6 +90,22 @@ Mở trình duyệt tại **`http://localhost`** để xác nhận giao diện `
 
 ---
 
-## 5. VIỆC CẦN LÀM TIẾP TRONG TUẦN 7 (`7.0.4` CỦA TV1 & `7.3` CỦA TV3)
-1. **Phối hợp cùng TV1 (T.) hoàn tất `7.0.4` (`Cloudflare R2`)** và mở Pull Request gộp nhánh `feat/week7-hybrid-deploy-and-shared` $\rightarrow$ `main` để kích hoạt GitHub Actions build & đẩy 3 image đầu tiên lên `ghcr.io`.
-2. **Thực hiện Đầu việc `7.3`:** Viết bản thảo Chương 1 $\rightarrow$ Chương 5 quyển thuyết minh riêng của TV3 (Module 3) trên nhánh `feature/module-3` sau khi kéo `main` mới nhất về.
+## 5. CHI TIẾT KỸ THUẬT VIỆC `7.0B-WEB`: ĐIỂM NỐI ACTIVE LEARNING (`al_dataset_export`) & CẢNH BÁO QC DẢI BAY
+
+Để phục vụ nhánh mở rộng `PFL (FedPer/FedBN) + QC-Driven Active Learning` theo định hướng GVHD mà vẫn giữ nguyên **100% lược đồ PostGIS 7 bảng chuẩn 3NF** và bộ trọng số Production baseline $\theta^{(0)}$, Module 3 bổ sung hai cơ chế tích hợp gọn nhẹ:
+
+1. **Tuyến API chỉ đọc `GET /api/campaigns/:campaign_id/al_dataset_export`:**
+   - Hỗ trợ 2 chế độ đầu ra qua tham số truy vấn:
+     - `?format=json` *(mặc định)*: Trả gói JSON chuẩn `solargis.al_export.v1` gồm siêu dữ liệu chiến dịch (`plant_code`, `uav_camera_model`, `irradiance_wm2`), bảng `class_map` chuẩn `DATA_CONTRACT.md §1.3` (`0=SingleHotSpot`, `1=MultiHotSpot`, `2=Bypass`, `3=ModuleOpenCircuit`), số lượng `human_confirmed_count` / `human_corrected_count`, và danh sách các mẫu đã được kỹ sư O&M thẩm định (`qc_status IN ('HUMAN_CONFIRMED', 'HUMAN_CORRECTED')`). Mỗi mẫu trả kèm `crop_rgb_url`, `crop_thermal_url`, `raw_rgb_path`, `raw_thermal_path`, `bbox_thermal_px` và dòng nhãn chuẩn hóa `yolo_label_line`.
+     - `?format=yolo` *(hoặc `yolo_txt`)*: Xuất trực tiếp tệp văn bản `.txt` chứa chú thích `# module_id=... qc_status=...` cùng dòng nhãn `<class_id> <cx> <cy> <w> <h>` đã quy đổi về khoảng `[0, 1]` từ cả hai định dạng lưu trữ (tọa độ pixel `640 × 512` hoặc `normalized_pct`).
+2. **Đồng bộ cảnh báo QC dải bay xuyên suốt `Worker -> Redis -> Backend -> WASM HUD`:**
+   - Các trường `unmatched_observations_count`, `mean_aisle_intrusion_rate`, `aisle_intrusion_warning` (`> 8%`) và `strip_qc_warning` được lưu theo `campaign_id` trong bộ nhớ trạng thái `campaign_qc_diagnostics` của `solar_backend`, trả về trong cả luồng SSE (`CampaignProgressEvent`) lẫn API `GET /api/campaigns/:id/fault_states` (`CampaignFaultStatesResponse`), hiển thị ngay lên thanh HUD cảnh báo trong [map_hud_overlays.rs](../../../modules/module3_digital_twin_app/crates/solar_frontend/src/components/layout/map_hud_overlays.rs).
+3. **Kiểm chứng biên dịch & Unit Test offline sau khi tích hợp `7.0B-Web`:**
+   - `cargo test --workspace --offline`: **`15 passed; 0 failed`** (`13` test trong `solar_backend` gồm 2 test mới `al_export_formats_yolo_bbox_from_pixels_and_normalized_pct` & `al_export_yolo_txt_contains_header_and_confirmed_samples`; `2` test trong `solar_shared` gồm test mới `thermal_fault_class_yolo_ids_match_data_contract`).
+   - `cargo check -p solar_frontend --target wasm32-unknown-unknown --offline`: **Exit code `0`** (`0` lỗi).
+
+---
+
+## 6. VIỆC CẦN LÀM TIẾP (CUỐI TUẦN 7 & TUẦN 8)
+1. **Kết nối R2 & CI/CD:** Sau khi TV1 (T.) & TV2 (K.) đã hoàn tất cấu hình Cloudflare R2, gộp nhánh sang `main` để kích hoạt GitHub Actions build & đẩy 3 image lên `ghcr.io` (và nối `pmtiles_url` động từ `/api/plants` vào `solar_frontend` khi chạy chế độ R2).
+2. **Chuyển sang Tuần 8:** Hoàn thiện Chương 6, Chương 7, Phụ lục C & D của quyển thuyết minh LaTeX (`docs/latex/`), chèn đủ 5 ảnh chụp vào các placeholder và thực hiện kiểm thử chéo liên module (`Mẫu ĐATN-02`).
