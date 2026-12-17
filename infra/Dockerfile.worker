@@ -29,11 +29,10 @@ COPY modules/module2_uav_thermal_ai /app/modules/module2_uav_thermal_ai
 COPY docs/report/task3_2_dual_sensor_align/metrics/zh20t_dual_sensor_homography.json /app/docs/report/task3_2_dual_sensor_align/metrics/zh20t_dual_sensor_homography.json
 COPY docs/report/task3_2_dual_sensor_align/metrics/m2ea_dual_sensor_homography.json /app/docs/report/task3_2_dual_sensor_align/metrics/m2ea_dual_sensor_homography.json
 
-RUN pip install --no-cache-dir --no-deps -e /app/packages/spatial_grid_index \
-    && pip install --no-cache-dir --no-deps -e /app/modules/module2_uav_thermal_ai \
-    && useradd --create-home --shell /bin/bash worker \
+RUN useradd --create-home --shell /bin/bash worker \
     && chown -R worker:worker /app /opt/dji_tsdk
 
+ENV PYTHONPATH="/app:/app/packages/spatial_grid_index:/app/modules/module2_uav_thermal_ai"
 ENV USE_ONNX_RUNTIME="1"
 USER worker
 CMD ["python", "-m", "modules.module2_uav_thermal_ai.worker.redis_consumer"]

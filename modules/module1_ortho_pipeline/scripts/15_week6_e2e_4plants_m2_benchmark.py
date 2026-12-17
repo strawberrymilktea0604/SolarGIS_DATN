@@ -51,6 +51,13 @@ def lonlat_to_zxy(lon_deg: float, lat_deg: float, zoom: int = 16) -> Tuple[int, 
     return zoom, x, y
 
 
+ALLOWED_AXUM_HOSTS = {
+    "127.0.0.1": "127.0.0.1",
+    "localhost": "localhost",
+    "::1": "::1",
+}
+
+
 def probe_axum_tile_latency_ms(
     host: str,
     port: int,
@@ -60,11 +67,15 @@ def probe_axum_tile_latency_ms(
     y: int,
 ) -> Tuple[Optional[float], Optional[float]]:
     """Đo độ trễ HTTP GET /api/tiles/{code}/{z}/{x}/{y}.mvt lần 1 (MISS/Warm) và lần 2 (Cache HIT)."""
+    safe_host = ALLOWED_AXUM_HOSTS.get(host)
+    if safe_host is None or not (1 <= int(port) <= 65535):
+        raise ValueError(f"Disallowed Axum probe target: {host}:{port}")
+    safe_port = int(port)
     path = f"/api/tiles/{plant_code}/{z}/{x}/{y}.mvt"
     try:
         latencies: List[float] = []
         for _ in range(2):
-            conn = http.client.HTTPConnection(host, port, timeout=5)
+            conn = http.client.HTTPConnection(safe_host, safe_port, timeout=5)
             t0 = time.perf_counter()
             conn.request("GET", path)
             resp = conn.getresponse()
@@ -82,8 +93,7 @@ def probe_axum_tile_latency_ms(
 def audit_live_postgis_and_mvt(dsn: str, axum_host: str, axum_port: int) -> List[Dict[str, Any]]:
     """Truy vấn trực tiếp PostGIS kiểm chứng 145.979 tấm pin và đo ST_AsMVT trên cả 4 nhà máy."""
     rows: List[Dict[str, Any]] = []
-    with psycopg.connect(dsn) as conn:
-        with conn.cursor() as cur:
+    with psycopg.connect(dsn) as conn, conn.cursor() as cur:
             cur.execute(
                 """
                 SELECT p.id,

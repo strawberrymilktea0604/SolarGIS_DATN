@@ -19,6 +19,7 @@ import subprocess
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -30,6 +31,22 @@ PLANT_PMTILES_FILES = {
 }
 
 SAFE_BASE_URL_RE = re.compile(r"^https?://[A-Za-z0-9._:/-]+$")
+SAFE_CLI_IDENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
+
+
+def _validate_cli_ident(value: str, label: str) -> str:
+    if not SAFE_CLI_IDENT_RE.fullmatch(value):
+        raise ValueError(f"Tham so {label} khong hop le: {value!r}")
+    return value
+
+
+def _validate_http_url(url: str) -> str:
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        raise ValueError(f"URL khong hop le hoac scheme khong duoc phep: {url!r}")
+    if not SAFE_BASE_URL_RE.fullmatch(url):
+        raise ValueError(f"URL chua ky tu khong an toan: {url!r}")
+    return urllib.parse.urlunparse((parsed.scheme, parsed.netloc, parsed.path, "", "", ""))
 
 
 def load_dotenv_defaults(repo_root: Path) -> dict[str, str]:
@@ -49,18 +66,21 @@ def load_dotenv_defaults(repo_root: Path) -> dict[str, str]:
 
 def run_psql(sql: str, container: str, pg_user: str, pg_db: str) -> str:
     """Thực thi câu lệnh SQL trực tiếp qua container PostGIS (không cần cài psycopg)."""
+    safe_container = _validate_cli_ident(container, "container")
+    safe_user = _validate_cli_ident(pg_user, "pg_user")
+    safe_db = _validate_cli_ident(pg_db, "pg_db")
     cmd = [
         "docker",
         "exec",
         "-i",
-        container,
+        safe_container,
         "psql",
         "-v",
         "ON_ERROR_STOP=1",
         "-U",
-        pg_user,
+        safe_user,
         "-d",
-        pg_db,
+        safe_db,
     ]
     proc = subprocess.run(cmd, input=sql, text=True, capture_output=True)
     if proc.returncode != 0:
@@ -85,8 +105,10 @@ def verify_http_range(urls: dict[str, str], local_origin: str) -> bool:
     """Gửi yêu cầu HTTP Range bytes=0-16383 để kiểm chứng phản hồi 206 Partial Content."""
     all_ok = True
     print("\n--- KIEM CHUNG HTTP 206 PARTIAL CONTENT (BYTES 0-16383) ---")
+    safe_origin = _validate_http_url(local_origin.rstrip("/"))
     for code, url in urls.items():
-        probe_url = f"{local_origin.rstrip('/')}{url}" if url.startswith("/") else url
+        raw_probe_url = f"{safe_origin}{url}" if url.startswith("/") else url
+        probe_url = _validate_http_url(raw_probe_url)
         req = urllib.request.Request(
             probe_url,
             method="GET",

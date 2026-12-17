@@ -43,29 +43,7 @@ GPKG_FILES = {
 }
 
 
-def _suppress_intersecting_neighbors(
-    idx: int,
-    p_i: Polygon,
-    a_i: float,
-    polys: list[Polygon],
-    areas: np.ndarray,
-    tree: STRtree,
-    suppressed: np.ndarray,
-    iou_thres: float,
-    ios_thres: float,
-) -> None:
-    for nbr in tree.query(p_i, predicate="intersects"):
-        nbr = int(nbr)
-        if suppressed[nbr] or nbr == idx:
-            continue
-        inter = p_i.intersection(polys[nbr]).area
-        if inter <= 0.0:
-            continue
-        union = a_i + areas[nbr] - inter
-        iou = inter / max(union, 1e-9)
-        ios = inter / max(min(a_i, areas[nbr]), 1e-9)
-        if iou >= iou_thres or ios >= ios_thres:
-            suppressed[nbr] = True
+from spatial_grid_index.geometry_utils import rotational_nms_polygons as _shared_rotational_nms
 
 
 def rotational_nms_polygons(
@@ -75,32 +53,7 @@ def rotational_nms_polygons(
     ios_thres: float = ROT_NMS_IOS,
     area_weight: bool = True,
 ) -> list[int]:
-    """Global Rotational NMS dùng STRtree (O(M log M)) kết hợp IoU và IoS khử mảnh cắt mép."""
-    if not polys:
-        return []
-
-    areas = np.array([p.area for p in polys], dtype=np.float64)
-    if area_weight:
-        median_area = float(np.median(areas))
-        # Ưu tiên giữ tấm pin nguyên vẹn (diện tích ~ median_area) hơn mảnh cắt nửa ở mép tile
-        rank_scores = np.array(scores, dtype=np.float64) * np.minimum(1.0, areas / max(median_area, 1e-6))
-    else:
-        rank_scores = np.array(scores, dtype=np.float64)
-    order = np.argsort(rank_scores)[::-1]
-    tree = STRtree(polys)
-
-    suppressed = np.zeros(len(polys), dtype=bool)
-    keep: list[int] = []
-
-    for idx in order:
-        if suppressed[idx]:
-            continue
-        keep.append(int(idx))
-        _suppress_intersecting_neighbors(
-            int(idx), polys[idx], areas[idx], polys, areas, tree, suppressed, iou_thres, ios_thres
-        )
-
-    return keep
+    return _shared_rotational_nms(polys, scores, iou_thres=iou_thres, ios_thres=ios_thres, area_weight=area_weight)
 
 
 def _collect_tile_polygons(

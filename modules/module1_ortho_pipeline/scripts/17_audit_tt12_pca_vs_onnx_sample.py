@@ -130,7 +130,7 @@ def _find_tile_entry(entries: List[Tuple[int, int, int, int]], tile_id: int) -> 
     lo, hi = 0, len(entries) - 1
     while lo <= hi:
         mid = (lo + hi) // 2
-        tid, off, ln, rl = entries[mid]
+        tid, _, _, rl = entries[mid]
         if tile_id < tid:
             hi = mid - 1
         elif tile_id > tid:
@@ -140,7 +140,7 @@ def _find_tile_entry(entries: List[Tuple[int, int, int, int]], tile_id: int) -> 
         else:
             return entries[mid]
     if hi >= 0:
-        tid, off, ln, rl = entries[hi]
+        _, _, _, rl = entries[hi]
         if rl == 0:
             return entries[hi]
         if tid <= tile_id < tid + rl:
@@ -315,7 +315,7 @@ def extract_polygon_spectral_stats(
     mask = np.zeros((h, w), dtype=np.uint8)
     pts_i32 = np.round(poly_px).astype(np.int32).reshape(-1, 1, 2)
     cv2.fillPoly(mask, [pts_i32], 1)
-    ys, xs = np.where(mask == 1)
+    ys, xs = np.nonzero(mask == 1)
     if len(ys) < 5:
         return {
             "n_pixels": int(len(ys)),
@@ -444,9 +444,10 @@ def render_contact_sheet(
         rec = records[idx]
         ax.imshow(patches[idx])
         # Color border by automated cross-check status
-        border_col = "#00e676" if rec["auto_status"] == "CONFIRMED_BOTH" else (
-            "#ffd600" if rec["auto_status"] == "SPECTRAL_ONLY" else "#ff5252"
-        )
+        border_col = {
+            "CONFIRMED_BOTH": "#00e676",
+            "SPECTRAL_ONLY": "#ffd600",
+        }.get(rec["auto_status"], "#ff5252")
         for sp in ax.spines.values():
             sp.set_edgecolor(border_col)
             sp.set_linewidth(2.2)
@@ -504,6 +505,107 @@ def draw_overlay_patch(
     return canvas
 
 
+def _find_nearest_onnx_pred(
+    geom: Any,
+    centroid: Any,
+    onnx_pred_tree: cKDTree,
+    onnx_pred_gdf: gpd.GeoDataFrame,
+) -> Tuple[float, float, float]:
+    near_pred_idxs = onnx_pred_tree.query_ball_point([centroid.x, centroid.y], r=2.0)
+    best_iou = 0.0
+    best_conf = 0.0
+    min_dist = 99.0
+    for j in near_pred_idxs:
+        pg = onnx_pred_gdf.geometry.iloc[j]
+        d = float(centroid.distance(pg.centroid))
+        if d < min_dist:
+            min_dist = d
+        iou = compute_iou(geom, pg)
+        if iou > best_iou:
+            best_iou = iou
+            best_conf = float(onnx_pred_gdf["confidence"].iloc[j])
+    return best_iou, best_conf, min_dist
+
+
+def _classify_auto_status(spectral_ok: bool, onnx_confirmed: bool) -> str:
+    if spectral_ok and onnx_confirmed:
+        return "CONFIRMED_BOTH"
+    if spectral_ok:
+        return "SPECTRAL_ONLY"
+    if onnx_confirmed:
+        return "ONNX_ONLY_LOW_SPEC"
+    return "BORDERLINE_REVIEW"
+
+
+def _evaluate_sample_group(
+    reader: PMTilesReader,
+    sample_gdf: gpd.GeoDataFrame,
+    group_name: str,
+    *,
+    thresholds: Dict[str, float],
+    orig_tree: cKDTree,
+    onnx_pred_tree: cKDTree,
+    onnx_rec_tree: cKDTree,
+    pca_orig: gpd.GeoDataFrame,
+    onnx_pred_gdf: gpd.GeoDataFrame,
+) -> Tuple[List[Dict], List[np.ndarray]]:
+    records: List[Dict] = []
+    overlay_patches: List[np.ndarray] = []
+    for i, row in sample_gdf.iterrows():
+        geom = row.geometry
+        c = geom.centroid
+        patch, gx0, gy0, ts = crop_ortho_patch_from_pmtiles(reader, c.x, c.y, half_box_m=HALF_BOX_M, z=ZOOM_LEVEL)
+        poly_px = geom_to_local_px(geom, gx0, gy0, ZOOM_LEVEL, ts)
+        spec = extract_polygon_spectral_stats(patch, poly_px, thresholds=thresholds)
+
+        best_iou, best_conf, min_dist = _find_nearest_onnx_pred(geom, c, onnx_pred_tree, onnx_pred_gdf)
+        d_oc, _ = onnx_rec_tree.query([c.x, c.y], k=1)
+
+        onnx_confirmed = (best_iou >= 0.30) or (min_dist <= 0.524)
+        spectral_ok = spec["panel_pixel_ratio"] >= 0.45
+        auto_status = _classify_auto_status(spectral_ok, onnx_confirmed)
+
+        n_orig_idxs = orig_tree.query_ball_point([c.x, c.y], r=HALF_BOX_M + 1.5)
+        n_pred_idxs = onnx_pred_tree.query_ball_point([c.x, c.y], r=HALF_BOX_M + 1.0)
+        ov = draw_overlay_patch(
+            patch,
+            gx0,
+            gy0,
+            ts,
+            target_geom=geom,
+            neighbor_orig_geoms=[pca_orig.geometry.iloc[j] for j in n_orig_idxs],
+            neighbor_onnx_geoms=[onnx_pred_gdf.geometry.iloc[j] for j in n_pred_idxs],
+        )
+        overlay_patches.append(ov)
+
+        records.append(
+            {
+                "sample_group": group_name,
+                "sample_idx": i + 1,
+                "module_id": str(row["module_id"]),
+                "mvt_id": int(row["mvt_id"]) if pd.notna(row["mvt_id"]) else -1,
+                "block": str(row["layer"]),
+                "string_id": str(row["String_ID"]),
+                "centroid_x_utm": round(float(c.x), 3),
+                "centroid_y_utm": round(float(c.y), 3),
+                "area_m2": round(float(geom.area), 3),
+                "n_pixels": spec["n_pixels"],
+                "valid_px_ratio": spec["valid_px_ratio"],
+                "panel_pixel_ratio": spec["panel_pixel_ratio"],
+                "median_luma": spec["median_luma"],
+                "median_rb": spec["median_rb"],
+                "nearest_onnx_pred_dist_m": round(float(min_dist), 3) if min_dist < 90 else None,
+                "max_onnx_pred_iou": round(float(best_iou), 4),
+                "onnx_pred_conf": round(float(best_conf), 4),
+                "nearest_onnx_completed_dist_m": round(float(d_oc), 3),
+                "onnx_confirmed": bool(onnx_confirmed),
+                "spectral_ok": bool(spectral_ok),
+                "auto_status": auto_status,
+            }
+        )
+    return records, overlay_patches
+
+
 def main() -> None:
     print("Loading TT12 GeoPackages...")
     pca_gdf = gpd.read_file(PCA_GPKG, layer="modules")
@@ -532,7 +634,7 @@ def main() -> None:
     pca_rec_tree = cKDTree(pca_rec_pts)
 
     # Full-population cross-check: how many of 5,219 PCA recovered are independently confirmed by AI 1 ONNX?
-    d_pca_to_pred, idx_pca_to_pred = onnx_pred_tree.query(pca_rec_pts, k=1)
+    d_pca_to_pred, _ = onnx_pred_tree.query(pca_rec_pts, k=1)
     d_pca_to_onnx_rec, _ = onnx_rec_tree.query(pca_rec_pts, k=1)
     full_pca_near_onnx_pred_0524 = int((d_pca_to_pred <= 0.524).sum())
     full_pca_near_onnx_pred_1000 = int((d_pca_to_pred <= 1.0).sum())
@@ -557,88 +659,16 @@ def main() -> None:
         # Stratified sample 20 ONNX-only panels
         onnx_only_sample = stratified_sample_by_block(onnx_only_gdf, N_ONNX_ONLY_SAMPLE, seed=SEED)
 
-        def _evaluate_sample(sample_gdf: gpd.GeoDataFrame, group_name: str) -> Tuple[List[Dict], List[np.ndarray]]:
-            records: List[Dict] = []
-            overlay_patches: List[np.ndarray] = []
-            for i, row in sample_gdf.iterrows():
-                geom = row.geometry
-                c = geom.centroid
-                patch, gx0, gy0, ts = crop_ortho_patch_from_pmtiles(reader, c.x, c.y, half_box_m=HALF_BOX_M, z=ZOOM_LEVEL)
-                poly_px = geom_to_local_px(geom, gx0, gy0, ZOOM_LEVEL, ts)
-                spec = extract_polygon_spectral_stats(patch, poly_px, thresholds=thresholds)
-
-                # Nearest AI 1 ONNX raw prediction
-                near_pred_idxs = onnx_pred_tree.query_ball_point([c.x, c.y], r=2.0)
-                best_iou = 0.0
-                best_conf = 0.0
-                min_dist = 99.0
-                for j in near_pred_idxs:
-                    pg = onnx_pred_gdf.geometry.iloc[j]
-                    d = float(c.distance(pg.centroid))
-                    if d < min_dist:
-                        min_dist = d
-                    iou = compute_iou(geom, pg)
-                    if iou > best_iou:
-                        best_iou = iou
-                        best_conf = float(onnx_pred_gdf["confidence"].iloc[j])
-
-                # Nearest ONNX completed recovered panel
-                d_oc, _ = onnx_rec_tree.query([c.x, c.y], k=1)
-
-                onnx_confirmed = (best_iou >= 0.30) or (min_dist <= 0.524)
-                spectral_ok = spec["panel_pixel_ratio"] >= 0.45
-                if spectral_ok and onnx_confirmed:
-                    auto_status = "CONFIRMED_BOTH"
-                elif spectral_ok:
-                    auto_status = "SPECTRAL_ONLY"
-                elif onnx_confirmed:
-                    auto_status = "ONNX_ONLY_LOW_SPEC"
-                else:
-                    auto_status = "BORDERLINE_REVIEW"
-
-                # Neighbors for visualization
-                n_orig_idxs = orig_tree.query_ball_point([c.x, c.y], r=HALF_BOX_M + 1.5)
-                n_pred_idxs = onnx_pred_tree.query_ball_point([c.x, c.y], r=HALF_BOX_M + 1.0)
-                ov = draw_overlay_patch(
-                    patch,
-                    gx0,
-                    gy0,
-                    ts,
-                    target_geom=geom,
-                    neighbor_orig_geoms=[pca_orig.geometry.iloc[j] for j in n_orig_idxs],
-                    neighbor_onnx_geoms=[onnx_pred_gdf.geometry.iloc[j] for j in n_pred_idxs],
-                )
-                overlay_patches.append(ov)
-
-                records.append(
-                    {
-                        "sample_group": group_name,
-                        "sample_idx": i + 1,
-                        "module_id": str(row["module_id"]),
-                        "mvt_id": int(row["mvt_id"]) if pd.notna(row["mvt_id"]) else -1,
-                        "block": str(row["layer"]),
-                        "string_id": str(row["String_ID"]),
-                        "centroid_x_utm": round(float(c.x), 3),
-                        "centroid_y_utm": round(float(c.y), 3),
-                        "area_m2": round(float(geom.area), 3),
-                        "n_pixels": spec["n_pixels"],
-                        "valid_px_ratio": spec["valid_px_ratio"],
-                        "panel_pixel_ratio": spec["panel_pixel_ratio"],
-                        "median_luma": spec["median_luma"],
-                        "median_rb": spec["median_rb"],
-                        "nearest_onnx_pred_dist_m": round(float(min_dist), 3) if min_dist < 90 else None,
-                        "max_onnx_pred_iou": round(float(best_iou), 4),
-                        "onnx_pred_conf": round(float(best_conf), 4),
-                        "nearest_onnx_completed_dist_m": round(float(d_oc), 3),
-                        "onnx_confirmed": bool(onnx_confirmed),
-                        "spectral_ok": bool(spectral_ok),
-                        "auto_status": auto_status,
-                    }
-                )
-            return records, overlay_patches
-
-        pca_records, pca_patches = _evaluate_sample(pca_sample, "PCA_V3_RECOVERED")
-        onnx_records, onnx_patches = _evaluate_sample(onnx_only_sample, "ONNX_ONLY_EXCESS")
+        eval_kwargs = {
+            "thresholds": thresholds,
+            "orig_tree": orig_tree,
+            "onnx_pred_tree": onnx_pred_tree,
+            "onnx_rec_tree": onnx_rec_tree,
+            "pca_orig": pca_orig,
+            "onnx_pred_gdf": onnx_pred_gdf,
+        }
+        pca_records, pca_patches = _evaluate_sample_group(reader, pca_sample, "PCA_V3_RECOVERED", **eval_kwargs)
+        onnx_records, onnx_patches = _evaluate_sample_group(reader, onnx_only_sample, "ONNX_ONLY_EXCESS", **eval_kwargs)
 
         # Render 2 sheets for 80 PCA panels + 1 sheet for 20 ONNX-only panels
         render_contact_sheet(

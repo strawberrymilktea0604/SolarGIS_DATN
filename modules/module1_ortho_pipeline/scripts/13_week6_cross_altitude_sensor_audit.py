@@ -290,10 +290,11 @@ def build_cross_sensor_4plants_matrix() -> pd.DataFrame:
     df_onnx = _read_csv_safe("docs/report/module-1/task5_1_onnx_pipeline/metrics/ai1_onnx_autocomplete_summary.csv").set_index("plant_code")
     df_mv = _read_csv_safe("docs/report/task6_1_real_ai_4plants_e2e/metrics/task6_1_e2e_4plants_summary.csv").set_index("plant_code")
 
+    sensor_zh20t_rtk = "DJI_ZH20T (RTK)"
     plant_profiles = {
-        "TN19": ("DJI_ZH20T", 87.0, 1.05, "DJI_ZH20T (RTK)", "31/35/42m", "TN19_31M_STRIDE1"),
-        "TNDL": ("DJI_ZH20T", 87.0, 1.05, "DJI_ZH20T (RTK)", "30/35m", "TNDL_34M_STRIDE1"),
-        "TT12": ("DJI_ZH20T", 87.0, 1.05, "DJI_ZH20T (RTK)", "39m (HardAGC)", "TT12_39M"),
+        "TN19": ("DJI_ZH20T", 87.0, 1.05, sensor_zh20t_rtk, "31/35/42m", "TN19_31M_STRIDE1"),
+        "TNDL": ("DJI_ZH20T", 87.0, 1.05, sensor_zh20t_rtk, "30/35m", "TNDL_34M_STRIDE1"),
+        "TT12": ("DJI_ZH20T", 87.0, 1.05, sensor_zh20t_rtk, "39m (HardAGC)", "TT12_39M"),
         "BIM2": ("DJI_P1", 100.0, 1.25, "DJI_M2EA (Non-RTK)", "20/30m", "BIM2_30M"),
     }
 

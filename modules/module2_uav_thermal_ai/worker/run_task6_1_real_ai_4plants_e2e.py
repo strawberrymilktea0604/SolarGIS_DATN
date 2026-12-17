@@ -166,27 +166,16 @@ def resolve_database_url() -> str:
     return f"postgresql://{pg_user}:{pg_pass}@{pg_host}:{pg_port}/{pg_db}"
 
 
+from spatial_grid_index.geometry_utils import http_json_request
+
+
 def http_json(
     base_url: str,
     method: str,
     path: str,
     body: Optional[Dict[str, Any]] = None,
 ) -> Tuple[int, Any]:
-    parsed = urllib.parse.urlparse(base_url)
-    conn = http.client.HTTPConnection(parsed.hostname, parsed.port or 80, timeout=60)
-    headers: Dict[str, str] = {}
-    payload = None
-    if body is not None:
-        payload = json.dumps(body).encode("utf-8")
-        headers["Content-Type"] = "application/json"
-    conn.request(method, path, body=payload, headers=headers)
-    resp = conn.getresponse()
-    raw = resp.read().decode("utf-8", errors="replace")
-    conn.close()
-    try:
-        return resp.status, json.loads(raw)
-    except json.JSONDecodeError:
-        return resp.status, {"raw": raw}
+    return http_json_request(base_url, method, path, body=body, timeout=60)
 
 
 class SseListener:
@@ -447,7 +436,7 @@ def write_markdown_report(
             f"- **Tổng số tấm pin trong PostGIS (`solar_modules`):** **`{checks['postgis_total_modules']:,}`** tấm pin (`TN19: {checks['plant_module_counts'].get('TN19', 0):,}`, `BIM2: {checks['plant_module_counts'].get('BIM2', 0):,}`, `TNDL: {checks['plant_module_counts'].get('TNDL', 0):,}`, `TT12: {checks['plant_module_counts'].get('TT12', 0):,}`) — khớp 100% chuẩn V3 `145.979` tấm pin.",
             f"- **SLA cập nhật `Worker -> Trigger -> Redis Pub/Sub -> Rust Axum SSE`:** Trung vị **`{median_sse:.2f} ms`**, cực đại **`{max_sse:.2f} ms`** — đạt chuẩn **`< 100 ms`** trên cả 4/4 nhà máy.",
             f"- **Đồng bộ Trigger PostGIS (`solar_modules.current_coa_class IN (2, 3)`):** Đã đồng bộ chính xác **`{checks['synced_faulty_modules_total']}`** tấm pin có lỗi về bảng `solar_modules` khớp với `GET /api/campaigns/{{id}}/fault_states`.",
-            f"- **Kiểm chứng Tạo/Xóa Đợt bay Nháp & Chống Ghost State (`TN19`):**",
+            "- **Kiểm chứng Tạo/Xóa Đợt bay Nháp & Chống Ghost State (`TN19`):**",
             f"  - Số tấm lỗi trên `solar_modules` trước khi tạo đợt bay nháp `PENDING`: `{checks['ghost_state_check']['tn19_faults_before_draft']}`",
             f"  - Sau khi tạo đợt bay nháp mới hơn (0 lỗi) và xóa đợt bay nháp: `{checks['ghost_state_check']['tn19_faults_after_draft_delete']}`",
             f"  - Kết luận: **`{'PASSED — 0% Ghost State' if checks['ghost_state_check']['passed'] else 'FAILED'}`**.",
@@ -471,6 +460,180 @@ def write_markdown_report(
 
     REPORT_DIR.mkdir(parents=True, exist_ok=True)
     (REPORT_DIR / "README.md").write_text("\n".join(lines), encoding="utf-8")
+
+
+def _run_single_plant_e2e_scenario(
+    sc: Dict[str, Any],
+    plant_id: int,
+    dsn: str,
+    grid_index: SpatialGridIndex,
+    pipeline: RealAIStripPipeline,
+    r_client: redis.Redis,
+    sse: SseListener,
+) -> Tuple[str, Dict[str, Any]]:
+    plant_code = sc["plant_code"]
+    folder = RAW_BASE / sc["subdir"]
+    pdata = grid_index._get_plant(plant_code)
+    all_pts = np.array([c.centroid_utm for c in pdata.candidates], dtype=np.float64)
+    bounds = (
+        float(all_pts[:, 0].min()),
+        float(all_pts[:, 1].min()),
+        float(all_pts[:, 0].max()),
+        float(all_pts[:, 1].max()),
+    )
+    metas = select_real_strip_images(
+        folder=folder,
+        plant_bounds=bounds,
+        strip_rank=sc["strip_rank"],
+        stride=sc["stride"],
+    )
+    strip_id = f"{plant_code}_M2_REALAI_STRIDE1_{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}"
+    print(
+        f"\n[Task 6.1] === {plant_code} ({sc['plant_name']}) | {len(metas)} pairs (stride=1) | "
+        f"camera={sc['camera_model']} ==="
+    )
+
+    flight_iso = datetime.now(timezone.utc).isoformat()
+    st_c, camp_resp = http_json(
+        BACKEND_URL,
+        "POST",
+        "/api/campaigns",
+        {
+            "plant_code": plant_code,
+            "campaign_name": f"M2 REAL_AI E2E ({plant_code} stride=1)",
+            "flight_date": flight_iso,
+            "uav_camera_model": sc["camera_model"],
+            "planned_altitude_m": sc["altitude_m"],
+            "recorded_altitude_m": sc["altitude_m"],
+            "irradiance_wm2": 850.0,
+            "ambient_temp_c": 32.0,
+            "wind_speed_ms": 2.5,
+            "relative_humidity_pct": 70.0,
+            "reflected_temp_c": 5.0,
+            "emissivity": 0.85,
+        },
+    )
+    if st_c not in (200, 201):
+        raise RuntimeError(f"POST /api/campaigns thất bại cho {plant_code}: {st_c} {camp_resp}")
+    campaign_id = str(camp_resp.get("campaign_id") or camp_resp["id"])
+
+    with psycopg.connect(dsn) as conn:
+        image_pairs = insert_raw_image_pairs(conn, campaign_id, strip_id, metas, sc["camera_model"])
+
+    job = {
+        "job_id": str(uuid.uuid4()),
+        "campaign_id": campaign_id,
+        "plant_id": plant_id,
+        "plant_code": plant_code,
+        "uav_camera_model": sc["camera_model"],
+        "strip_id": strip_id,
+        "is_final_strip": True,
+        "env_params": {
+            "irradiance_wm2": 850.0,
+            "wind_speed_ms": 2.5,
+            "ambient_temp_c": 32.0,
+            "relative_humidity_pct": 70.0,
+            "reflected_temp_c": 5.0,
+            "emissivity": 0.85,
+        },
+        "image_pairs": image_pairs,
+    }
+    r_client.rpush(QUEUE_STRIP_JOBS, json.dumps(job, ensure_ascii=False))
+    popped = r_client.blpop(QUEUE_STRIP_JOBS, timeout=5)
+    if popped is None:
+        raise RuntimeError(f"Không nhận được job từ Redis queue cho {plant_code}")
+    job_loaded = json.loads(popped[1])
+
+    pipeline.ai2a_conf = float(sc["ai2a_conf"])
+    pipeline.ai2a_model.conf = float(sc["ai2a_conf"])
+    pipeline.ai2b_conf = float(sc["ai2b_conf"])
+    pipeline.ai2b_model.conf = float(sc["ai2b_conf"])
+    pipeline.use_dynamic_ironbow_for_agc = bool(sc["use_dynamic_ironbow"])
+
+    t_pipe0 = time.perf_counter()
+    agg_summary, diag = pipeline.run_strip_pipelined(job_loaded)
+    t_db0 = time.perf_counter()
+    with psycopg.connect(dsn) as conn:
+        with conn.cursor() as cur:
+            cur.execute("UPDATE flight_campaigns SET status = 'PROCESSING_AI' WHERE id = %s", (campaign_id,))
+        conn.commit()
+        updated_modules, is_latest = upsert_aggregated_faults_to_postgis(
+            conn=conn,
+            records=agg_summary.records,
+            replace_observation_count=False,
+            commit=True,
+        )
+        reconcile_latest_campaign_solar_modules(conn, campaign_id, commit=True)
+        with conn.cursor() as cur:
+            cur.execute("UPDATE flight_campaigns SET status = 'COMPLETED' WHERE id = %s", (campaign_id,))
+        conn.commit()
+    db_sync_ms = (time.perf_counter() - t_db0) * 1000.0
+    total_pipe_s = time.perf_counter() - t_pipe0
+
+    pub_ts_ms = time.time() * 1000.0
+    event_payload = {
+        "event_type": "STRIP_PROCESSED",
+        "campaign_id": campaign_id,
+        "plant_id": plant_id,
+        "strip_id": strip_id,
+        "is_latest_campaign": is_latest,
+        "processing_ms": round(total_pipe_s * 1000.0, 2),
+        "published_at_unix_ms": round(pub_ts_ms, 3),
+        "progress": {"processed_pairs": len(image_pairs), "total_pairs": len(image_pairs)},
+        "updated_modules": updated_modules,
+    }
+    r_client.publish(PUBSUB_CAMPAIGN_EVENTS, json.dumps(event_payload, ensure_ascii=False))
+    sse_res = sse.wait_for_strip(strip_id, timeout_s=15.0)
+    if sse_res is None:
+        raise RuntimeError(f"Quá thời gian chờ SSE event cho {strip_id}")
+    recv_ts_ms, _sse_evt = sse_res
+    sse_latency_ms = max(0.01, recv_ts_ms - pub_ts_ms)
+
+    st_fs, fs_resp = http_json(BACKEND_URL, "GET", f"/api/campaigns/{campaign_id}/fault_states")
+    if st_fs != 200:
+        raise RuntimeError(f"GET fault_states lỗi cho {plant_code}: {st_fs}")
+    n_api_faults = len(fs_resp.get("faults", []))
+    n_coa2 = sum(1 for r in agg_summary.records if r.iec_coa_class == 2)
+    n_coa3 = sum(1 for r in agg_summary.records if r.iec_coa_class == 3)
+    camp_crop_dir = CROPS_DIR / campaign_id
+    n_crops = len(list(camp_crop_dir.glob("*.jpg"))) if camp_crop_dir.exists() else 0
+
+    row = {
+        "plant_code": plant_code,
+        "plant_name": sc["plant_name"],
+        "camera_model": sc["camera_model"],
+        "altitude_m": sc["altitude_m"],
+        "campaign_id": campaign_id,
+        "strip_id": strip_id,
+        "n_pairs": len(image_pairs),
+        "pipeline_total_s": round(total_pipe_s, 2),
+        "throughput_pairs_per_sec": round(len(image_pairs) / max(total_pipe_s, 1e-6), 3),
+        "stage3_mapping_ms": diag.get("stage3_mapping_ms", 0.0),
+        "db_upsert_trigger_ms": round(db_sync_ms, 2),
+        "sse_latency_ms": round(sse_latency_ms, 2),
+        "anchoring_mode": diag.get("anchoring_mode", "BIDIRECTIONAL"),
+        "mean_aisle_intrusion_rate": float(diag.get("mean_aisle_intrusion_rate", 0.0)),
+        "cross_frame_id_agreement_pct": float(diag.get("cross_frame_id_agreement_pct", 0.0)),
+        "n_raw_observations": agg_summary.n_raw_observations,
+        "n_matched_raw": agg_summary.n_matched_raw,
+        "n_aggregated_records": agg_summary.n_aggregated_records,
+        "n_duplicates_removed": agg_summary.n_duplicates_removed,
+        "deduplication_ratio_pct": round(agg_summary.deduplication_ratio_pct, 2),
+        "n_conflict_tracks": agg_summary.n_conflict_tracks,
+        "n_auto_verified": agg_summary.n_auto_verified,
+        "n_pending_qc": agg_summary.n_pending_qc,
+        "n_coa2": n_coa2,
+        "n_coa3": n_coa3,
+        "n_api_fault_states": n_api_faults,
+        "n_crop_files_saved": n_crops,
+    }
+    print(
+        f"[Task 6.1] DONE {plant_code}: {row['n_pairs']} pairs in {row['pipeline_total_s']}s "
+        f"({row['throughput_pairs_per_sec']} pairs/s) | raw={row['n_raw_observations']} -> "
+        f"agg={row['n_aggregated_records']} (dedup={row['deduplication_ratio_pct']}%) | "
+        f"CoA2/3={n_coa2}/{n_coa3} | crops={n_crops} | SSE={row['sse_latency_ms']} ms"
+    )
+    return campaign_id, row
 
 
 def main() -> None:
@@ -534,177 +697,17 @@ def main() -> None:
 
         for sc in PLANT_E2E_SCENARIOS:
             plant_code = sc["plant_code"]
-            plant_id = plant_id_map[plant_code]
-            folder = RAW_BASE / sc["subdir"]
-            pdata = grid_index._get_plant(plant_code)
-            all_pts = np.array([c.centroid_utm for c in pdata.candidates], dtype=np.float64)
-            bounds = (
-                float(all_pts[:, 0].min()),
-                float(all_pts[:, 1].min()),
-                float(all_pts[:, 0].max()),
-                float(all_pts[:, 1].max()),
+            campaign_id, row = _run_single_plant_e2e_scenario(
+                sc=sc,
+                plant_id=plant_id_map[plant_code],
+                dsn=dsn,
+                grid_index=grid_index,
+                pipeline=pipeline,
+                r_client=r_client,
+                sse=sse,
             )
-            metas = select_real_strip_images(
-                folder=folder,
-                plant_bounds=bounds,
-                strip_rank=sc["strip_rank"],
-                stride=sc["stride"],
-            )
-            strip_id = f"{plant_code}_M2_REALAI_STRIDE1_{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}"
-            print(
-                f"\n[Task 6.1] === {plant_code} ({sc['plant_name']}) | {len(metas)} pairs (stride=1) | "
-                f"camera={sc['camera_model']} ==="
-            )
-
-            # 2a. Tạo chiến dịch qua Rust Axum API
-            flight_iso = datetime.now(timezone.utc).isoformat()
-            st_c, camp_resp = http_json(
-                BACKEND_URL,
-                "POST",
-                "/api/campaigns",
-                {
-                    "plant_code": plant_code,
-                    "campaign_name": f"M2 REAL_AI E2E ({plant_code} stride=1)",
-                    "flight_date": flight_iso,
-                    "uav_camera_model": sc["camera_model"],
-                    "planned_altitude_m": sc["altitude_m"],
-                    "recorded_altitude_m": sc["altitude_m"],
-                    "irradiance_wm2": 850.0,
-                    "ambient_temp_c": 32.0,
-                    "wind_speed_ms": 2.5,
-                    "relative_humidity_pct": 70.0,
-                    "reflected_temp_c": 5.0,
-                    "emissivity": 0.85,
-                },
-            )
-            if st_c not in (200, 201):
-                raise RuntimeError(f"POST /api/campaigns thất bại cho {plant_code}: {st_c} {camp_resp}")
-            campaign_id = str(camp_resp.get("campaign_id") or camp_resp["id"])
             campaign_ids_by_plant[plant_code] = campaign_id
-
-            # 2b. Nạp raw_image_pairs thật vào PostGIS (kết nối ngắn, không giữ idle qua bước AI)
-            with psycopg.connect(dsn) as conn:
-                image_pairs = insert_raw_image_pairs(conn, campaign_id, strip_id, metas, sc["camera_model"])
-
-            # 2c. Chuẩn bị job chuẩn DATA_CONTRACT.md & đẩy qua Redis Queue
-            job = {
-                "job_id": str(uuid.uuid4()),
-                "campaign_id": campaign_id,
-                "plant_id": plant_id,
-                "plant_code": plant_code,
-                "uav_camera_model": sc["camera_model"],
-                "strip_id": strip_id,
-                "is_final_strip": True,
-                "env_params": {
-                    "irradiance_wm2": 850.0,
-                    "wind_speed_ms": 2.5,
-                    "ambient_temp_c": 32.0,
-                    "relative_humidity_pct": 70.0,
-                    "reflected_temp_c": 5.0,
-                    "emissivity": 0.85,
-                },
-                "image_pairs": image_pairs,
-            }
-            r_client.rpush(QUEUE_STRIP_JOBS, json.dumps(job, ensure_ascii=False))
-            popped = r_client.blpop(QUEUE_STRIP_JOBS, timeout=5)
-            if popped is None:
-                raise RuntimeError(f"Không nhận được job từ Redis queue cho {plant_code}")
-            job_loaded = json.loads(popped[1])
-
-            # 2d. Cấu hình ngưỡng riêng cho nhà máy (VD: TT12 ĐMT nổi) và chạy Pipeline 3 Giai đoạn
-            pipeline.ai2a_conf = float(sc["ai2a_conf"])
-            pipeline.ai2a_model.conf = float(sc["ai2a_conf"])
-            pipeline.ai2b_conf = float(sc["ai2b_conf"])
-            pipeline.ai2b_model.conf = float(sc["ai2b_conf"])
-            pipeline.use_dynamic_ironbow_for_agc = bool(sc["use_dynamic_ironbow"])
-
-            t_pipe0 = time.perf_counter()
-            agg_summary, diag = pipeline.run_strip_pipelined(job_loaded)
-            t_db0 = time.perf_counter()
-            with psycopg.connect(dsn) as conn:
-                # Chuyển trạng thái sang PROCESSING_AI trước khi UPSERT để Trigger 6.0 không bỏ qua bản ghi 'PENDING'
-                with conn.cursor() as cur:
-                    cur.execute("UPDATE flight_campaigns SET status = 'PROCESSING_AI' WHERE id = %s", (campaign_id,))
-                conn.commit()
-                updated_modules, is_latest = upsert_aggregated_faults_to_postgis(
-                    conn=conn,
-                    records=agg_summary.records,
-                    replace_observation_count=False,
-                    commit=True,
-                )
-                reconcile_latest_campaign_solar_modules(conn, campaign_id, commit=True)
-                with conn.cursor() as cur:
-                    cur.execute("UPDATE flight_campaigns SET status = 'COMPLETED' WHERE id = %s", (campaign_id,))
-                conn.commit()
-            db_sync_ms = (time.perf_counter() - t_db0) * 1000.0
-            total_pipe_s = time.perf_counter() - t_pipe0
-
-            # 2e. PUBLISH sự kiện STRIP_PROCESSED & đo độ trễ SLA tới SSE Client
-            pub_ts_ms = time.time() * 1000.0
-            event_payload = {
-                "event_type": "STRIP_PROCESSED",
-                "campaign_id": campaign_id,
-                "plant_id": plant_id,
-                "strip_id": strip_id,
-                "is_latest_campaign": is_latest,
-                "processing_ms": round(total_pipe_s * 1000.0, 2),
-                "published_at_unix_ms": round(pub_ts_ms, 3),
-                "progress": {"processed_pairs": len(image_pairs), "total_pairs": len(image_pairs)},
-                "updated_modules": updated_modules,
-            }
-            r_client.publish(PUBSUB_CAMPAIGN_EVENTS, json.dumps(event_payload, ensure_ascii=False))
-            sse_res = sse.wait_for_strip(strip_id, timeout_s=15.0)
-            if sse_res is None:
-                raise RuntimeError(f"Quá thời gian chờ SSE event cho {strip_id}")
-            recv_ts_ms, _sse_evt = sse_res
-            sse_latency_ms = max(0.01, recv_ts_ms - pub_ts_ms)
-
-            # Kiểm tra API fault_states & ảnh cắt Nadir
-            st_fs, fs_resp = http_json(BACKEND_URL, "GET", f"/api/campaigns/{campaign_id}/fault_states")
-            if st_fs != 200:
-                raise RuntimeError(f"GET fault_states lỗi cho {plant_code}: {st_fs}")
-            n_api_faults = len(fs_resp.get("faults", []))
-            n_coa2 = sum(1 for r in agg_summary.records if r.iec_coa_class == 2)
-            n_coa3 = sum(1 for r in agg_summary.records if r.iec_coa_class == 3)
-            camp_crop_dir = CROPS_DIR / campaign_id
-            n_crops = len(list(camp_crop_dir.glob("*.jpg"))) if camp_crop_dir.exists() else 0
-
-            row = {
-                "plant_code": plant_code,
-                "plant_name": sc["plant_name"],
-                "camera_model": sc["camera_model"],
-                "altitude_m": sc["altitude_m"],
-                "campaign_id": campaign_id,
-                "strip_id": strip_id,
-                "n_pairs": len(image_pairs),
-                "pipeline_total_s": round(total_pipe_s, 2),
-                "throughput_pairs_per_sec": round(len(image_pairs) / max(total_pipe_s, 1e-6), 3),
-                "stage3_mapping_ms": diag.get("stage3_mapping_ms", 0.0),
-                "db_upsert_trigger_ms": round(db_sync_ms, 2),
-                "sse_latency_ms": round(sse_latency_ms, 2),
-                "anchoring_mode": diag.get("anchoring_mode", "BIDIRECTIONAL"),
-                "mean_aisle_intrusion_rate": float(diag.get("mean_aisle_intrusion_rate", 0.0)),
-                "cross_frame_id_agreement_pct": float(diag.get("cross_frame_id_agreement_pct", 0.0)),
-                "n_raw_observations": agg_summary.n_raw_observations,
-                "n_matched_raw": agg_summary.n_matched_raw,
-                "n_aggregated_records": agg_summary.n_aggregated_records,
-                "n_duplicates_removed": agg_summary.n_duplicates_removed,
-                "deduplication_ratio_pct": round(agg_summary.deduplication_ratio_pct, 2),
-                "n_conflict_tracks": agg_summary.n_conflict_tracks,
-                "n_auto_verified": agg_summary.n_auto_verified,
-                "n_pending_qc": agg_summary.n_pending_qc,
-                "n_coa2": n_coa2,
-                "n_coa3": n_coa3,
-                "n_api_fault_states": n_api_faults,
-                "n_crop_files_saved": n_crops,
-            }
             rows.append(row)
-            print(
-                f"[Task 6.1] DONE {plant_code}: {row['n_pairs']} pairs in {row['pipeline_total_s']}s "
-                f"({row['throughput_pairs_per_sec']} pairs/s) | raw={row['n_raw_observations']} -> "
-                f"agg={row['n_aggregated_records']} (dedup={row['deduplication_ratio_pct']}%) | "
-                f"CoA2/3={n_coa2}/{n_coa3} | crops={n_crops} | SSE={row['sse_latency_ms']} ms"
-            )
 
         # 3. Kiểm chứng toàn vẹn PostGIS + Ghost State với đợt bay nháp PENDING
         with psycopg.connect(dsn) as conn:

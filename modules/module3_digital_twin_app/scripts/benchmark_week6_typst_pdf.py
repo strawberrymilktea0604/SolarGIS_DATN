@@ -13,6 +13,7 @@ import argparse
 import concurrent.futures
 import http.client
 import json
+import re
 import subprocess
 import time
 import urllib.parse
@@ -74,11 +75,21 @@ def parse_mem_mib(raw: str) -> Optional[float]:
     return None
 
 
+SAFE_CONTAINER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
+
+
+def _validate_container_name(container_name: str) -> str:
+    if not SAFE_CONTAINER_RE.fullmatch(container_name):
+        raise ValueError(f"Invalid container name: {container_name!r}")
+    return container_name
+
+
 def read_backend_rss_mb(container_name: str) -> Optional[float]:
     """Đọc chính xác VmRSS (MB) của tiến trình PID 1 trong container backend (fallback docker stats)."""
+    safe_container = _validate_container_name(container_name)
     try:
         out = subprocess.check_output(
-            ["docker", "exec", container_name, "grep", "-m1", "VmRSS:", "/proc/1/status"],
+            ["docker", "exec", safe_container, "grep", "-m1", "VmRSS:", "/proc/1/status"],
             text=True,
             stderr=subprocess.DEVNULL,
         ).strip()
@@ -89,7 +100,7 @@ def read_backend_rss_mb(container_name: str) -> Optional[float]:
         pass
     try:
         out = subprocess.check_output(
-            ["docker", "stats", "--no-stream", "--format", "{{.MemUsage}}", container_name],
+            ["docker", "stats", "--no-stream", "--format", "{{.MemUsage}}", safe_container],
             text=True,
             stderr=subprocess.DEVNULL,
         ).strip()

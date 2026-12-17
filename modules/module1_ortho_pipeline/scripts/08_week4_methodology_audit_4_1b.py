@@ -38,21 +38,8 @@ JPG_GLOB = "*.jpg"
 BEST_WEIGHTS_NAME = "best.pt"
 
 
-def _poly_to_aabb(poly: np.ndarray) -> Tuple[float, float, float, float]:
-    xs, ys = poly[:, 0], poly[:, 1]
-    return float(xs.min()), float(ys.min()), float(xs.max()), float(ys.max())
-
-
-def polygon_skew_iou(poly1: np.ndarray, poly2: np.ndarray) -> float:
-    p1 = cv2.convexHull(poly1.astype(np.float32))
-    p2 = cv2.convexHull(poly2.astype(np.float32))
-    a1 = float(cv2.contourArea(p1))
-    a2 = float(cv2.contourArea(p2))
-    if a1 <= 1e-6 or a2 <= 1e-6:
-        return 0.0
-    inter, _ = cv2.intersectConvexConvex(p1, p2)
-    union = a1 + a2 - float(inter)
-    return float(inter) / union if union > 1e-6 else 0.0
+from spatial_grid_index.geometry_utils import poly_to_aabb as _poly_to_aabb
+from spatial_grid_index.geometry_utils import polygon_skew_iou
 
 
 def load_gt_obb_and_meta(dataset_root: Path, split: str, stem: str, w: int = 1024, h: int = 1024):

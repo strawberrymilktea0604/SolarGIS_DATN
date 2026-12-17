@@ -595,6 +595,57 @@ _CALIB_ITER_GATES: Tuple[Tuple[float, float, float], ...] = (
 )
 
 
+def _run_homography_iterations(
+    pair_records: Sequence[Dict[str, Any]],
+    h_init: np.ndarray,
+    best_beta: float,
+    nominal_alt: float,
+    camera_model: str,
+    res_scale: float,
+    n_iterations: int,
+    affine_inlier_threshold: int,
+    ransac_reproj_threshold_px: float,
+) -> Tuple[np.ndarray, int, int, float, float]:
+    h_curr = h_init.copy()
+    best_h = h_init.copy()
+    best_inliers = 0
+    best_total = 0
+    best_rmse = 0.0
+    best_mean_iou = 0.0
+
+    for it in range(n_iterations):
+        iou_gate, base_corner_gate, base_center_radius = _CALIB_ITER_GATES[min(it, len(_CALIB_ITER_GATES) - 1)]
+        src_pts, dst_pts, matched_ious = _collect_corner_correspondences(
+            pair_records=pair_records,
+            h_curr=h_curr,
+            best_beta=best_beta,
+            nominal_alt=nominal_alt,
+            camera_model=camera_model,
+            iou_gate=iou_gate,
+            corner_dist_gate=base_corner_gate * res_scale,
+            center_radius=base_center_radius * res_scale,
+        )
+        if len(src_pts) < 8:
+            break
+
+        src_arr = np.asarray(src_pts, dtype=np.float64)
+        dst_arr = np.asarray(dst_pts, dtype=np.float64)
+        h_est, n_inliers, rmse = _estimate_and_refine_homography(
+            src_arr, dst_arr, affine_inlier_threshold, ransac_reproj_threshold_px * res_scale
+        )
+        if h_est is None:
+            break
+
+        h_curr = h_est
+        best_h = h_est
+        best_inliers = n_inliers
+        best_total = len(src_arr)
+        best_rmse = rmse
+        best_mean_iou = float(np.mean(matched_ious)) if matched_ious else 0.0
+
+    return best_h, best_inliers, best_total, best_rmse, best_mean_iou
+
+
 def calibrate_homography_from_correspondences(
     pair_records: Sequence[Dict[str, Any]],
     altitude_band: str,
@@ -633,41 +684,17 @@ def calibrate_homography_from_correspondences(
             pair_records, h_curr, np.linspace(-0.70, 0.10, 17), nominal_alt, camera_model, 120.0 * res_scale
         )
 
-    best_h = h_curr.copy()
-    best_inliers = 0
-    best_total = 0
-    best_rmse = 0.0
-    best_mean_iou = 0.0
-
-    for it in range(n_iterations):
-        iou_gate, base_corner_gate, base_center_radius = _CALIB_ITER_GATES[min(it, len(_CALIB_ITER_GATES) - 1)]
-        src_pts, dst_pts, matched_ious = _collect_corner_correspondences(
-            pair_records=pair_records,
-            h_curr=h_curr,
-            best_beta=best_beta,
-            nominal_alt=nominal_alt,
-            camera_model=camera_model,
-            iou_gate=iou_gate,
-            corner_dist_gate=base_corner_gate * res_scale,
-            center_radius=base_center_radius * res_scale,
-        )
-        if len(src_pts) < 8:
-            break
-
-        src_arr = np.asarray(src_pts, dtype=np.float64)
-        dst_arr = np.asarray(dst_pts, dtype=np.float64)
-        h_est, n_inliers, rmse = _estimate_and_refine_homography(
-            src_arr, dst_arr, affine_inlier_threshold, ransac_reproj_threshold_px * res_scale
-        )
-        if h_est is None:
-            break
-
-        h_curr = h_est
-        best_h = h_est
-        best_inliers = n_inliers
-        best_total = len(src_arr)
-        best_rmse = rmse
-        best_mean_iou = float(np.mean(matched_ious)) if matched_ious else 0.0
+    best_h, best_inliers, best_total, best_rmse, best_mean_iou = _run_homography_iterations(
+        pair_records=pair_records,
+        h_init=h_curr,
+        best_beta=best_beta,
+        nominal_alt=nominal_alt,
+        camera_model=camera_model,
+        res_scale=res_scale,
+        n_iterations=n_iterations,
+        affine_inlier_threshold=affine_inlier_threshold,
+        ransac_reproj_threshold_px=ransac_reproj_threshold_px,
+    )
 
     # Tinh chỉnh mịn lại β^(h) quanh best_beta sau khi H_static đã hội tụ
     if has_motion and best_inliers > 0:
