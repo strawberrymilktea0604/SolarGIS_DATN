@@ -20,8 +20,8 @@ ENV LD_LIBRARY_PATH="/opt/dji_tsdk:${LD_LIBRARY_PATH}"
 
 WORKDIR /app
 
-COPY modules/module2_uav_thermal_ai/requirements-worker.txt /app/requirements-worker.txt
-RUN pip install --no-cache-dir --only-binary :all: -r /app/requirements-worker.txt
+COPY modules/module2_uav_thermal_ai/requirements-worker.lock.txt /app/requirements-worker.lock.txt
+RUN pip install --no-cache-dir --only-binary :all: --require-hashes -r /app/requirements-worker.lock.txt
 
 COPY packages/spatial_grid_index /app/packages/spatial_grid_index
 COPY modules/module2_uav_thermal_ai /app/modules/module2_uav_thermal_ai
