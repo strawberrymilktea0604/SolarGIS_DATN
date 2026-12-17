@@ -26,8 +26,24 @@ Chi tiết số liệu: [metrics/audit_pca_summary.csv](metrics/audit_pca_summar
 ### 3.2. Biểu đồ thống kê tỷ lệ khôi phục theo từng nhà máy
 ![Biểu đồ thống kê tấm pin gốc và tấm pin khôi phục vùng méo trên 4 nhà máy](figures/pca_recovery_bar_chart.png)
 
-## 4. Lệnh tái lập cục bộ (Reproducibility)
+## 4. Kiểm toán Mẫu Độc lập Phần bù `TT12` (`+5,219` tấm PCA vs `5,544` ứng viên ONNX trên ảnh Ortho Z21)
+
+Do riêng nhà máy `TT12` đóng góp **`5,219 / 5,955` (`87,64%`)** tổng số tấm khôi phục của toàn bộ V3, nhóm thực hiện kiểm toán mẫu phân tầng độc lập theo toàn bộ 8 Block (`Block1..Block8`, `N = 80`, `seed = 42`) kết hợp kiểm tra trực quan 100% từng đa giác chồng trực tiếp lên ảnh nền Ortho `Z21` (`data/artifacts/tt12_ortho.pmtiles`) và đối chiếu chéo với bộ phát hiện thị giác độc lập AI 1 ONNX (`tt12_ai1_onnx_preds.gpkg`, `tt12_onnx_completed.gpkg`):
+
+| Nhóm kiểm định (`TT12`) | Quy mô mẫu / Tổng thể | Đạt ngưỡng phổ Ortho `Z21` ($\ge 45\%$) | Xác nhận chéo bởi AI 1 ONNX (`IoU ≥ 0,30` hoặc `d ≤ 0,524 m`) | **Visual Precision (Kiểm tra trực quan 100% ảnh Ortho)** | Ghi chú định tính |
+| :--- | :---: | :---: | :---: | :---: | :--- |
+| **Tổng thể PCA V3 (`TT12`)** | `5,219` tấm | `100%` (tích hợp cổng lọc Task 1.2) | `4,515 / 5,219` (**`86,51%`** $\le 0,524\text{ m}$; **`94,46%`** $\le 1,00\text{ m}$) | — | Khớp hình học & thị giác rất cao trên toàn nhà máy |
+| **Mẫu phân tầng PCA V3 (`seed=42`)** | **`80` tấm** (`Block1..Block8`) | **`80 / 80` (`100,0%`)** (`TB = 78,52%`) | **`71 / 80` (`88,75%`)** (`Median Skew-IoU = 0,7848`) | **`79 / 80 = 98,75%`** *(95% Wilson CI: `93,25%–99,78%`)* | Duy nhất `1/80` ca FP (`#65`, `tt12_block7_string11_42515`: bóng tối khe hở kỹ thuật `px=47%`); ngược lại `8/80` ca vùng méo seamline nặng ONNX bỏ sót nhưng PCA khôi phục đúng tấm thật |
+| **Mẫu phân tầng ONNX-only dư (`+325` chênh lệch)** | **`20` tấm** (từ `1,043` ứng viên ONNX không khớp PCA $\le 0,524\text{ m}$) | `16 / 20` (`80,0%`) (`TB = 69,25%`) | `19 / 20` (`95,0%`) | **`16 / 20 = 80,0%`** (`4/20` ca FP bóng đổ/mép đất/vũng nước) | Lý giải định lượng vì sao giữ **PCA V3 (`145,979`)** làm lưới chuẩn PostGIS và đặt ONNX (`146,240`) ở vai trò ứng viên hỗ trợ |
+
+- Số liệu từng tấm: [metrics/tt12_stratified_80_sample_audit.csv](metrics/tt12_stratified_80_sample_audit.csv), [metrics/tt12_stratified_80_sample_audit.json](metrics/tt12_stratified_80_sample_audit.json).
+- Ảnh kiểm chứng trực quan 80 tấm (`#01–#40` & `#41–#80`):
+  - [figures/tt12_pca_80sample_audit_sheet1.png](figures/tt12_pca_80sample_audit_sheet1.png)
+  - [figures/tt12_pca_80sample_audit_sheet2.png](figures/tt12_pca_80sample_audit_sheet2.png)
+
+## 5. Lệnh tái lập cục bộ (Reproducibility)
 ```powershell
 python modules\module1_ortho_pipeline\scripts\02_pca_gap_interp.py
 python modules\module1_ortho_pipeline\scripts\05_generate_week1_reports.py
+python modules\module1_ortho_pipeline\scripts\17_audit_tt12_pca_vs_onnx_sample.py
 ```

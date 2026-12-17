@@ -61,6 +61,14 @@ pub struct CachedMvtTile {
     pub etag: String,
 }
 
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct CampaignStripQcDiagnostics {
+    pub unmatched_observations_count: i32,
+    pub mean_aisle_intrusion_rate: Option<f64>,
+    pub aisle_intrusion_warning: bool,
+    pub strip_qc_warning: Option<String>,
+}
+
 #[derive(Clone)]
 pub struct AppState {
     pub db_pool: PgPool,
@@ -68,6 +76,7 @@ pub struct AppState {
     pub event_tx: broadcast::Sender<String>,
     pub tile_cache: Arc<RwLock<HashMap<String, CachedMvtTile>>>,
     pub plant_id_map: Arc<RwLock<HashMap<String, i32>>>,
+    pub campaign_qc_diagnostics: Arc<RwLock<HashMap<Uuid, CampaignStripQcDiagnostics>>>,
     pub total_mvt_requests: Arc<AtomicU64>,
     pub cache_hits: Arc<AtomicU64>,
     pub pdf_export_semaphore: Arc<tokio::sync::Semaphore>,
@@ -117,6 +126,60 @@ fn extract_plant_id_from_pubsub_payload(payload: &str) -> Option<i32> {
         .ok()
         .and_then(|v| v.get("plant_id").and_then(|x| x.as_i64()))
         .and_then(|id| i32::try_from(id).ok())
+}
+
+pub(crate) fn record_strip_qc_diagnostics_from_payload(
+    store: &Arc<RwLock<HashMap<Uuid, CampaignStripQcDiagnostics>>>,
+    payload: &str,
+) {
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(payload) else {
+        return;
+    };
+    if val.get("event_type").and_then(|v| v.as_str()) != Some("STRIP_PROCESSED") {
+        return;
+    }
+    let Some(cid_str) = val.get("campaign_id").and_then(|v| v.as_str()) else {
+        return;
+    };
+    let Ok(cid) = Uuid::parse_str(cid_str) else {
+        return;
+    };
+    let unmatched = val
+        .get("unmatched_observations_count")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(0)
+        .max(0) as i32;
+    let aisle_rate = val
+        .get("mean_aisle_intrusion_rate")
+        .and_then(|v| v.as_f64());
+    let aisle_warn = val
+        .get("aisle_intrusion_warning")
+        .and_then(|v| v.as_bool())
+        .unwrap_or_else(|| aisle_rate.map(|r| r > 0.08).unwrap_or(false));
+    let warning_msg = val
+        .get("strip_qc_warning")
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+
+    if let Ok(mut guard) = store.write() {
+        if guard.len() >= 512 && !guard.contains_key(&cid) {
+            guard.clear();
+        }
+        let entry = guard.entry(cid).or_default();
+        entry.unmatched_observations_count = entry.unmatched_observations_count.saturating_add(unmatched);
+        if let Some(rate) = aisle_rate {
+            entry.mean_aisle_intrusion_rate = Some(
+                entry
+                    .mean_aisle_intrusion_rate
+                    .map(|prev| prev.max(rate))
+                    .unwrap_or(rate),
+            );
+        }
+        entry.aisle_intrusion_warning = entry.aisle_intrusion_warning || aisle_warn;
+        if let Some(msg) = warning_msg {
+            entry.strip_qc_warning = Some(msg);
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -200,6 +263,7 @@ async fn spawn_redis_pubsub_bridge(
     redis_client: redis::Client,
     event_tx: broadcast::Sender<String>,
     tile_cache: Arc<RwLock<HashMap<String, CachedMvtTile>>>,
+    campaign_qc_diagnostics: Arc<RwLock<HashMap<Uuid, CampaignStripQcDiagnostics>>>,
 ) {
     loop {
         match redis_client.get_async_pubsub().await {
@@ -229,6 +293,7 @@ async fn spawn_redis_pubsub_bridge(
                         // Xóa có chọn lọc cache Vector Tiles theo plant_id (tránh xóa sạch cache của các nhà máy khác)
                         let plant_id_opt = extract_plant_id_from_pubsub_payload(&payload);
                         invalidate_plant_tile_cache(&tile_cache, plant_id_opt);
+                        record_strip_qc_diagnostics_from_payload(&campaign_qc_diagnostics, &payload);
                         let _ = event_tx.send(payload);
                     }
                 }
@@ -275,12 +340,14 @@ async fn async_main() -> anyhow::Result<()> {
     let redis_client = redis::Client::open(redis_url.as_str())?;
     let (event_tx, _) = broadcast::channel::<String>(256);
     let tile_cache = Arc::new(RwLock::new(HashMap::with_capacity(MAX_TILE_CACHE_ENTRIES)));
+    let campaign_qc_diagnostics = Arc::new(RwLock::new(HashMap::new()));
 
     // Khởi chạy cầu nối nền Redis Pub/Sub -> Broadcast SSE
     tokio::spawn(spawn_redis_pubsub_bridge(
         redis_client.clone(),
         event_tx.clone(),
         tile_cache.clone(),
+        campaign_qc_diagnostics.clone(),
     ));
 
     let max_pdf_concurrent: usize = std::env::var("PDF_EXPORT_MAX_CONCURRENT")
@@ -295,6 +362,7 @@ async fn async_main() -> anyhow::Result<()> {
         event_tx,
         tile_cache,
         plant_id_map: Arc::new(RwLock::new(HashMap::new())),
+        campaign_qc_diagnostics,
         total_mvt_requests: Arc::new(AtomicU64::new(0)),
         cache_hits: Arc::new(AtomicU64::new(0)),
         pdf_export_semaphore: Arc::new(tokio::sync::Semaphore::new(max_pdf_concurrent)),
@@ -1019,13 +1087,24 @@ async fn get_campaign_fault_states(
         }
     };
 
+    let qc_diag = state
+        .campaign_qc_diagnostics
+        .read()
+        .ok()
+        .and_then(|guard| guard.get(&campaign_id).cloned())
+        .unwrap_or_default();
+
     (
         StatusCode::OK,
         Json(json!({
             "campaign_id": campaign_id,
             "is_latest": is_latest,
             "irradiance_wm2": irradiance_wm2,
-            "faults": faults
+            "faults": faults,
+            "unmatched_observations_count": qc_diag.unmatched_observations_count,
+            "mean_aisle_intrusion_rate": qc_diag.mean_aisle_intrusion_rate,
+            "aisle_intrusion_warning": qc_diag.aisle_intrusion_warning,
+            "strip_qc_warning": qc_diag.strip_qc_warning
         })),
     )
         .into_response()
@@ -3216,5 +3295,66 @@ mod tests {
         let mut h2 = HeaderMap::new();
         h2.insert("x-api-key", HeaderValue::from_static("secret-key-123"));
         assert!(verify_mutating_api_key(&h2, "secret-key-123"));
+    }
+
+    #[test]
+    fn strip_qc_diagnostics_records_tt12_unmatched_and_aisle_intrusion_warning() {
+        let store = Arc::new(RwLock::new(HashMap::new()));
+        let cid = Uuid::parse_str("2e913569-f1be-41e3-996c-8a0d85853192").unwrap();
+        let payload = serde_json::json!({
+            "event_type": "STRIP_PROCESSED",
+            "campaign_id": cid.to_string(),
+            "plant_id": 4,
+            "unmatched_observations_count": 1,
+            "mean_aisle_intrusion_rate": 0.1163,
+            "aisle_intrusion_warning": true,
+            "strip_qc_warning": "Cảnh báo QC dải bay: Aisle-Intrusion=11.6% (>8%) và 1 quan sát ngoài lưới CAD"
+        })
+        .to_string();
+
+        record_strip_qc_diagnostics_from_payload(&store, &payload);
+        let guard = store.read().expect("lock read");
+        let diag = guard.get(&cid).expect("diagnostic entry present");
+        assert_eq!(diag.unmatched_observations_count, 1);
+        assert_eq!(diag.mean_aisle_intrusion_rate, Some(0.1163));
+        assert!(diag.aisle_intrusion_warning);
+        assert!(diag.strip_qc_warning.as_deref().unwrap().contains("11.6%"));
+    }
+
+    #[test]
+    fn campaign_progress_event_is_backward_compatible_and_supports_tt12_qc_warning() {
+        let legacy_json = r#"{
+            "event_type": "STRIP_PROCESSED",
+            "campaign_id": "2e913569-f1be-41e3-996c-8a0d85853192",
+            "plant_id": 4,
+            "is_latest_campaign": true,
+            "strip_id": "STRIP_01",
+            "progress": { "processed_pairs": 10, "total_pairs": 10 },
+            "updated_modules": [],
+            "timestamp": null
+        }"#;
+        let legacy: solar_shared::CampaignProgressEvent = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(legacy.unmatched_observations_count, 0);
+        assert!(!legacy.aisle_intrusion_warning);
+        assert!(legacy.strip_qc_warning.is_none());
+
+        let tt12_json = r#"{
+            "event_type": "STRIP_PROCESSED",
+            "campaign_id": "2e913569-f1be-41e3-996c-8a0d85853192",
+            "plant_id": 4,
+            "is_latest_campaign": true,
+            "strip_id": "TT12_39M_STRIP_01",
+            "progress": { "processed_pairs": 40, "total_pairs": 40 },
+            "updated_modules": [],
+            "timestamp": null,
+            "unmatched_observations_count": 1,
+            "mean_aisle_intrusion_rate": 0.1163,
+            "aisle_intrusion_warning": true,
+            "strip_qc_warning": "Cảnh báo QC dải bay: Aisle-Intrusion=11.6% (>8%)"
+        }"#;
+        let tt12: solar_shared::CampaignProgressEvent = serde_json::from_str(tt12_json).unwrap();
+        assert_eq!(tt12.unmatched_observations_count, 1);
+        assert!(tt12.aisle_intrusion_warning);
+        assert!(tt12.strip_qc_warning.as_deref().unwrap().contains("11.6%"));
     }
 }

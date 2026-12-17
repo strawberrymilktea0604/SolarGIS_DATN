@@ -1,0 +1,81 @@
+{
+  "plant_code": "TT12",
+  "seed": 42,
+  "ortho_source": "data/artifacts/tt12_ortho.pmtiles",
+  "ortho_zoom": 21,
+  "population_counts": {
+    "pca_total_modules": 36997,
+    "pca_original_qgis": 31778,
+    "pca_recovered": 5219,
+    "onnx_completed_total": 37322,
+    "onnx_completed_recovered": 5544,
+    "onnx_raw_predictions": 61498,
+    "full_pca_confirmed_by_onnx_pred_0524m": 4515,
+    "full_pca_confirmed_by_onnx_pred_0524m_pct": 86.51,
+    "full_pca_confirmed_by_onnx_pred_1000m": 4930,
+    "full_pca_confirmed_by_onnx_pred_1000m_pct": 94.46,
+    "full_pca_confirmed_by_onnx_completed_0524m": 4501,
+    "full_pca_confirmed_by_onnx_completed_0524m_pct": 86.24,
+    "onnx_only_excess_count": 1043
+  },
+  "spectral_thresholds_z21": {
+    "min_luma": 103.89859999999999,
+    "max_luma": 205.443,
+    "max_rb": 11.0,
+    "max_exg": 30.0
+  },
+  "pca_80_sample_summary": {
+    "n_samples": 80,
+    "block_distribution": {
+      "Block1": 1,
+      "Block2": 2,
+      "Block3": 5,
+      "Block4": 5,
+      "Block5": 18,
+      "Block6": 29,
+      "Block7": 19,
+      "Block8": 1
+    },
+    "spectral_ok_count": 80,
+    "spectral_ok_pct": 100.0,
+    "onnx_confirmed_count": 71,
+    "onnx_confirmed_pct": 88.75,
+    "confirmed_both_count": 71,
+    "spectral_only_count": 9,
+    "onnx_only_low_spec_count": 0,
+    "borderline_review_count": 0,
+    "mean_panel_pixel_ratio": 0.7852,
+    "median_onnx_pred_iou": 0.7848
+  },
+  "onnx_only_20_sample_summary": {
+    "n_samples": 20,
+    "spectral_ok_count": 16,
+    "spectral_ok_pct": 80.0,
+    "onnx_confirmed_count": 19,
+    "onnx_confirmed_pct": 95.0,
+    "borderline_review_count": 0,
+    "mean_panel_pixel_ratio": 0.6925
+  },
+  "visual_audit_summary": {
+    "auditor_method": "Direct human-in-the-loop visual inspection on Z21 PMTiles Ortho contact sheets (tt12_pca_80sample_audit_sheet1/2.png & tt12_onnx_only_20sample_audit_sheet.png)",
+    "pca_80_real_panels": 79,
+    "pca_80_false_positives": 1,
+    "pca_80_fp_sample_ids": [
+      "#65 (tt12_block7_string11_42515 — dark shadow in 1-panel structural gap passed 47%>=45% spectral gate)"
+    ],
+    "pca_80_visual_precision_pct": 98.75,
+    "pca_80_wilson_95ci_pct": [
+      93.25,
+      99.78
+    ],
+    "onnx_only_20_real_panels": 16,
+    "onnx_only_20_false_positives": 4,
+    "onnx_only_20_fp_sample_ids": [
+      "#O01 (soil/edge)",
+      " #O02 (shadow/aisle)",
+      "#O03 (water/mud gap)",
+      "#O04 (panel shadow on sand)"
+    ],
+    "onnx_only_20_visual_precision_pct": 80.0
+  }
+}

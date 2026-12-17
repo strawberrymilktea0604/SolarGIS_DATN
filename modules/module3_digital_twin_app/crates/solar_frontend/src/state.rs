@@ -459,6 +459,11 @@ pub struct AppSignals {
     pub qc_summary: RwSignal<Option<QcQueueSummary>>,
     pub qc_only_pending: RwSignal<bool>,
     pub qc_auto_advance: RwSignal<bool>,
+
+    // Strip-Level QC Diagnostics (unmatched & Aisle-Intrusion > 8% warning, e.g. TT12_39M)
+    pub unmatched_observations_count: RwSignal<i32>,
+    pub aisle_intrusion_warning: RwSignal<bool>,
+    pub strip_qc_warning: RwSignal<Option<String>>,
 }
 
 impl AppSignals {
@@ -528,6 +533,9 @@ impl AppSignals {
             qc_summary: create_rw_signal(None),
             qc_only_pending: create_rw_signal(false),
             qc_auto_advance: create_rw_signal(true),
+            unmatched_observations_count: create_rw_signal(0),
+            aisle_intrusion_warning: create_rw_signal(false),
+            strip_qc_warning: create_rw_signal(None),
         }
     }
 }

@@ -1247,6 +1247,52 @@ def _mock_detect_faults_for_strip(
     return updated_modules
 
 
+AISLE_INTRUSION_WARNING_THRESHOLD = 0.08
+
+
+def build_strip_qc_diagnostics(
+    n_raw_observations: int,
+    n_matched_raw: int,
+    mean_aisle_intrusion_rate: Optional[float],
+    aisle_threshold: float = AISLE_INTRUSION_WARNING_THRESHOLD,
+) -> Dict[str, Any]:
+    """
+    Tổng hợp chỉ số QC dải bay (không phá ERD 7 bảng) để ngăn trường hợp
+    nhà máy có `0` bản ghi lỗi ghép được (như TT12_39M: 1 quan sát ngoài lưới CAD,
+    Aisle-Intrusion = 11,63% > 8%) biến mất im lặng trên giao diện O&M.
+    """
+    unmatched_count = max(0, int(n_raw_observations) - int(n_matched_raw))
+    rate_val: Optional[float] = None
+    if mean_aisle_intrusion_rate is not None and np.isfinite(float(mean_aisle_intrusion_rate)):
+        rate_val = round(float(mean_aisle_intrusion_rate), 4)
+    aisle_warning = bool(rate_val is not None and rate_val > float(aisle_threshold))
+
+    warning_msg: Optional[str] = None
+    if aisle_warning and unmatched_count > 0:
+        warning_msg = (
+            f"Cảnh báo QC dải bay: Aisle-Intrusion={rate_val * 100.0:.1f}% (>8%) và "
+            f"{unmatched_count} quan sát ngoài lưới CAD không ghép được — "
+            f"Cần bay thấp hơn (31–35m) hoặc bổ sung đa giác CAD .gpkg khu vực này."
+        )
+    elif aisle_warning:
+        warning_msg = (
+            f"Cảnh báo QC dải bay: Aisle-Intrusion={rate_val * 100.0:.1f}% (>8%) — "
+            f"Độ lệch chiếu vượt ngưỡng, cần bay thấp hơn (31–35m) hoặc kiểm tra lưới CAD khu vực này."
+        )
+    elif unmatched_count > 0 and int(n_matched_raw) == 0:
+        warning_msg = (
+            f"Cảnh báo QC dải bay: {unmatched_count} quan sát bất thường nhiệt nằm ngoài lưới CAD "
+            f"(0 log ghép được) — Cần bay thấp hơn hoặc bổ sung đa giác CAD .gpkg khu vực này."
+        )
+
+    return {
+        "unmatched_observations_count": unmatched_count,
+        "mean_aisle_intrusion_rate": rate_val,
+        "aisle_intrusion_warning": aisle_warning,
+        "strip_qc_warning": warning_msg,
+    }
+
+
 def _mark_campaign_processing_ai(conn: psycopg.Connection, campaign_id: str) -> None:
     with conn.cursor() as cur:
         cur.execute(
@@ -1309,6 +1355,11 @@ def process_strip_job(
     )
 
     is_latest = True
+    qc_diag = build_strip_qc_diagnostics(
+        n_raw_observations=0,
+        n_matched_raw=0,
+        mean_aisle_intrusion_rate=0.0,
+    )
     if WORKER_MODE in ("REAL_AI", "REAL"):
         # Bước 1: Đánh dấu PROCESSING_AI TRƯỚC khi chạy suy luận (nhả kết nối DB ngay sau commit)
         if conn is not None:
@@ -1320,6 +1371,11 @@ def process_strip_job(
         # Bước 2: Chạy suy luận AI 2A/2B + Homography + Hungarian không giữ kết nối PostGIS
         pipeline = _get_or_init_real_ai_pipeline()
         agg_summary, diag = pipeline.run_strip_pipelined(job)
+        qc_diag = build_strip_qc_diagnostics(
+            n_raw_observations=agg_summary.n_raw_observations,
+            n_matched_raw=agg_summary.n_matched_raw,
+            mean_aisle_intrusion_rate=diag.get("mean_aisle_intrusion_rate"),
+        )
 
         # Bước 3: Mượn kết nối ngắn để Bulk UPSERT + đối soát hoàn tất chiến dịch
         def _commit_real_ai_results(active_conn: psycopg.Connection):
@@ -1419,6 +1475,10 @@ def process_strip_job(
             "total_pairs": total_pairs,
         },
         "updated_modules": updated_modules,
+        "unmatched_observations_count": qc_diag["unmatched_observations_count"],
+        "mean_aisle_intrusion_rate": qc_diag["mean_aisle_intrusion_rate"],
+        "aisle_intrusion_warning": qc_diag["aisle_intrusion_warning"],
+        "strip_qc_warning": qc_diag["strip_qc_warning"],
     }
 
 

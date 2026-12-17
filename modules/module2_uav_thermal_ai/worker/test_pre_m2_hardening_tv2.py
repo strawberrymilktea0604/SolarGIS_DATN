@@ -333,3 +333,31 @@ def test_decode_thermal_temp_map_accepts_native_sdk_backend_without_error_log(
     assert out is fake_temp
     assert not [rec for rec in caplog.records if rec.levelno >= logging.ERROR]
 
+
+def test_strip_qc_diagnostics_flags_tt12_unmatched_and_aisle_intrusion() -> None:
+    """Ngăn kịch bản TT12_39M (0 log ghép được, 1 quan sát ngoài lưới CAD, Aisle-Intrusion 11.63%) biến mất im lặng."""
+    from modules.module2_uav_thermal_ai.worker.redis_consumer import build_strip_qc_diagnostics
+
+    tt12_diag = build_strip_qc_diagnostics(
+        n_raw_observations=1,
+        n_matched_raw=0,
+        mean_aisle_intrusion_rate=0.1163,
+    )
+    assert tt12_diag["unmatched_observations_count"] == 1
+    assert tt12_diag["mean_aisle_intrusion_rate"] == 0.1163
+    assert tt12_diag["aisle_intrusion_warning"] is True
+    assert tt12_diag["strip_qc_warning"] is not None
+    assert "11.6%" in tt12_diag["strip_qc_warning"]
+    assert "CAD" in tt12_diag["strip_qc_warning"]
+
+    # Trường hợp bình thường (TN19_31M: 0 unmatched, Aisle-Intrusion 1.4%)
+    tn19_diag = build_strip_qc_diagnostics(
+        n_raw_observations=252,
+        n_matched_raw=252,
+        mean_aisle_intrusion_rate=0.014,
+    )
+    assert tn19_diag["unmatched_observations_count"] == 0
+    assert tn19_diag["aisle_intrusion_warning"] is False
+    assert tn19_diag["strip_qc_warning"] is None
+
+
