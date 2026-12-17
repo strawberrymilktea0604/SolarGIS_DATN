@@ -44,7 +44,7 @@ TSDK_LINUX = ["libdirp.so", "libv_dirp.so", "libv_girp.so", "libv_iirp.so", "lib
 TSDK_WIN = ["libdirp.dll", "libv_dirp.dll", "libv_girp.dll", "libv_iirp.dll", "libv_list.ini"]
 
 
-OPTIONAL_ONNX = [
+REQUIRED_ONNX = [
     ("AI 1 FP32", "data/artifacts/weights/module1/ai1_ortho_obb_fp32.onnx"),
     ("AI 1 INT8", "data/artifacts/weights/module1/ai1_ortho_obb_int8.onnx"),
     ("AI 2A FP32", "data/artifacts/weights/module2/ai2a_rgb_panel_yolo11s_obb_best.onnx"),
@@ -155,7 +155,13 @@ def _sync_pmtiles_files(from_dir: Path | None, missing_items: list[str]) -> None
         print("[OK] 4. Bản đồ nền trực giao (.pmtiles): Đủ 4/4 nhà máy")
 
 
-def _sync_single_weight(label: str, rel_path: str, from_dir: Path | None, missing_items: list[str]) -> bool:
+def _sync_single_artifact(
+    category: str,
+    label: str,
+    rel_path: str,
+    from_dir: Path | None,
+    missing_items: list[str],
+) -> bool:
     dst = ROOT / rel_path
     dst.parent.mkdir(parents=True, exist_ok=True)
     fname = dst.name
@@ -170,34 +176,30 @@ def _sync_single_weight(label: str, rel_path: str, from_dir: Path | None, missin
             shutil.copy2(src_found, dst)
             print(f"  [SYNCED] {fname} -> {rel_path}")
     if dst.exists():
-        mb = dst.stat().st_size / (1024 * 1024)
-        print(f"  [OK] Weights {label}: {rel_path} ({mb:.2f} MB)")
+        mib = dst.stat().st_size / (1024 * 1024)
+        print(f"  [OK] {category} {label}: {rel_path} ({mib:.2f} MiB)")
         return True
-    print(f"  [MISSING] Weights {label}: Chưa có {rel_path} (tải từ Google Drive nhóm)")
+    print(f"  [MISSING] {category} {label}: Chưa có {rel_path} (tải từ Google Drive nhóm)")
     missing_items.append(rel_path)
     return False
 
 
 def _sync_weight_files(from_dir: Path | None, missing_items: list[str]) -> None:
     weights_ok_all = all(
-        _sync_single_weight(label, rel_path, from_dir, missing_items)
+        _sync_single_artifact("Weights", label, rel_path, from_dir, missing_items)
         for label, rel_path in REQUIRED_WEIGHTS
     )
     if weights_ok_all:
         print("[OK] 5. Trọng số Production AI (.pt): Đủ 3/3 mô hình (AI 1, AI 2A, AI 2B)")
 
 
-def _check_optional_onnx() -> None:
-    onnx_present = 0
-    for label, rel_path in OPTIONAL_ONNX:
-        p = ROOT / rel_path
-        if p.exists():
-            onnx_present += 1
-            mb = p.stat().st_size / (1024 * 1024)
-            print(f"  [OK] ONNX {label}: {rel_path} ({mb:.2f} MB)")
-        else:
-            print(f"  [OPTIONAL] ONNX {label}: Chưa có {rel_path} (xuất bằng script export ONNX tương ứng)")
-    print(f"[INFO] 6. Trọng số tăng tốc ONNX Runtime: {onnx_present}/{len(OPTIONAL_ONNX)} tệp sẵn sàng")
+def _sync_onnx_files(from_dir: Path | None, missing_items: list[str]) -> None:
+    onnx_ok_all = all(
+        _sync_single_artifact("ONNX", label, rel_path, from_dir, missing_items)
+        for label, rel_path in REQUIRED_ONNX
+    )
+    if onnx_ok_all:
+        print(f"[OK] 6. Trọng số tăng tốc ONNX Runtime (.onnx): Đủ {len(REQUIRED_ONNX)}/{len(REQUIRED_ONNX)} tệp bắt buộc")
 
 
 def _print_summary(missing_items: list[str]) -> None:
@@ -224,7 +226,7 @@ def check_and_sync(from_dir: Path | None = None, init_env: bool = False) -> int:
     _sync_gpkg_files(from_dir, missing_items)
     _sync_pmtiles_files(from_dir, missing_items)
     _sync_weight_files(from_dir, missing_items)
-    _check_optional_onnx()
+    _sync_onnx_files(from_dir, missing_items)
     _print_summary(missing_items)
     return 0
 

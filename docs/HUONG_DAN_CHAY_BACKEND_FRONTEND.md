@@ -252,6 +252,10 @@ Sau khi hoàn tất đợt gia cố `Pre-M2 Hardening` và kết xuất PDF `Typ
 ```bash
 # 1. Đặt chứng chỉ Cloudflare Origin CA (15 năm) ngoài Git tại:
 #    /etc/solargis/certs/origin.pem và /etc/solargis/certs/origin.key
+#    Cấp quyền đọc an toàn cho user non-root của nginx-unprivileged (UID 101:101):
+chown 101:101 /etc/solargis/certs/origin.pem /etc/solargis/certs/origin.key
+chmod 644 /etc/solargis/certs/origin.pem
+chmod 600 /etc/solargis/certs/origin.key
 # 2. Cấp quyền ghi cho user non-root (UID 1000:1000 — appuser/worker trong container) đối với các thư mục bind-mount
 mkdir -p data/uploads data/crops
 chown -R 1000:1000 data/uploads data/crops

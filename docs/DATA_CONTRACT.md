@@ -2,8 +2,8 @@
 
 - **Dự án:** Hệ thống Bản sao số (Digital Twin) & AI Đa luồng Giám sát Nhà máy Điện mặt trời từ Dữ liệu UAV
 - **Kho mã nguồn:** `solargis-digital-twin-rust`
-- **Phiên bản:** `V6.1 (Locked Freeze - Production-Ready)`
-- **Ngày hiệu lực:** `16/11/2026`
+- **Phiên bản:** `V6.3 (Synced Pre-M2 & IEC TS 62446-3 Clause 7.4 Hardened)`
+- **Ngày hiệu lực:** `17/12/2026`
 - **Thành viên ký kết:** Thành viên 1 (Module 1 – 33%) | Thành viên 2 (Module 2 – 33%) | Thành viên 3 (Module 3 – 34%)
 
 ---
@@ -33,19 +33,26 @@ Mọi module trong hệ thống (Python AI 1, Python AI 2, Rust Axum Backend, Po
   - Dùng làm **top-level Feature ID** trong `ST_AsMVT(..., 'mvt_id')` và `map.setFeatureState({ id: mvt_id })`.
   - **Tuyệt đối không** dùng `promoteId: "module_id"` trên MapLibre GL JS để tránh nghẽn bộ nhớ WebGL và lỗi ép kiểu số nguyên.
 
-### 1.3. Bảng mã 4 lớp lỗi nhiệt & Phân hạng chuẩn IEC TS 62446-3:2017
+### 1.3. Bảng mã 4 lớp lỗi nhiệt & Sàng lọc Phân hạng Sơ bộ chuẩn IEC TS 62446-3:2017
 
-| `class_id` (YOLO-OBB) | `fault_class` (DB & JSON) | Thứ tự ưu tiên (`severity_rank`) | Quy tắc gán `iec_coa_class` chuẩn IEC TS 62446-3 | Gợi ý `om_priority` |
-| :---: | :--- | :---: | :--- | :---: |
-| *(Không hộp)* | `'NORMAL'` | `0` | **`1`** (*CoA 1: No thermal abnormality*) — Chỉ lưu ở `solar_modules` | — |
-| `0` | `'SingleHotSpot'` | `1` | **`3`** nếu $\Delta T_{\text{measured}} > 20.0^\circ\text{C}$; **`2`** nếu $\Delta T_{\text{measured}} \le 20.0^\circ\text{C}$ | `LOW` ($\le 10^\circ\text{C}$), `MEDIUM` ($10\text{–}20^\circ\text{C}$), `HIGH` ($> 20^\circ\text{C}$) |
-| `1` | `'MultiHotSpot'` | `2` | **`3`** nếu $\Delta T_{\text{measured}} > 20.0^\circ\text{C}$; **`2`** nếu $\Delta T_{\text{measured}} \le 20.0^\circ\text{C}$ | `MEDIUM` / `HIGH` |
-| `2` | `'Bypass'` | `3` | **`3`** (*CoA 3: Safety-relevant abnormality*) | `HIGH` |
-| `3` | `'ModuleOpenCircuit'` | `4` | **`3`** (*CoA 3: Safety-relevant abnormality*) | `HIGH` |
+> **Nguyên tắc phân hạng (`Preliminary CoA Screening`):** Kết quả phân hạng `iec_coa_class` (CoA 2 / CoA 3) do pipeline AI sinh ra là **Sàng lọc phân hạng CoA sơ bộ tự động** phục vụ ưu tiên O&M; quyết định nghiệm thu cuối cùng yêu cầu kỹ sư O&M xác nhận trên giao diện QC kèm điều kiện đo hiện trường.
 
-- **Công thức quy đổi chuẩn bức xạ $1000\text{ W/m}^2$:**
-  $$\Delta T_{\text{norm}} = \Delta T_{\text{measured}} \times \left(\frac{1000.0}{G_{\text{POA}}}\right)^{1.0}$$
-  *(Hệ thống hiển thị cảnh báo độ tin cậy trên giao diện nếu $G_{\text{POA}} < 600.0\text{ W/m}^2$).*
+| `class_id` (YOLO-OBB) | `fault_class` (DB & JSON) | Thứ tự ưu tiên (`severity_rank`) | Hệ số mũ $x$ (Điều 7.4 IEC) | Quy tắc gán `iec_coa_class` sơ bộ chuẩn IEC TS 62446-3 | Gợi ý `om_priority` |
+| :---: | :--- | :---: | :---: | :--- | :---: |
+| *(Không hộp)* | `'NORMAL'` | `0` | `1.0` | **`1`** (*CoA 1: No thermal abnormality*) — Chỉ lưu ở `solar_modules` | — |
+| `0` | `'SingleHotSpot'` | `1` | **`1.5`** *(cục bộ $\in [1.5, 1.8]$)* | **`3`** nếu $\Delta T_{\text{measured}} > 20.0^\circ\text{C}$; **`2`** nếu $\Delta T_{\text{measured}} \le 20.0^\circ\text{C}$ | `LOW` ($\le 10^\circ\text{C}$), `MEDIUM` ($10\text{–}20^\circ\text{C}$), `HIGH` ($> 20^\circ\text{C}$) |
+| `1` | `'MultiHotSpot'` | `2` | **`1.0`** *(diện rộng)* | **`3`** nếu $\Delta T_{\text{measured}} > 20.0^\circ\text{C}$; **`2`** nếu $\Delta T_{\text{measured}} \le 20.0^\circ\text{C}$ | `MEDIUM` / `HIGH` |
+| `2` | `'Bypass'` | `3` | **`1.0`** *(diện rộng)* | **`3`** (*Preliminary CoA 3: Safety-relevant abnormality*) | `HIGH` |
+| `3` | `'ModuleOpenCircuit'` | `4` | **`1.0`** *(diện rộng)* | **`3`** (*Preliminary CoA 3: Safety-relevant abnormality*) | `HIGH` |
+
+- **Công thức quy đổi chuẩn bức xạ $1000\text{ W/m}^2$ theo Điều 7.4 IEC TS 62446-3:2017:**
+  $$\Delta T_{\text{norm}} = \Delta T_{\text{measured}} \times \left(\frac{1000.0}{G_{\text{POA}}}\right)^{x}$$
+  trong đó $x = 1,5$ (thuộc khoảng $[1,5; 1,8]$) cho điểm nóng cục bộ (`SingleHotSpot`) và $x = 1,0$ cho bất thường diện rộng (`MultiHotSpot`, `Bypass`, `ModuleOpenCircuit`).
+- **Ngưỡng sàn nhiễu nhiệt & chất lượng đo:**
+  - Nếu $G_{\text{POA}} < 600,0\text{ W/m}^2$: gắn cờ cảnh báo `LOW_IRRADIANCE` và đẩy sang hàng đợi hậu kiểm `PENDING_QC`.
+  - Nếu có phát hiện lỗi nhưng $\Delta T_{\text{measured}} < 2,0^\circ\text{C}$: gắn cờ `LOW_DELTA_T` và đẩy sang `PENDING_QC` để tránh báo động giả.
+  - Ngưỡng độ phân giải nhiệt Phụ lục A.1 ($5 \times 5\text{ px/cell}$ trên cell chuẩn $15,6\text{ cm}$): tách rõ mức `CELL_LEVEL` ($\text{GSD}_{\text{thermal}} \le 3,12\text{ cm/px}$) và `SCREENING_LEVEL` ($\text{GSD}_{\text{thermal}} > 3,12\text{ cm/px}$).
+  - Hàm mất mát hồi quy hộp xoay OBB: `ProbIoU Loss` *(Llerena et al., WACV 2023 / arXiv:2106.06072)*.
 
 ---
 

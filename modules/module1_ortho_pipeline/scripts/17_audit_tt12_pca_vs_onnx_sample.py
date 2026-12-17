@@ -140,10 +140,10 @@ def _find_tile_entry(entries: List[Tuple[int, int, int, int]], tile_id: int) -> 
         else:
             return entries[mid]
     if hi >= 0:
-        _, _, _, rl = entries[hi]
+        hi_tid, _, _, rl = entries[hi]
         if rl == 0:
             return entries[hi]
-        if tid <= tile_id < tid + rl:
+        if hi_tid <= tile_id < hi_tid + rl:
             return entries[hi]
     return None
 

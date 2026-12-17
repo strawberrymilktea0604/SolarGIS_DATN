@@ -40,6 +40,7 @@ import numpy as np
 try:
     from modules.module2_uav_thermal_ai.preprocessing.iec_62446_3_classifier import (
         FAULT_CLASS_NAME_TO_ID,
+        IEC_MIN_ANOMALY_DELTA_T_C,
         IEC_MIN_IRRADIANCE_WM2,
         SEVERITY_RANK,
         classify_iec_coa,
@@ -50,6 +51,7 @@ except ImportError:
         sys.path.insert(0, str(_ROOT))
     from modules.module2_uav_thermal_ai.preprocessing.iec_62446_3_classifier import (
         FAULT_CLASS_NAME_TO_ID,
+        IEC_MIN_ANOMALY_DELTA_T_C,
         IEC_MIN_IRRADIANCE_WM2,
         SEVERITY_RANK,
         classify_iec_coa,
@@ -502,6 +504,10 @@ class MultiViewObservationAggregator:
             and not any(r.startswith("LOW_IRRADIANCE") for r in reasons)
         ):
             reasons.append(f"LOW_IRRADIANCE({eff_irr:.1f}<{IEC_MIN_IRRADIANCE_WM2:.0f}Wm2)")
+        if iec.low_delta_t_warning and not any(r.startswith("LOW_DELTA_T") for r in reasons):
+            reasons.append(
+                f"LOW_DELTA_T({iec.temp_delta_measured_c:.2f}<{IEC_MIN_ANOMALY_DELTA_T_C:.1f}C)"
+            )
 
         dedup_reasons = list(dict.fromkeys(reasons))
         final_qc: Literal["AUTO_VERIFIED", "PENDING_QC"] = "AUTO_VERIFIED" if not dedup_reasons else "PENDING_QC"
@@ -696,6 +702,8 @@ ON CONFLICT (campaign_id, module_id, fault_class) DO UPDATE SET
     END,
     observation_count = CASE
         WHEN %s::boolean THEN EXCLUDED.observation_count
+        WHEN module_inspection_logs.best_image_pair_id IS NOT DISTINCT FROM EXCLUDED.best_image_pair_id
+            THEN GREATEST(module_inspection_logs.observation_count, EXCLUDED.observation_count)
         ELSE (module_inspection_logs.observation_count + EXCLUDED.observation_count)::SMALLINT
     END,
     iec_coa_class = GREATEST(module_inspection_logs.iec_coa_class, EXCLUDED.iec_coa_class),
@@ -705,14 +713,44 @@ ON CONFLICT (campaign_id, module_id, fault_class) DO UPDATE SET
         ELSE 'LOW'
     END,
     confidence = GREATEST(module_inspection_logs.confidence, EXCLUDED.confidence),
-    temp_max_c = GREATEST(module_inspection_logs.temp_max_c, EXCLUDED.temp_max_c),
+    -- Cập nhật đồng bộ bộ 4 thông số nhiệt theo cùng 1 quan sát thắng cực đại ΔT_measured
+    -- để luôn bảo toàn đẳng thức vật lý Tmax - Tref = ΔT_measured và tính nhất quán với ΔT_norm.
+    temp_max_c = CASE
+        WHEN EXCLUDED.temp_delta_measured_c > module_inspection_logs.temp_delta_measured_c
+          OR (
+              EXCLUDED.temp_delta_measured_c = module_inspection_logs.temp_delta_measured_c
+              AND EXCLUDED.temp_max_c >= module_inspection_logs.temp_max_c
+          )
+            THEN EXCLUDED.temp_max_c
+        ELSE module_inspection_logs.temp_max_c
+    END,
     temp_median_ref_c = CASE
-        WHEN EXCLUDED.temp_delta_measured_c >= module_inspection_logs.temp_delta_measured_c
+        WHEN EXCLUDED.temp_delta_measured_c > module_inspection_logs.temp_delta_measured_c
+          OR (
+              EXCLUDED.temp_delta_measured_c = module_inspection_logs.temp_delta_measured_c
+              AND EXCLUDED.temp_max_c >= module_inspection_logs.temp_max_c
+          )
             THEN EXCLUDED.temp_median_ref_c
         ELSE module_inspection_logs.temp_median_ref_c
     END,
-    temp_delta_measured_c = GREATEST(module_inspection_logs.temp_delta_measured_c, EXCLUDED.temp_delta_measured_c),
-    temp_delta_norm_1000wm2_c = GREATEST(module_inspection_logs.temp_delta_norm_1000wm2_c, EXCLUDED.temp_delta_norm_1000wm2_c),
+    temp_delta_measured_c = CASE
+        WHEN EXCLUDED.temp_delta_measured_c > module_inspection_logs.temp_delta_measured_c
+          OR (
+              EXCLUDED.temp_delta_measured_c = module_inspection_logs.temp_delta_measured_c
+              AND EXCLUDED.temp_max_c >= module_inspection_logs.temp_max_c
+          )
+            THEN EXCLUDED.temp_delta_measured_c
+        ELSE module_inspection_logs.temp_delta_measured_c
+    END,
+    temp_delta_norm_1000wm2_c = CASE
+        WHEN EXCLUDED.temp_delta_measured_c > module_inspection_logs.temp_delta_measured_c
+          OR (
+              EXCLUDED.temp_delta_measured_c = module_inspection_logs.temp_delta_measured_c
+              AND EXCLUDED.temp_max_c >= module_inspection_logs.temp_max_c
+          )
+            THEN EXCLUDED.temp_delta_norm_1000wm2_c
+        ELSE module_inspection_logs.temp_delta_norm_1000wm2_c
+    END,
     spatial_iou = GREATEST(COALESCE(module_inspection_logs.spatial_iou, 0.0), COALESCE(EXCLUDED.spatial_iou, 0.0)),
     centroid_error_cm = LEAST(
         COALESCE(module_inspection_logs.centroid_error_cm, 9999.0),
@@ -781,6 +819,42 @@ ON CONFLICT (campaign_id, module_id, fault_class) DO UPDATE SET
 """
 
 
+_SQL_CAMPAIGN_LATEST_STATUS = """
+SELECT c.plant_id,
+       (
+           c.status NOT IN ('PENDING', 'FAILED')
+           AND c.id = (
+               SELECT fc.id
+               FROM flight_campaigns fc
+               WHERE fc.plant_id = c.plant_id
+                 AND fc.status NOT IN ('PENDING', 'FAILED')
+                 AND (
+                     fc.status = 'COMPLETED'
+                     OR fc.id = c.id
+                     OR EXISTS (
+                         SELECT 1 FROM module_inspection_logs l2 WHERE l2.campaign_id = fc.id
+                     )
+                 )
+               ORDER BY fc.flight_date DESC, fc.created_at DESC
+               LIMIT 1
+           )
+       )
+FROM flight_campaigns c
+WHERE c.id = %s
+"""
+
+
+def _query_campaign_latest_status(cur: Any, campaign_id: str) -> Tuple[Optional[int], bool]:
+    """Truy vấn `(plant_id, is_latest_campaign)` thống nhất với logic Trigger `02_triggers.sql`."""
+    cur.execute(_SQL_CAMPAIGN_LATEST_STATUS, (campaign_id,))
+    row = cur.fetchone()
+    if row is None:
+        return None, True
+    plant_id = int(row[0]) if row[0] is not None else None
+    is_latest = bool(row[1]) if row[1] is not None else True
+    return plant_id, is_latest
+
+
 def upsert_aggregated_faults_to_postgis(
     conn: Any,
     records: Sequence[AggregatedFaultRecord],
@@ -803,36 +877,8 @@ def upsert_aggregated_faults_to_postgis(
     if not records:
         if not campaign_id:
             return [], True
-        is_latest_empty = True
         with conn.cursor() as cur:
-            cur.execute(
-                """
-                SELECT (
-                    c.status NOT IN ('PENDING', 'FAILED')
-                    AND c.id = (
-                        SELECT fc.id
-                        FROM flight_campaigns fc
-                        WHERE fc.plant_id = c.plant_id
-                          AND fc.status NOT IN ('PENDING', 'FAILED')
-                          AND (
-                              fc.status = 'COMPLETED'
-                              OR fc.id = c.id
-                              OR EXISTS (
-                                  SELECT 1 FROM module_inspection_logs l2 WHERE l2.campaign_id = fc.id
-                              )
-                          )
-                        ORDER BY fc.flight_date DESC, fc.created_at DESC
-                        LIMIT 1
-                    )
-                )
-                FROM flight_campaigns c
-                WHERE c.id = %s
-                """,
-                (campaign_id,),
-            )
-            row_e = cur.fetchone()
-            if row_e is not None and row_e[0] is not None:
-                is_latest_empty = bool(row_e[0])
+            _, is_latest_empty = _query_campaign_latest_status(cur, campaign_id)
         return [], is_latest_empty
 
     campaign_id = campaign_id or records[0].campaign_id
@@ -869,40 +915,11 @@ def upsert_aggregated_faults_to_postgis(
             )
         )
 
-    is_latest = True
     db_mvt_map: Dict[str, int] = {}
 
     with conn.cursor() as cur:
         cur.executemany(_UPSERT_INSPECTION_LOG_SQL, params_batch)
-
-        # Kiểm tra đợt bay có phải mới nhất có hiệu lực của nhà máy không (khớp logic Trigger 02_triggers.sql)
-        cur.execute(
-            """
-            SELECT (
-                c.status NOT IN ('PENDING', 'FAILED')
-                AND c.id = (
-                    SELECT fc.id
-                    FROM flight_campaigns fc
-                    WHERE fc.plant_id = c.plant_id
-                      AND fc.status NOT IN ('PENDING', 'FAILED')
-                      AND (
-                          fc.status = 'COMPLETED'
-                          OR EXISTS (
-                              SELECT 1 FROM module_inspection_logs l2 WHERE l2.campaign_id = fc.id
-                          )
-                      )
-                    ORDER BY fc.flight_date DESC, fc.created_at DESC
-                    LIMIT 1
-                )
-            )
-            FROM flight_campaigns c
-            WHERE c.id = %s
-            """,
-            (campaign_id,),
-        )
-        row = cur.fetchone()
-        if row is not None and row[0] is not None:
-            is_latest = bool(row[0])
+        _, is_latest = _query_campaign_latest_status(cur, campaign_id)
 
         # Tra cứu lại mvt_id thực tế trong PostGIS để đảm bảo 100% khớp khóa nguyên WebGL
         cur.execute(
@@ -958,37 +975,10 @@ def reconcile_latest_campaign_solar_modules(
     """
     reset_count = 0
     with conn.cursor() as cur:
-        cur.execute(
-            """
-            SELECT c.plant_id,
-                   (
-                       c.status NOT IN ('PENDING', 'FAILED')
-                       AND c.id = (
-                           SELECT fc.id
-                           FROM flight_campaigns fc
-                           WHERE fc.plant_id = c.plant_id
-                             AND fc.status NOT IN ('PENDING', 'FAILED')
-                             AND (
-                                 fc.status = 'COMPLETED'
-                                 OR fc.id = c.id
-                                 OR EXISTS (
-                                     SELECT 1 FROM module_inspection_logs l2 WHERE l2.campaign_id = fc.id
-                                 )
-                             )
-                           ORDER BY fc.flight_date DESC, fc.created_at DESC
-                           LIMIT 1
-                       )
-                   )
-            FROM flight_campaigns c
-            WHERE c.id = %s
-            """,
-            (campaign_id,),
-        )
-        row = cur.fetchone()
-        if row is None or not bool(row[1]):
+        plant_id, is_latest = _query_campaign_latest_status(cur, campaign_id)
+        if plant_id is None or not is_latest:
             return 0
 
-        plant_id = int(row[0])
         cur.execute(
             """
             UPDATE solar_modules m
