@@ -149,6 +149,18 @@ fn handle_sse_campaign_event(ev: web_sys::MessageEvent, signals: AppSignals) {
         return;
     }
 
+    if evt.unmatched_observations_count > 0 {
+        signals
+            .unmatched_observations_count
+            .update(|c| *c = c.saturating_add(evt.unmatched_observations_count));
+    }
+    if evt.aisle_intrusion_warning {
+        signals.aisle_intrusion_warning.set(true);
+    }
+    if let Some(warn) = evt.strip_qc_warning.clone() {
+        signals.strip_qc_warning.set(Some(warn));
+    }
+
     for item in &evt.updated_modules {
         let fault_s = format!("{:?}", item.fault_class);
         let prio_s = format!("{:?}", item.om_priority);
@@ -295,6 +307,13 @@ fn fetch_plant_campaigns_and_blocks(signals: AppSignals, p_code_async: String) {
                                 return;
                             }
                             apply_faults_to_webgl_and_cache(signals, true, resp.faults);
+                            signals
+                                .unmatched_observations_count
+                                .set(resp.unmatched_observations_count);
+                            signals
+                                .aisle_intrusion_warning
+                                .set(resp.aisle_intrusion_warning);
+                            signals.strip_qc_warning.set(resp.strip_qc_warning);
                         }
                     } else {
                         signals.qc_queue.set(Vec::new());
@@ -343,6 +362,13 @@ fn sync_selected_campaign_faults(signals: AppSignals, camp_opt: Option<uuid::Uui
                         return;
                     }
                     apply_faults_to_webgl_and_cache(signals, true, resp.faults);
+                    signals
+                        .unmatched_observations_count
+                        .set(resp.unmatched_observations_count);
+                    signals
+                        .aisle_intrusion_warning
+                        .set(resp.aisle_intrusion_warning);
+                    signals.strip_qc_warning.set(resp.strip_qc_warning);
                 }
             });
         } else {
@@ -361,6 +387,13 @@ fn sync_selected_campaign_faults(signals: AppSignals, camp_opt: Option<uuid::Uui
                     return;
                 }
                 apply_faults_to_webgl_and_cache(signals, resp.is_latest, resp.faults);
+                signals
+                    .unmatched_observations_count
+                    .set(resp.unmatched_observations_count);
+                signals
+                    .aisle_intrusion_warning
+                    .set(resp.aisle_intrusion_warning);
+                signals.strip_qc_warning.set(resp.strip_qc_warning);
             }
             Err(e) => {
                 if signals.campaign_request_epoch.get_untracked() != camp_epoch {
@@ -434,6 +467,9 @@ fn SolarDigitalTwinApp() -> impl IntoView {
         signals.fault_cache.set(Vec::new());
         signals.qc_queue.set(Vec::new());
         signals.qc_summary.set(None);
+        signals.unmatched_observations_count.set(0);
+        signals.aisle_intrusion_warning.set(false);
+        signals.strip_qc_warning.set(None);
         signals.active_filter.set("ALL".to_string());
         signals.cursor_lon.set(preset.center_lon);
         signals.cursor_lat.set(preset.center_lat);
