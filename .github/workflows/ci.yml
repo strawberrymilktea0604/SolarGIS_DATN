@@ -47,7 +47,7 @@ jobs:
         run: |
           pip install --only-binary :all: -e ./packages/spatial_grid_index[dev]
           pip install --only-binary :all: pytest==8.3.5 opencv-python-headless==4.10.0.84 numpy==2.2.6 scipy==1.15.3
-          pip install --only-binary :all: -r modules/module2_uav_thermal_ai/requirements-worker.txt
+          pip install --only-binary :all: --require-hashes -r modules/module2_uav_thermal_ai/requirements-worker.lock.txt
           pip install --only-binary :all: rasterio==1.4.4 matplotlib==3.11.2
       - name: Run pytest (spatial_grid_index, Module 1, Module 2)
         run: |
