@@ -99,33 +99,7 @@ def gpkg_blob_to_wkb_hex(blob: Optional[bytes]) -> Optional[str]:
     return binascii.hexlify(bytes(raw)).decode("ascii")
 
 
-def compute_locked_pca_axis(pts_row_pin: List[Tuple[float, float, int, int]]) -> Tuple[float, float]:
-    """Tính trục nội tại PCA (ux, uy) và khóa dấu theo hiệp phương sai từng hàng Row_ID."""
-    n = len(pts_row_pin)
-    if n < 2:
-        return (1.0, 0.0)
-    mx = sum(p[0] for p in pts_row_pin) / float(n)
-    my = sum(p[1] for p in pts_row_pin) / float(n)
-    sxx = sum((p[0] - mx) ** 2 for p in pts_row_pin)
-    syy = sum((p[1] - my) ** 2 for p in pts_row_pin)
-    sxy = sum((p[0] - mx) * (p[1] - my) for p in pts_row_pin)
-    if (sxx + syy) < 1e-12:
-        return (1.0, 0.0)
-    theta = 0.5 * math.atan2(2.0 * sxy, sxx - syy)
-    ux, uy = math.cos(theta), math.sin(theta)
-
-    by_row: Dict[int, List[Tuple[float, float]]] = {}
-    for x, y, r_id, p_idx in pts_row_pin:
-        by_row.setdefault(r_id, []).append(((x - mx) * ux + (y - my) * uy, float(p_idx)))
-    cov_sum = 0.0
-    for items in by_row.values():
-        if len(items) >= 2:
-            mu = sum(it[0] for it in items) / float(len(items))
-            mp = sum(it[1] for it in items) / float(len(items))
-            cov_sum += sum((it[0] - mu) * (it[1] - mp) for it in items)
-    if cov_sum < 0.0:
-        ux, uy = -ux, -uy
-    return (round(ux, 6), round(uy, 6))
+from infra.postgres.ingest_gpkg_to_postgis import compute_locked_pca_axis
 
 
 def _fetch_gpkg_raw_rows(gpkg_path: Path) -> Tuple[Optional[str], List[Tuple[Any, ...]]]:

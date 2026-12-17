@@ -837,37 +837,64 @@ async fn sse_campaign_events(
     )
 }
 
+/// Truy vấn danh sách bản ghi theo `plant_key` (dùng chung để tránh lặp boilerplate resolve_plant_id + fetch_all)
+async fn fetch_plant_rows(
+    state: &AppState,
+    plant_key: &str,
+    sql: &str,
+    ctx: &'static str,
+) -> Result<(i32, Vec<sqlx::postgres::PgRow>), Response> {
+    let Some(plant_id) = resolve_plant_id(state, plant_key).await else {
+        return Err((StatusCode::NOT_FOUND, Json(json!({ "error": "Plant not found" }))).into_response());
+    };
+    let rows = sqlx::query(sql)
+        .bind(plant_id)
+        .fetch_all(&state.db_pool)
+        .await
+        .map_err(|e| AppError::internal(ctx, e).into_response())?;
+    Ok((plant_id, rows))
+}
+
+fn pg_row_to_fault_json(r: &sqlx::postgres::PgRow, col_prefix: &str, include_module_id: bool) -> serde_json::Value {
+    let fault_col = if col_prefix.is_empty() { "fault_class".to_string() } else { format!("{col_prefix}fault_class") };
+    let coa_col = if col_prefix.is_empty() { "iec_coa_class".to_string() } else { format!("{col_prefix}coa_class") };
+    let prio_col = if col_prefix.is_empty() { "om_priority".to_string() } else { format!("{col_prefix}om_priority") };
+    let qc_col = if col_prefix.is_empty() { "qc_status".to_string() } else { format!("{col_prefix}qc_status") };
+    let mut obj = serde_json::Map::new();
+    obj.insert("mvt_id".into(), json!(r.get::<i64, _>("mvt_id")));
+    if include_module_id {
+        obj.insert("module_id".into(), json!(r.get::<String, _>("module_id")));
+    }
+    obj.insert("fault_class".into(), json!(r.get::<String, _>(fault_col.as_str())));
+    obj.insert("iec_coa_class".into(), json!(r.get::<i16, _>(coa_col.as_str())));
+    obj.insert("om_priority".into(), json!(r.get::<String, _>(prio_col.as_str())));
+    obj.insert("qc_status".into(), json!(r.get::<String, _>(qc_col.as_str())));
+    serde_json::Value::Object(obj)
+}
+
 /// GET /api/plants/{plant_key}/sample_fault_mvt_ids
 async fn get_sample_fault_mvt_ids(
     State(state): State<AppState>,
     Path(plant_key): Path<String>,
 ) -> impl IntoResponse {
-    let Some(plant_id) = resolve_plant_id(&state, &plant_key).await else {
-        return (StatusCode::NOT_FOUND, Json(json!({ "error": "Plant not found" }))).into_response();
-    };
-
-    let rows = sqlx::query(
-        r#"
+    const SQL: &str = r#"
         SELECT mvt_id, module_id
         FROM solar_modules
         WHERE plant_id = $1 AND (pin_index % 37 = 0 OR is_distorted_recovered = TRUE)
         ORDER BY mvt_id
         LIMIT 120
-        "#,
-    )
-    .bind(plant_id)
-    .fetch_all(&state.db_pool)
-    .await;
-
-    match rows {
-        Ok(recs) => {
-            let faults: Vec<serde_json::Value> = recs
-                .into_iter()
-                .enumerate()
-                .map(|(idx, r)| {
-                    let mvt_id: i64 = r.get("mvt_id");
-                    let module_id: String = r.get("module_id");
-                    let (fault_cls, coa, prio) = if idx % 3 == 0 {
+    "#;
+    let (plant_id, recs) = match fetch_plant_rows(&state, &plant_key, SQL, "get_sample_fault_mvt_ids").await {
+        Ok(r) => r,
+        Err(resp) => return resp,
+    };
+    let faults: Vec<serde_json::Value> = recs
+        .into_iter()
+        .enumerate()
+        .map(|(idx, r)| {
+            let mvt_id: i64 = r.get("mvt_id");
+            let module_id: String = r.get("module_id");
+            let (fault_cls, coa, prio) = if idx % 3 == 0 {
                         (ThermalFaultClass::Bypass, IecCoaClass::Coa3SafetyRelevant as i16, OmPriority::HIGH)
                     } else if idx % 5 == 0 {
                         (ThermalFaultClass::ModuleOpenCircuit, IecCoaClass::Coa3SafetyRelevant as i16, OmPriority::HIGH)
@@ -885,19 +912,16 @@ async fn get_sample_fault_mvt_ids(
                 })
                 .collect();
 
-            (
-                StatusCode::OK,
-                Json(json!({
-                    "plant_key": plant_key.to_uppercase(),
-                    "plant_id": plant_id,
-                    "sample_count": faults.len(),
-                    "faults": faults
-                })),
-            )
-                .into_response()
-        }
-        Err(e) => AppError::internal("get_sample_fault_mvt_ids", e).into_response(),
-    }
+    (
+        StatusCode::OK,
+        Json(json!({
+            "plant_key": plant_key.to_uppercase(),
+            "plant_id": plant_id,
+            "sample_count": faults.len(),
+            "faults": faults
+        })),
+    )
+        .into_response()
 }
 
 fn build_mvt_tile_response(
@@ -1070,18 +1094,7 @@ async fn get_campaign_fault_states(
     .await;
 
     let faults: Vec<serde_json::Value> = match rows {
-        Ok(recs) => recs
-            .into_iter()
-            .map(|r| {
-                json!({
-                    "mvt_id": r.get::<i64, _>("mvt_id"),
-                    "fault_class": r.get::<String, _>("fault_class"),
-                    "iec_coa_class": r.get::<i16, _>("iec_coa_class"),
-                    "om_priority": r.get::<String, _>("om_priority"),
-                    "qc_status": r.get::<String, _>("qc_status"),
-                })
-            })
-            .collect(),
+        Ok(recs) => recs.iter().map(|r| pg_row_to_fault_json(r, "", false)).collect(),
         Err(e) => {
             return AppError::internal("get_campaign_fault_states query", e).into_response();
         }
@@ -1151,12 +1164,7 @@ async fn list_plant_campaigns(
     State(state): State<AppState>,
     Path(plant_key): Path<String>,
 ) -> impl IntoResponse {
-    let Some(plant_id) = resolve_plant_id(&state, &plant_key).await else {
-        return (StatusCode::NOT_FOUND, Json(json!({ "error": "Plant not found" }))).into_response();
-    };
-
-    let rows = sqlx::query(
-        r#"
+    const SQL: &str = r#"
         SELECT
             fc.id,
             fc.campaign_name,
@@ -1181,21 +1189,18 @@ async fn list_plant_campaigns(
         GROUP BY fc.id
         ORDER BY fc.flight_date DESC
         LIMIT 30
-        "#,
-    )
-    .bind(plant_id)
-    .fetch_all(&state.db_pool)
-    .await;
-
-    match rows {
-        Ok(recs) => {
-            let items: Vec<serde_json::Value> = recs
-                .into_iter()
-                .map(|r| {
-                    let dt: chrono::DateTime<Utc> = r.get("flight_date");
-                    json!({
-                        "id": r.get::<Uuid, _>("id"),
-                        "campaign_name": r.get::<String, _>("campaign_name"),
+    "#;
+    let (_plant_id, recs) = match fetch_plant_rows(&state, &plant_key, SQL, "list_plant_campaigns").await {
+        Ok(r) => r,
+        Err(resp) => return resp,
+    };
+    let items: Vec<serde_json::Value> = recs
+        .into_iter()
+        .map(|r| {
+            let dt: chrono::DateTime<Utc> = r.get("flight_date");
+            json!({
+                "id": r.get::<Uuid, _>("id"),
+                "campaign_name": r.get::<String, _>("campaign_name"),
                         "flight_date": dt.to_rfc3339(),
                         "uav_camera_model": r.get::<String, _>("uav_camera_model"),
                         "planned_altitude_m": r.get::<Option<f64>, _>("planned_altitude_m"),
@@ -1214,10 +1219,7 @@ async fn list_plant_campaigns(
                     })
                 })
                 .collect();
-            Json(json!({ "plant_key": plant_key, "campaigns": items })).into_response()
-        }
-        Err(e) => AppError::internal("list_plant_campaigns", e).into_response(),
-    }
+    Json(json!({ "plant_key": plant_key, "campaigns": items })).into_response()
 }
 
 /// POST /api/campaigns — Khởi tạo đợt bay kiểm tra UAV mới kèm 4 tham số DJI Thermal SDK (dirp)
@@ -2697,17 +2699,8 @@ async fn patch_inspection_qc(
     .unwrap_or_default();
 
     let affected_modules: Vec<serde_json::Value> = mod_rows
-        .into_iter()
-        .map(|r| {
-            json!({
-                "mvt_id": r.get::<i64, _>("mvt_id"),
-                "module_id": r.get::<String, _>("module_id"),
-                "iec_coa_class": r.get::<i16, _>("eff_coa_class"),
-                "fault_class": r.get::<String, _>("eff_fault_class"),
-                "om_priority": r.get::<String, _>("eff_om_priority"),
-                "qc_status": r.get::<String, _>("eff_qc_status"),
-            })
-        })
+        .iter()
+        .map(|r| pg_row_to_fault_json(r, "eff_", true))
         .collect();
 
     Json(json!({
@@ -3285,16 +3278,18 @@ mod tests {
 
     #[test]
     fn mutating_api_key_verification_works() {
+        let test_token = "unit-test-key-123";
         let mut h = HeaderMap::new();
         assert!(verify_mutating_api_key(&h, ""));
-        assert!(!verify_mutating_api_key(&h, "secret-key-123"));
-        h.insert(header::AUTHORIZATION, HeaderValue::from_static("Bearer secret-key-123"));
-        assert!(verify_mutating_api_key(&h, "secret-key-123"));
+        assert!(!verify_mutating_api_key(&h, test_token));
+        let auth_val = HeaderValue::from_str(&format!("Bearer {test_token}")).unwrap();
+        h.insert(header::AUTHORIZATION, auth_val);
+        assert!(verify_mutating_api_key(&h, test_token));
         assert!(!verify_mutating_api_key(&h, "wrong-key"));
 
         let mut h2 = HeaderMap::new();
-        h2.insert("x-api-key", HeaderValue::from_static("secret-key-123"));
-        assert!(verify_mutating_api_key(&h2, "secret-key-123"));
+        h2.insert("x-api-key", HeaderValue::from_str(test_token).unwrap());
+        assert!(verify_mutating_api_key(&h2, test_token));
     }
 
     #[test]

@@ -258,24 +258,7 @@ def load_or_extract_strip_frames(
                 continue
             seq_clean += 1
             frames.append(
-                StripFrameInput(
-                    image_pair_id=item["image_pair_id"],
-                    strip_sequence_idx=seq_clean,
-                    rgb_size=tuple(item["rgb_size"]),
-                    gps_x_utm=float(item["gps_x_utm"]),
-                    gps_y_utm=float(item["gps_y_utm"]),
-                    recorded_agl_m=float(item["recorded_agl_m"]),
-                    gimbal_yaw=float(item["gimbal_yaw"]),
-                    gimbal_pitch=float(item["gimbal_pitch"]),
-                    gimbal_roll=float(item["gimbal_roll"]),
-                    lrf_target_distance_m=item["lrf_target_distance_m"],
-                    rtk_fix_flag=int(item["rtk_fix_flag"]),
-                    dewarp_applied_in_camera=bool(item["dewarp_applied_in_camera"]),
-                    panel_obbs_px=np.asarray(item["panel_obbs_px"], dtype=np.float64),
-                    panel_confs=np.asarray(item["panel_confs"], dtype=np.float64),
-                    camera_model=scenario["camera_model"],
-                    rgb_path=item["rgb_path"],
-                )
+                StripFrameInput.from_cache_dict(item, seq_clean, scenario["camera_model"])
             )
         return frames, model
 
@@ -1067,6 +1050,33 @@ def plot_qualitative_utm_overlay(
     plt.close(fig)
 
 
+def _format_icp_csv_row(
+    scenario_id: str,
+    plant_code: str,
+    camera_model: str,
+    altitude_label: str,
+    method: str,
+    m: Dict[str, Any],
+) -> Dict[str, Any]:
+    return {
+        "scenario_id": scenario_id,
+        "plant_code": plant_code,
+        "camera_model": camera_model,
+        "altitude_label": altitude_label,
+        "method": method,
+        "n_icp": m["n_icp"],
+        "rmse_x_cm": round(m["rmse_x_cm"], 3),
+        "rmse_y_cm": round(m["rmse_y_cm"], 3),
+        "rmse_2d_cm": round(m["rmse_2d_cm"], 3),
+        "mae_2d_cm": round(m["mae_2d_cm"], 3),
+        "median_2d_cm": round(m["median_2d_cm"], 3),
+        "p95_2d_cm": round(m["p95_2d_cm"], 3),
+        "e_max_cm": round(m["e_max_cm"], 3),
+        "mean_iou": round(m["mean_iou"], 4),
+        "aliasing_rate_pct": round(m["aliasing_rate_pct"], 3),
+    }
+
+
 def main() -> None:
     METRICS_DIR.mkdir(parents=True, exist_ok=True)
     FIGURES_DIR.mkdir(parents=True, exist_ok=True)
@@ -1155,44 +1165,14 @@ def main() -> None:
             for mk in method_keys:
                 m = res["methods"][mk]
                 writer.writerow(
-                    {
-                        "scenario_id": sc["scenario_id"],
-                        "plant_code": sc["plant_code"],
-                        "camera_model": sc["camera_model"],
-                        "altitude_label": sc["altitude_label"],
-                        "method": mk,
-                        "n_icp": m["n_icp"],
-                        "rmse_x_cm": round(m["rmse_x_cm"], 3),
-                        "rmse_y_cm": round(m["rmse_y_cm"], 3),
-                        "rmse_2d_cm": round(m["rmse_2d_cm"], 3),
-                        "mae_2d_cm": round(m["mae_2d_cm"], 3),
-                        "median_2d_cm": round(m["median_2d_cm"], 3),
-                        "p95_2d_cm": round(m["p95_2d_cm"], 3),
-                        "e_max_cm": round(m["e_max_cm"], 3),
-                        "mean_iou": round(m["mean_iou"], 4),
-                        "aliasing_rate_pct": round(m["aliasing_rate_pct"], 3),
-                    }
+                    _format_icp_csv_row(
+                        sc["scenario_id"], sc["plant_code"], sc["camera_model"], sc["altitude_label"], mk, m
+                    )
                 )
         for mk in method_keys:
             m = global_methods[mk]
             writer.writerow(
-                {
-                    "scenario_id": "ALL_4PLANTS",
-                    "plant_code": "ALL",
-                    "camera_model": "ALL",
-                    "altitude_label": "ALL",
-                    "method": mk,
-                    "n_icp": m["n_icp"],
-                    "rmse_x_cm": round(m["rmse_x_cm"], 3),
-                    "rmse_y_cm": round(m["rmse_y_cm"], 3),
-                    "rmse_2d_cm": round(m["rmse_2d_cm"], 3),
-                    "mae_2d_cm": round(m["mae_2d_cm"], 3),
-                    "median_2d_cm": round(m["median_2d_cm"], 3),
-                    "p95_2d_cm": round(m["p95_2d_cm"], 3),
-                    "e_max_cm": round(m["e_max_cm"], 3),
-                    "mean_iou": round(m["mean_iou"], 4),
-                    "aliasing_rate_pct": round(m["aliasing_rate_pct"], 3),
-                }
+                _format_icp_csv_row("ALL_4PLANTS", "ALL", "ALL", "ALL", mk, m)
             )
 
     # 2. Xuất CSV kiểm toán Chuẩn hóa Hartley & Chế độ suy giảm RTH

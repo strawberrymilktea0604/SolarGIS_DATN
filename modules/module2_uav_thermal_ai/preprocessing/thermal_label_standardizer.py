@@ -205,18 +205,9 @@ def compute_thermal_ground_footprint(
     sensor_h_mm = 512 * 0.012
     focal_mm = 9.0 if uav_camera_model == "DJI_M2EA" else 13.5
 
-    ground_w_m = agl_m * (sensor_w_mm / focal_mm)
-    ground_h_m = agl_m * (sensor_h_mm / focal_mm)
-    hw, hh = ground_w_m / 2.0, ground_h_m / 2.0
-    local_corners = np.array(
-        [[-hw, hh], [hw, hh], [hw, -hh], [-hw, -hh]], dtype=np.float64
-    )
+    from spatial_grid_index.geometry_utils import compute_utm_footprint_corners
 
-    theta_rad = math.radians(-yaw_deg)
-    cos_t, sin_t = math.cos(theta_rad), math.sin(theta_rad)
-    rot_mat = np.array([[cos_t, -sin_t], [sin_t, cos_t]], dtype=np.float64)
-    utm_corners = (local_corners @ rot_mat.T) + np.array([x_utm, y_utm], dtype=np.float64)
-    return utm_corners, ground_w_m, ground_h_m
+    return compute_utm_footprint_corners(x_utm, y_utm, agl_m, yaw_deg, sensor_w_mm, sensor_h_mm, focal_mm)
 
 
 def _evaluate_option_a_candidate(

@@ -60,22 +60,11 @@ BOX_REP_OBB = "OBB (5-DoF ProbIoU)"
 MODEL_YOLO11S_OBB = "YOLO11s-OBB (ProbIoU)"
 
 
-def max_corner_angle_error_deg(poly4x2: np.ndarray) -> float:
-    """Đo độ lệch góc lớn nhất so với góc vuông 90° của 4 đỉnh đa giác OBB dự đoán."""
-    c = poly4x2.mean(axis=0)
-    ang = np.arctan2(poly4x2[:, 1] - c[1], poly4x2[:, 0] - c[0])
-    p = poly4x2[np.argsort(ang)]
-    max_err = 0.0
-    for i in range(4):
-        v1 = p[(i + 1) % 4] - p[i]
-        v2 = p[(i - 1) % 4] - p[i]
-        n1, n2 = float(np.linalg.norm(v1)), float(np.linalg.norm(v2))
-        if n1 < 1e-6 or n2 < 1e-6:
-            return 90.0
-        cos_a = float(np.clip(np.dot(v1, v2) / (n1 * n2), -1.0, 1.0))
-        deg = math.degrees(math.acos(cos_a))
-        max_err = max(max_err, abs(deg - 90.0))
-    return max_err
+_THIS_TRAINING_DIR = str(Path(__file__).resolve().parent)
+if _THIS_TRAINING_DIR not in sys.path:
+    sys.path.insert(0, _THIS_TRAINING_DIR)
+
+from eval_metrics_common import max_corner_angle_error_deg
 
 
 def count_gt_boxes(lbl_path: Path) -> int:

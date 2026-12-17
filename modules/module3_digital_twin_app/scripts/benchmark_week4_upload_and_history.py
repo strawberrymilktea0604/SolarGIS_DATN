@@ -43,22 +43,11 @@ DJI_XMP_TEMPLATE = (
 )
 
 
+from spatial_grid_index.geometry_utils import http_json_request
+
+
 def http_json(base_url: str, method: str, path: str, body: Dict[str, Any] = None) -> Tuple[int, Dict[str, Any]]:
-    parsed = urllib.parse.urlparse(base_url)
-    conn = http.client.HTTPConnection(parsed.hostname, parsed.port or 80, timeout=120)
-    headers = {}
-    payload = None
-    if body is not None:
-        payload = json.dumps(body).encode("utf-8")
-        headers["Content-Type"] = "application/json"
-    conn.request(method, path, body=payload, headers=headers)
-    resp = conn.getresponse()
-    raw = resp.read().decode("utf-8", errors="replace")
-    conn.close()
-    try:
-        return resp.status, json.loads(raw)
-    except json.JSONDecodeError:
-        return resp.status, {"raw": raw}
+    return http_json_request(base_url, method, path, body=body, timeout=120)
 
 
 def upload_multipart(

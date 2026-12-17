@@ -263,7 +263,9 @@ def test_extract_fault_temperatures_handles_nan_pixels() -> None:
     temp_map[25, 25] = 62.5
     corners = np.array([[20.0, 20.0], [30.0, 20.0], [30.0, 30.0], [20.0, 30.0]], dtype=np.float64)
     t_max, t_med, dt = extract_fault_temperatures_from_map(temp_map, corners)
-    assert math.isfinite(t_max) and math.isfinite(t_med) and math.isfinite(dt)
+    assert math.isfinite(t_max)
+    assert math.isfinite(t_med)
+    assert math.isfinite(dt)
     assert t_max == 62.5
     assert t_med == 40.0
     assert dt == 22.5

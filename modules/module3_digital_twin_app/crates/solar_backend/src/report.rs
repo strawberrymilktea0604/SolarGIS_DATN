@@ -207,7 +207,7 @@ fn copy_crop_into_workdir(
     }
     let ext = src
         .extension()
-        .and_then(|e| e.to_str())
+        .and_then(std::ffi::OsStr::to_str)
         .unwrap_or("jpg");
     let rel_dest = format!("crops/{}.{}", slot_name, ext);
     let dest = workdir.join(&rel_dest);

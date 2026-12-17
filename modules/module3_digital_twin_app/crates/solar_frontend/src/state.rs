@@ -20,52 +20,28 @@ pub struct PlantPreset {
     pub pmtiles_url: &'static str,
 }
 
+impl PlantPreset {
+    pub const fn new(
+        code: &'static str,
+        name: &'static str,
+        capacity_mwp: f64,
+        module_count: usize,
+        distorted_recovered: usize,
+        center_lon: f64,
+        center_lat: f64,
+        default_zoom: f64,
+        pmtiles_url: &'static str,
+    ) -> Self {
+        Self { code, name, capacity_mwp, module_count, distorted_recovered, center_lon, center_lat, default_zoom, pmtiles_url }
+    }
+}
+
 /// Thông số nhà máy V3 (Tổng cộng 145.979 tấm pin mặt trời trên 4 nhà máy)
 pub const PLANTS_CATALOG: &[PlantPreset] = &[
-    PlantPreset {
-        code: "TN19",
-        name: "Nhà máy Điện mặt trời Thuận Nam 19",
-        capacity_mwp: 49.0,
-        module_count: 36_739,
-        distorted_recovered: 195,
-        center_lon: 108.851834,
-        center_lat: 11.424010,
-        default_zoom: 16.5,
-        pmtiles_url: "/tiles/tn19_ortho.pmtiles",
-    },
-    PlantPreset {
-        code: "BIM2",
-        name: "Nhà máy Điện mặt trời BIM 2",
-        capacity_mwp: 250.0,
-        module_count: 21_418,
-        distorted_recovered: 282,
-        center_lon: 108.874313,
-        center_lat: 11.453177,
-        default_zoom: 16.5,
-        pmtiles_url: "/tiles/bim2_ortho.pmtiles",
-    },
-    PlantPreset {
-        code: "TNDL",
-        name: "Nhà máy Điện mặt trời Thuận Nam Đức Long",
-        capacity_mwp: 50.0,
-        module_count: 50_825,
-        distorted_recovered: 259,
-        center_lon: 108.855014,
-        center_lat: 11.413183,
-        default_zoom: 16.3,
-        pmtiles_url: "/tiles/tndl_ortho.pmtiles",
-    },
-    PlantPreset {
-        code: "TT12",
-        name: "Nhà máy Điện mặt trời Thiên Tân 1.2",
-        capacity_mwp: 100.0,
-        module_count: 36_997,
-        distorted_recovered: 5_219,
-        center_lon: 108.778551,
-        center_lat: 11.443612,
-        default_zoom: 16.4,
-        pmtiles_url: "/tiles/tt12_ortho.pmtiles",
-    },
+    PlantPreset::new("TN19", "Nhà máy Điện mặt trời Thuận Nam 19", 49.0, 36_739, 195, 108.851834, 11.424010, 16.5, "/tiles/tn19_ortho.pmtiles"),
+    PlantPreset::new("BIM2", "Nhà máy Điện mặt trời BIM 2", 250.0, 21_418, 282, 108.874313, 11.453177, 16.5, "/tiles/bim2_ortho.pmtiles"),
+    PlantPreset::new("TNDL", "Nhà máy Điện mặt trời Thuận Nam Đức Long", 50.0, 50_825, 259, 108.855014, 11.413183, 16.3, "/tiles/tndl_ortho.pmtiles"),
+    PlantPreset::new("TT12", "Nhà máy Điện mặt trời Thiên Tân 1.2", 100.0, 36_997, 5_219, 108.778551, 11.443612, 16.4, "/tiles/tt12_ortho.pmtiles"),
 ];
 
 pub fn find_plant_preset(code: &str) -> PlantPreset {
