@@ -127,3 +127,6 @@ propotypes/*.log
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# Other
+latex/

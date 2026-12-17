@@ -1,0 +1,5 @@
+﻿check_id,name,status,advisory,key_metric
+7.0-01,NGINX Single-Origin / Health / Dynamic pmtiles_url / SSE Headers,PASS,False,plants=4 sse_ms=21.58 wasm_gzip=352731
+7.0-02,PMTiles HTTP 206 Range Requests (Local NGINX/Backend),PASS,False,hdr_p50=5.16ms chk_p50=6.0ms
+7.0-03,PMTiles HTTP 206 Probe (Cloudflare R2 Public),PASS,True,all_206=True hdr_p50=317.2ms
+7.0B-01,GET /api/campaigns/:id/al_dataset_export (JSON & YOLO),PASS,False,json_ms=39.17 yolo_ms=3.81 samples=2

@@ -14,6 +14,37 @@ pub enum ThermalFaultClass {
     ModuleOpenCircuit,
 }
 
+impl ThermalFaultClass {
+    /// Mã lớp YOLO chuẩn theo DATA_CONTRACT.md §1.3 (0..=3)
+    pub fn yolo_class_id(&self) -> u8 {
+        match self {
+            ThermalFaultClass::SingleHotSpot => 0,
+            ThermalFaultClass::MultiHotSpot => 1,
+            ThermalFaultClass::Bypass => 2,
+            ThermalFaultClass::ModuleOpenCircuit => 3,
+        }
+    }
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            ThermalFaultClass::SingleHotSpot => "SingleHotSpot",
+            ThermalFaultClass::MultiHotSpot => "MultiHotSpot",
+            ThermalFaultClass::Bypass => "Bypass",
+            ThermalFaultClass::ModuleOpenCircuit => "ModuleOpenCircuit",
+        }
+    }
+
+    pub fn from_db_str(raw: &str) -> Option<Self> {
+        match raw {
+            "SingleHotSpot" => Some(ThermalFaultClass::SingleHotSpot),
+            "MultiHotSpot" => Some(ThermalFaultClass::MultiHotSpot),
+            "Bypass" => Some(ThermalFaultClass::Bypass),
+            "ModuleOpenCircuit" => Some(ThermalFaultClass::ModuleOpenCircuit),
+            _ => None,
+        }
+    }
+}
+
 /// Phân hạng bất thường nhiệt theo chuẩn quốc tế IEC TS 62446-3:2017
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[repr(i16)]
@@ -148,5 +179,21 @@ mod tests {
         for (variant, expected) in cases {
             assert_eq!(variant.as_str(), expected);
         }
+    }
+
+    #[test]
+    fn thermal_fault_class_yolo_ids_match_data_contract() {
+        let cases = [
+            (ThermalFaultClass::SingleHotSpot, "SingleHotSpot", 0),
+            (ThermalFaultClass::MultiHotSpot, "MultiHotSpot", 1),
+            (ThermalFaultClass::Bypass, "Bypass", 2),
+            (ThermalFaultClass::ModuleOpenCircuit, "ModuleOpenCircuit", 3),
+        ];
+        for (variant, name, expected_id) in cases {
+            assert_eq!(variant.yolo_class_id(), expected_id);
+            assert_eq!(variant.as_str(), name);
+            assert_eq!(ThermalFaultClass::from_db_str(name), Some(variant));
+        }
+        assert_eq!(ThermalFaultClass::from_db_str("NORMAL"), None);
     }
 }
