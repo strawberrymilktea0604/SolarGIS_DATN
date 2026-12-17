@@ -40,6 +40,7 @@ import numpy as np
 try:
     from modules.module2_uav_thermal_ai.preprocessing.iec_62446_3_classifier import (
         FAULT_CLASS_NAME_TO_ID,
+        IEC_MIN_ANOMALY_DELTA_T_C,
         IEC_MIN_IRRADIANCE_WM2,
         SEVERITY_RANK,
         classify_iec_coa,
@@ -50,6 +51,7 @@ except ImportError:
         sys.path.insert(0, str(_ROOT))
     from modules.module2_uav_thermal_ai.preprocessing.iec_62446_3_classifier import (
         FAULT_CLASS_NAME_TO_ID,
+        IEC_MIN_ANOMALY_DELTA_T_C,
         IEC_MIN_IRRADIANCE_WM2,
         SEVERITY_RANK,
         classify_iec_coa,
@@ -306,6 +308,68 @@ def _resolve_track_consensus(
     return winner, winner_mvt, True, ordered_mids
 
 
+def _load_crop_source_image(
+    img_path: str,
+    image_cache: Optional[Dict[str, Optional[np.ndarray]]],
+) -> Optional[np.ndarray]:
+    p = Path(img_path)
+    cache_key = str(p)
+    if image_cache is not None and cache_key in image_cache:
+        return image_cache[cache_key]
+    if not p.exists():
+        if image_cache is not None:
+            image_cache[cache_key] = None
+        return None
+    raw = np.fromfile(str(p), dtype=np.uint8)
+    img = cv2.imdecode(raw, cv2.IMREAD_COLOR)
+    if img is None or img.size == 0:
+        img = None
+    if image_cache is not None:
+        image_cache[cache_key] = img
+    return img
+
+
+def _write_nadir_crop(
+    img_path: Optional[str],
+    corners: Optional[np.ndarray],
+    suffix: str,
+    *,
+    out_root: Path,
+    base_name: str,
+    safe_camp: str,
+    url_prefix: str,
+    pad_ratio: float,
+    image_cache: Optional[Dict[str, Optional[np.ndarray]]],
+) -> Optional[str]:
+    if not img_path or corners is None:
+        return None
+    img = _load_crop_source_image(img_path, image_cache)
+    if img is None or img.size == 0:
+        return None
+    h_img, w_img = img.shape[:2]
+    pts = np.asarray(corners, dtype=np.float64).reshape(-1, 2)
+    x1, y1 = float(pts[:, 0].min()), float(pts[:, 1].min())
+    x2, y2 = float(pts[:, 0].max()), float(pts[:, 1].max())
+    pw = max(x2 - x1, 16.0) * pad_ratio
+    ph = max(y2 - y1, 16.0) * pad_ratio
+    ix1 = max(0, int(math.floor(x1 - pw)))
+    iy1 = max(0, int(math.floor(y1 - ph)))
+    ix2 = min(w_img, int(math.ceil(x2 + pw)))
+    iy2 = min(h_img, int(math.ceil(y2 + ph)))
+    if ix2 <= ix1 or iy2 <= iy1:
+        return None
+    crop = img[iy1:iy2, ix1:ix2]
+    ok, buf = cv2.imencode(".jpg", crop, [int(cv2.IMWRITE_JPEG_QUALITY), 90])
+    if not ok:
+        return None
+    fname = f"{base_name}_{suffix}.jpg"
+    target_path = (out_root / fname).resolve()
+    if not target_path.is_relative_to(out_root):
+        raise ValueError(f"Path Jail violation cho tệp crop: {target_path}")
+    target_path.write_bytes(buf.tobytes())
+    return f"{url_prefix.rstrip('/')}/{safe_camp}/{fname}"
+
+
 def save_nadir_fault_crops(
     record: AggregatedFaultRecord,
     output_dir: str | Path,
@@ -328,56 +392,16 @@ def save_nadir_fault_crops(
     safe_fault = str(record.fault_class).replace("/", "_").replace("\\", "_").replace("..", "_")
     base_name = f"{safe_mid}_{safe_fault}"
 
-    def _load_image_once(img_path: str) -> Optional[np.ndarray]:
-        p = Path(img_path)
-        cache_key = str(p)
-        if image_cache is not None and cache_key in image_cache:
-            return image_cache[cache_key]
-        if not p.exists():
-            if image_cache is not None:
-                image_cache[cache_key] = None
-            return None
-        raw = np.fromfile(str(p), dtype=np.uint8)
-        img = cv2.imdecode(raw, cv2.IMREAD_COLOR)
-        if img is None or img.size == 0:
-            if image_cache is not None:
-                image_cache[cache_key] = None
-            return None
-        if image_cache is not None:
-            image_cache[cache_key] = img
-        return img
-
-    def _crop_one(img_path: Optional[str], corners: Optional[np.ndarray], suffix: str) -> Optional[str]:
-        if not img_path or corners is None:
-            return None
-        img = _load_image_once(img_path)
-        if img is None or img.size == 0:
-            return None
-        h_img, w_img = img.shape[:2]
-        pts = np.asarray(corners, dtype=np.float64).reshape(-1, 2)
-        x1, y1 = float(pts[:, 0].min()), float(pts[:, 1].min())
-        x2, y2 = float(pts[:, 0].max()), float(pts[:, 1].max())
-        pw = max(x2 - x1, 16.0) * pad_ratio
-        ph = max(y2 - y1, 16.0) * pad_ratio
-        ix1 = max(0, int(math.floor(x1 - pw)))
-        iy1 = max(0, int(math.floor(y1 - ph)))
-        ix2 = min(w_img, int(math.ceil(x2 + pw)))
-        iy2 = min(h_img, int(math.ceil(y2 + ph)))
-        if ix2 <= ix1 or iy2 <= iy1:
-            return None
-        crop = img[iy1:iy2, ix1:ix2]
-        ok, buf = cv2.imencode(".jpg", crop, [int(cv2.IMWRITE_JPEG_QUALITY), 90])
-        if not ok:
-            return None
-        fname = f"{base_name}_{suffix}.jpg"
-        target_path = (out_root / fname).resolve()
-        if not target_path.is_relative_to(out_root):
-            raise ValueError(f"Path Jail violation cho tệp crop: {target_path}")
-        target_path.write_bytes(buf.tobytes())
-        return f"{url_prefix.rstrip('/')}/{safe_camp}/{fname}"
-
-    rgb_url = _crop_one(record.best_rgb_path, record.best_rgb_corners_px, "rgb")
-    therm_url = _crop_one(record.best_thermal_path, record.best_thermal_corners_px, "thermal")
+    crop_kwargs = {
+        "out_root": out_root,
+        "base_name": base_name,
+        "safe_camp": safe_camp,
+        "url_prefix": url_prefix,
+        "pad_ratio": pad_ratio,
+        "image_cache": image_cache,
+    }
+    rgb_url = _write_nadir_crop(record.best_rgb_path, record.best_rgb_corners_px, "rgb", **crop_kwargs)
+    therm_url = _write_nadir_crop(record.best_thermal_path, record.best_thermal_corners_px, "thermal", **crop_kwargs)
     if rgb_url:
         record.crop_rgb_url = rgb_url
     if therm_url:
@@ -480,6 +504,10 @@ class MultiViewObservationAggregator:
             and not any(r.startswith("LOW_IRRADIANCE") for r in reasons)
         ):
             reasons.append(f"LOW_IRRADIANCE({eff_irr:.1f}<{IEC_MIN_IRRADIANCE_WM2:.0f}Wm2)")
+        if iec.low_delta_t_warning and not any(r.startswith("LOW_DELTA_T") for r in reasons):
+            reasons.append(
+                f"LOW_DELTA_T({iec.temp_delta_measured_c:.2f}<{IEC_MIN_ANOMALY_DELTA_T_C:.1f}C)"
+            )
 
         dedup_reasons = list(dict.fromkeys(reasons))
         final_qc: Literal["AUTO_VERIFIED", "PENDING_QC"] = "AUTO_VERIFIED" if not dedup_reasons else "PENDING_QC"
@@ -674,6 +702,8 @@ ON CONFLICT (campaign_id, module_id, fault_class) DO UPDATE SET
     END,
     observation_count = CASE
         WHEN %s::boolean THEN EXCLUDED.observation_count
+        WHEN module_inspection_logs.best_image_pair_id IS NOT DISTINCT FROM EXCLUDED.best_image_pair_id
+            THEN GREATEST(module_inspection_logs.observation_count, EXCLUDED.observation_count)
         ELSE (module_inspection_logs.observation_count + EXCLUDED.observation_count)::SMALLINT
     END,
     iec_coa_class = GREATEST(module_inspection_logs.iec_coa_class, EXCLUDED.iec_coa_class),
@@ -683,14 +713,44 @@ ON CONFLICT (campaign_id, module_id, fault_class) DO UPDATE SET
         ELSE 'LOW'
     END,
     confidence = GREATEST(module_inspection_logs.confidence, EXCLUDED.confidence),
-    temp_max_c = GREATEST(module_inspection_logs.temp_max_c, EXCLUDED.temp_max_c),
+    -- Cập nhật đồng bộ bộ 4 thông số nhiệt theo cùng 1 quan sát thắng cực đại ΔT_measured
+    -- để luôn bảo toàn đẳng thức vật lý Tmax - Tref = ΔT_measured và tính nhất quán với ΔT_norm.
+    temp_max_c = CASE
+        WHEN EXCLUDED.temp_delta_measured_c > module_inspection_logs.temp_delta_measured_c
+          OR (
+              EXCLUDED.temp_delta_measured_c = module_inspection_logs.temp_delta_measured_c
+              AND EXCLUDED.temp_max_c >= module_inspection_logs.temp_max_c
+          )
+            THEN EXCLUDED.temp_max_c
+        ELSE module_inspection_logs.temp_max_c
+    END,
     temp_median_ref_c = CASE
-        WHEN EXCLUDED.temp_delta_measured_c >= module_inspection_logs.temp_delta_measured_c
+        WHEN EXCLUDED.temp_delta_measured_c > module_inspection_logs.temp_delta_measured_c
+          OR (
+              EXCLUDED.temp_delta_measured_c = module_inspection_logs.temp_delta_measured_c
+              AND EXCLUDED.temp_max_c >= module_inspection_logs.temp_max_c
+          )
             THEN EXCLUDED.temp_median_ref_c
         ELSE module_inspection_logs.temp_median_ref_c
     END,
-    temp_delta_measured_c = GREATEST(module_inspection_logs.temp_delta_measured_c, EXCLUDED.temp_delta_measured_c),
-    temp_delta_norm_1000wm2_c = GREATEST(module_inspection_logs.temp_delta_norm_1000wm2_c, EXCLUDED.temp_delta_norm_1000wm2_c),
+    temp_delta_measured_c = CASE
+        WHEN EXCLUDED.temp_delta_measured_c > module_inspection_logs.temp_delta_measured_c
+          OR (
+              EXCLUDED.temp_delta_measured_c = module_inspection_logs.temp_delta_measured_c
+              AND EXCLUDED.temp_max_c >= module_inspection_logs.temp_max_c
+          )
+            THEN EXCLUDED.temp_delta_measured_c
+        ELSE module_inspection_logs.temp_delta_measured_c
+    END,
+    temp_delta_norm_1000wm2_c = CASE
+        WHEN EXCLUDED.temp_delta_measured_c > module_inspection_logs.temp_delta_measured_c
+          OR (
+              EXCLUDED.temp_delta_measured_c = module_inspection_logs.temp_delta_measured_c
+              AND EXCLUDED.temp_max_c >= module_inspection_logs.temp_max_c
+          )
+            THEN EXCLUDED.temp_delta_norm_1000wm2_c
+        ELSE module_inspection_logs.temp_delta_norm_1000wm2_c
+    END,
     spatial_iou = GREATEST(COALESCE(module_inspection_logs.spatial_iou, 0.0), COALESCE(EXCLUDED.spatial_iou, 0.0)),
     centroid_error_cm = LEAST(
         COALESCE(module_inspection_logs.centroid_error_cm, 9999.0),
@@ -759,11 +819,48 @@ ON CONFLICT (campaign_id, module_id, fault_class) DO UPDATE SET
 """
 
 
+_SQL_CAMPAIGN_LATEST_STATUS = """
+SELECT c.plant_id,
+       (
+           c.status NOT IN ('PENDING', 'FAILED')
+           AND c.id = (
+               SELECT fc.id
+               FROM flight_campaigns fc
+               WHERE fc.plant_id = c.plant_id
+                 AND fc.status NOT IN ('PENDING', 'FAILED')
+                 AND (
+                     fc.status = 'COMPLETED'
+                     OR fc.id = c.id
+                     OR EXISTS (
+                         SELECT 1 FROM module_inspection_logs l2 WHERE l2.campaign_id = fc.id
+                     )
+                 )
+               ORDER BY fc.flight_date DESC, fc.created_at DESC
+               LIMIT 1
+           )
+       )
+FROM flight_campaigns c
+WHERE c.id = %s
+"""
+
+
+def _query_campaign_latest_status(cur: Any, campaign_id: str) -> Tuple[Optional[int], bool]:
+    """Truy vấn `(plant_id, is_latest_campaign)` thống nhất với logic Trigger `02_triggers.sql`."""
+    cur.execute(_SQL_CAMPAIGN_LATEST_STATUS, (campaign_id,))
+    row = cur.fetchone()
+    if row is None:
+        return None, True
+    plant_id = int(row[0]) if row[0] is not None else None
+    is_latest = bool(row[1]) if row[1] is not None else True
+    return plant_id, is_latest
+
+
 def upsert_aggregated_faults_to_postgis(
     conn: Any,
     records: Sequence[AggregatedFaultRecord],
     replace_observation_count: bool = False,
     commit: bool = True,
+    campaign_id: Optional[str] = None,
 ) -> Tuple[List[Dict[str, Any]], bool]:
     """
     Bulk UPSERT danh sách bản ghi đã khử trùng lặp vào `module_inspection_logs`.
@@ -778,9 +875,13 @@ def upsert_aggregated_faults_to_postgis(
       - `is_latest_campaign`: cờ xác nhận đợt bay này có phải đợt bay mới nhất của nhà máy hay không.
     """
     if not records:
-        return [], True
+        if not campaign_id:
+            return [], True
+        with conn.cursor() as cur:
+            _, is_latest_empty = _query_campaign_latest_status(cur, campaign_id)
+        return [], is_latest_empty
 
-    campaign_id = records[0].campaign_id
+    campaign_id = campaign_id or records[0].campaign_id
     params_batch: List[Tuple[Any, ...]] = []
     module_ids_needed = list({r.module_id for r in records})
 
@@ -814,24 +915,11 @@ def upsert_aggregated_faults_to_postgis(
             )
         )
 
-    is_latest = True
     db_mvt_map: Dict[str, int] = {}
 
     with conn.cursor() as cur:
         cur.executemany(_UPSERT_INSPECTION_LOG_SQL, params_batch)
-
-        # Kiểm tra đợt bay có phải mới nhất của nhà máy không (khớp logic Trigger 02_triggers.sql)
-        cur.execute(
-            """
-            SELECT (c.flight_date = (SELECT MAX(flight_date) FROM flight_campaigns WHERE plant_id = c.plant_id))
-            FROM flight_campaigns c
-            WHERE c.id = %s
-            """,
-            (campaign_id,),
-        )
-        row = cur.fetchone()
-        if row is not None and row[0] is not None:
-            is_latest = bool(row[0])
+        _, is_latest = _query_campaign_latest_status(cur, campaign_id)
 
         # Tra cứu lại mvt_id thực tế trong PostGIS để đảm bảo 100% khớp khóa nguyên WebGL
         cur.execute(
@@ -887,20 +975,10 @@ def reconcile_latest_campaign_solar_modules(
     """
     reset_count = 0
     with conn.cursor() as cur:
-        cur.execute(
-            """
-            SELECT c.plant_id,
-                   (c.flight_date = (SELECT MAX(flight_date) FROM flight_campaigns WHERE plant_id = c.plant_id))
-            FROM flight_campaigns c
-            WHERE c.id = %s
-            """,
-            (campaign_id,),
-        )
-        row = cur.fetchone()
-        if row is None or not bool(row[1]):
+        plant_id, is_latest = _query_campaign_latest_status(cur, campaign_id)
+        if plant_id is None or not is_latest:
             return 0
 
-        plant_id = int(row[0])
         cur.execute(
             """
             UPDATE solar_modules m

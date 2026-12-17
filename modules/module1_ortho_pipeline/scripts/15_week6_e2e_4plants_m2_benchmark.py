@@ -51,6 +51,13 @@ def lonlat_to_zxy(lon_deg: float, lat_deg: float, zoom: int = 16) -> Tuple[int, 
     return zoom, x, y
 
 
+ALLOWED_AXUM_HOSTS = {
+    "127.0.0.1": "127.0.0.1",
+    "localhost": "localhost",
+    "::1": "::1",
+}
+
+
 def probe_axum_tile_latency_ms(
     host: str,
     port: int,
@@ -60,11 +67,15 @@ def probe_axum_tile_latency_ms(
     y: int,
 ) -> Tuple[Optional[float], Optional[float]]:
     """Đo độ trễ HTTP GET /api/tiles/{code}/{z}/{x}/{y}.mvt lần 1 (MISS/Warm) và lần 2 (Cache HIT)."""
+    safe_host = ALLOWED_AXUM_HOSTS.get(host)
+    if safe_host is None or not (1 <= int(port) <= 65535):
+        raise ValueError(f"Disallowed Axum probe target: {host}:{port}")
+    safe_port = int(port)
     path = f"/api/tiles/{plant_code}/{z}/{x}/{y}.mvt"
     try:
         latencies: List[float] = []
         for _ in range(2):
-            conn = http.client.HTTPConnection(host, port, timeout=5)
+            conn = http.client.HTTPConnection(safe_host, safe_port, timeout=5)
             t0 = time.perf_counter()
             conn.request("GET", path)
             resp = conn.getresponse()
@@ -82,8 +93,7 @@ def probe_axum_tile_latency_ms(
 def audit_live_postgis_and_mvt(dsn: str, axum_host: str, axum_port: int) -> List[Dict[str, Any]]:
     """Truy vấn trực tiếp PostGIS kiểm chứng 145.979 tấm pin và đo ST_AsMVT trên cả 4 nhà máy."""
     rows: List[Dict[str, Any]] = []
-    with psycopg.connect(dsn) as conn:
-        with conn.cursor() as cur:
+    with psycopg.connect(dsn) as conn, conn.cursor() as cur:
             cur.execute(
                 """
                 SELECT p.id,
@@ -138,25 +148,24 @@ def build_e2e_m2_table(live_pg_rows: List[Dict[str, Any]]) -> pd.DataFrame:
         ROOT / "docs/report/module-1/task1_3_ortho_tiles/metrics/pmtiles_summary.csv"
     ).set_index("plant_code")
     df_mv = pd.read_csv(
-        ROOT / "docs/report/task5_2_hungarian_multiview_sync/metrics/task5_2_multiview_4plants.csv"
-    )
+        ROOT / "docs/report/task6_1_real_ai_4plants_e2e/metrics/task6_1_e2e_4plants_summary.csv"
+    ).set_index("plant_code")
 
     m2_scen_map = {
         "TN19": "TN19_31M_STRIDE1",
-        "BIM2": "BIM2_30M",
+        "BIM2": "BIM2_30M_STRIDE1",
         "TNDL": "TNDL_34M_STRIDE1",
-        "TT12": "TT12_39M",
+        "TT12": "TT12_39M_STRIDE1",
     }
 
     merged: List[Dict[str, Any]] = []
     for r in live_pg_rows:
         code = r["plant_code"]
-        mv_row = df_mv[df_mv["scenario_id"] == m2_scen_map[code]].iloc[0]
+        mv_row = df_mv.loc[code]
         p1_total_s = float(df_onnx.loc[code, "total_sec"])
         p1_sync_ms = float(df_onnx.loc[code, "postgis_sync_ms"])
-        n_frames = int(mv_row["n_frames"])
-        # Thông lượng thực tế 0.84 cặp/s (CPU 3-Stage ONNX) & ~79 cặp/s (GPU FP16 ~12.6ms/cặp)
-        p2_cpu_est_s = round(n_frames / 0.84, 2)
+        n_frames = int(mv_row["n_pairs"])
+        p2_cpu_actual_s = round(float(mv_row["pipeline_total_s"]), 2)
 
         merged.append(
             {
@@ -170,10 +179,11 @@ def build_e2e_m2_table(live_pg_rows: List[Dict[str, Any]]) -> pd.DataFrame:
                 "p1_modules_per_sec": round(r["db_total_modules_v3"] / max(p1_total_s, 1e-3), 1),
                 "p2_campaign_scenario": m2_scen_map[code],
                 "p2_strip_frames": n_frames,
-                "p2_unique_faults_logged": int(mv_row["unique_aggregated_records"]),
-                "p2_auto_verified": int(mv_row["auto_verified"]),
-                "p2_pending_qc": int(mv_row["pending_qc"]),
-                "p2_3stage_cpu_sec": p2_cpu_est_s,
+                "p2_unique_faults_logged": int(mv_row["n_api_fault_states"]),
+                "p2_aggregated_logs": int(mv_row["n_aggregated_records"]),
+                "p2_auto_verified": int(mv_row["n_auto_verified"]),
+                "p2_pending_qc": int(mv_row["n_pending_qc"]),
+                "p2_3stage_cpu_sec": p2_cpu_actual_s,
             }
         )
     return pd.DataFrame(merged)

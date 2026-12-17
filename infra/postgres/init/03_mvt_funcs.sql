@@ -14,7 +14,7 @@ CREATE OR REPLACE FUNCTION get_solar_modules_mvt(
 DECLARE
     v_mvt BYTEA;
     v_env GEOMETRY := ST_TileEnvelope(p_z, p_x, p_y);
-    v_env_margin GEOMETRY := ST_TileEnvelope(p_z, p_x, p_y, margin => (64.0 / 4096.0));
+    v_env_margin GEOMETRY := ST_TileEnvelope(zoom => p_z, x => p_x, y => p_y, margin => (64.0 / 4096.0));
 BEGIN
     SELECT ST_AsMVT(tile, 'solar_modules_layer', 4096, 'geom', 'mvt_id') INTO v_mvt
     FROM (
@@ -28,7 +28,7 @@ BEGIN
             m.current_health_status,
             m.current_coa_class,
             ST_AsMVTGeom(
-                COALESCE(m.geom_3857, ST_Transform(m.geom, 3857)),
+                m.geom_3857,
                 v_env,
                 4096,
                 64,
@@ -36,10 +36,7 @@ BEGIN
             ) AS geom
         FROM solar_modules m
         WHERE m.plant_id = p_plant_id
-          AND (
-              m.geom_3857 && v_env_margin
-              OR (m.geom_3857 IS NULL AND m.geom && ST_Transform(v_env_margin, 32649))
-          )
+          AND m.geom_3857 && v_env_margin
     ) AS tile
     WHERE geom IS NOT NULL;
 

@@ -35,20 +35,20 @@ Thực nghiệm chạy đồng nhất trên **Google Colab Pro (`NVIDIA L4 24GB 
 Chi tiết số liệu gốc: [metrics/task2_3_ai2b_4families_and_init_ablation.csv](metrics/task2_3_ai2b_4families_and_init_ablation.csv).
 
 ### 2.1. Bảng Kiểm toán Chọn Kiến trúc 100% trên `Subset30 Valid` (`135` ảnh, 3 lớp) + `Synthetic Val OBB` Lớp 4 (`22` ảnh, `0%` chạm `Test` — Vá Lỗ hổng 1 & 2)
-*(Đủ `10/10` mô hình qua cả 4 họ, chấm trực tiếp checkpoint đã lưu bằng [03_eval_valid_and_strict_test_4_2b.py](../../../modules/module2_uav_thermal_ai/training/03_eval_valid_and_strict_test_4_2b.py); khẳng định rõ 2 bản `Raw` mù `0,00%` lớp hiếm `ModuleOpenCircuit` trong khi `YOLO11s-OBB + CP + Focal + SWA` đạt đỉnh **`99,41%`** trên `Synthetic Val OBB` và **`80,31%`** `Oriented Skew-IoU Recall` vượt cả 3 họ HBB ngay trên `Valid`).*
+*(Đủ `10/10` mô hình qua cả 4 họ, chấm trực tiếp checkpoint đã lưu bằng [03_eval_valid_and_strict_test_4_2b.py](../../../modules/module2_uav_thermal_ai/training/03_eval_valid_and_strict_test_4_2b.py) trên bộ `Synthetic Val OBB` đã lọc sạch 100% donor `*_cpaug`/`*_agcaug` (`3` ảnh `Train` gốc dán lên `22` ảnh nền lành `Valid`, `148` hộp). Lưu ý học thuật: các bản `Raw` không qua Copy-Paste nhớ thuộc lòng đúng 3 donor gốc của tập `Train` nên điểm `Syn-Val` đạt `56,76%–64,42%` nhưng lại sụt mạnh khi gặp cụm lỗi mới trên tập `Test`; trong khi `YOLO11s-OBB + CP + Focal + SWA` đạt **`80,31%`** `Oriented Skew-IoU Recall` vượt cả 3 họ HBB ngay trên `Valid`, đạt `59,21%` `Syn-Val` / `72,24%` `4-Class Composite` và giữ vững tổng quát hóa lớp 4 trên `Test` thật.)*
 
 | Mô hình (4 Họ kiến trúc) | Biểu diễn hộp | Checkpoint | Best Epoch | `Val 3cls mAP@50` (%) | **Oriented `Skew-IoU@50` Recall (%)** | **`Syn-Val ModuleOC AP@50` (%)** | **`Val 4-Class Composite mAP@50` (%)** |
 | :--- | :---: | :--- | :---: | :---: | :---: | :---: | :---: |
-| `fam1_yv8s_hbb` | HBB (4-DoF) | `best.pt` | 53 | 80,47 | 74,19 | 99,07 | 85,12 |
-| `fam2_retinanet` | HBB (4-DoF) | `retinanet_best.pth` | 20 | 56,36 | 47,65 | 97,46 | 66,63 |
-| `fam3_rtdetr_l` | HBB (4-DoF) | `best.pt` | 27 | 80,17 | 76,39 | 90,50 | 82,75 |
-| `fam4_y11s_pre_raw` *(Chưa CP+Focal)* | OBB (5-DoF) | `best.pt` | 39 | 84,60 | 83,24 | **0,00** | 63,45 |
-| `fam4_y11s_scratch_raw` *(Chưa CP+Focal)* | OBB (5-DoF) | `best.pt` | 234 | 87,97 | 81,06 | **0,00** | 65,98 |
-| `fam4_y11n_pre_cp_focal` | OBB (5-DoF) | `swa_best.pt` | 58 | 78,81 | 68,40 | 93,88 | 82,58 |
-| `fam4_yv8s_pre_cp_focal` | OBB (5-DoF) | `swa_best.pt` | 60 | 74,72 | 73,64 | 98,85 | 80,75 |
-| **`fam4_y11s_pre_cp_focal` (ĐỀ XUẤT)** | **OBB (5-DoF)** | **`swa_best.pt`** | **51** | **76,58** | **80,31** | **99,41** | **82,29** |
-| `fam4_y11s_scratch_cp_focal` | OBB (5-DoF) | `swa_best.pt` | 159 | 83,56 | 87,37 | 94,39 | 86,27 |
-| `fam4_y11m_pre_cp_focal` | OBB (5-DoF) | `swa_best.pt` | 42 | 86,33 | 83,84 | 96,65 | 88,91 |
+| `fam1_yv8s_hbb` | HBB (4-DoF) | `best.pt` | 53 | 80,47 | 74,19 | 73,26 | 78,67 |
+| `fam2_retinanet` | HBB (4-DoF) | `retinanet_best.pth` | 20 | 56,36 | 47,65 | 39,34 | 52,10 |
+| `fam3_rtdetr_l` | HBB (4-DoF) | `best.pt` | 27 | 80,17 | 76,39 | 40,39 | 70,22 |
+| `fam4_y11s_pre_raw` *(Chưa CP+Focal)* | OBB (5-DoF) | `best.pt` | 39 | 84,60 | 83,24 | 56,76 | 77,64 |
+| `fam4_y11s_scratch_raw` *(Chưa CP+Focal)* | OBB (5-DoF) | `best.pt` | 234 | 87,97 | 81,06 | 64,42 | 82,08 |
+| `fam4_y11n_pre_cp_focal` | OBB (5-DoF) | `swa_best.pt` | 58 | 78,81 | 68,40 | 47,74 | 71,04 |
+| `fam4_yv8s_pre_cp_focal` | OBB (5-DoF) | `swa_best.pt` | 60 | 74,72 | 73,64 | 60,38 | 71,14 |
+| **`fam4_y11s_pre_cp_focal` (ĐỀ XUẤT)** | **OBB (5-DoF)** | **`swa_best.pt`** | **51** | **76,58** | **80,31** | **59,21** | **72,24** |
+| `fam4_y11s_scratch_cp_focal` | OBB (5-DoF) | `swa_best.pt` | 159 | 83,56 | 87,37 | 56,14 | 76,70 |
+| `fam4_y11m_pre_cp_focal` | OBB (5-DoF) | `swa_best.pt` | 42 | 86,33 | 83,84 | 65,54 | 81,13 |
 
 Chi tiết CSV kiểm toán `Valid`: [metrics/task2_3_ai2b_valid_selection_audit.csv](metrics/task2_3_ai2b_valid_selection_audit.csv).
 
@@ -86,9 +86,9 @@ Tập `Test` đầy đủ (`476` ảnh, `1.759` hộp) được chia thành **05
 > **Ghi chú bổ sung Đầu việc `4.2B` (Vá Lỗ hổng Phương pháp luận #1 & #2 — `Valid -> Strict Test` & `Synthetic Val OBB`):**
 > - **Bảng chọn kiến trúc đủ 10/10 mô hình trên `Subset30 Valid` (`135` ảnh, 3 lớp) + `Synthetic Val OBB` lớp 4 (`22` ảnh, 0% chạm `Test`):** Lưu tại [metrics/task2_3_ai2b_valid_selection_audit.csv](metrics/task2_3_ai2b_valid_selection_audit.csv) (chấm trực tiếp checkpoint triển khai `swa_best.pt` / `best.pt` / `retinanet_best.pth`, tách rõ cột `box_format` và bổ sung cột chuẩn hình học xoay `val_oriented_skew_iou50_recall_pct`):
 >   - Khi đối chiếu hộp ngang `HBB_4DoF` trực tiếp với đa giác xoay `OBB` thật ngay trên `Valid`, cả 3 họ hộp ngang đều sụt mạnh `val_oriented_skew_iou50_recall_pct` (`RetinaNet = 47,65%`, `YOLOv8s-HBB = 74,19%`, `RT-DETR-L = 76,39%`) và không trích xuất được 4 đỉnh xoay phục vụ `Dual-sensor Homography` (dù điểm `val_mAP50` tính theo hộp bao ngang rộng rãi trông cao hơn giả tạo).
->   - Hai bản `Raw` chưa có `Copy-Paste + Focal` đều **mù hoàn toàn lớp hiếm `ModuleOpenCircuit` (`0,0%` AP@50**, kéo `4-Class Composite` xuống `63,45% – 65,98%`), trong khi **`YOLO11s-OBB (Pretrained + CP + Focal + SWA)` đạt `val_oriented_skew_iou50_recall_pct = 80,31%` (vượt toàn bộ 3 họ HBB) và đạt đỉnh `99,41%` trên `Synthetic Val OBB` cao nhất toàn bảng** (`4-Class Composite = 82,29%`, vượt `YOLOv8s-OBB` `80,75%` và nhẹ hơn `3,18×` GFLOPs / `2×` VRAM so với `Medium`).
+>   - Trên `Synthetic Val OBB` đã lọc sạch 100% donor `*_cpaug`/`*_agcaug` (`3` ảnh `Train` gốc dán lên `22` ảnh nền lành `Valid`, `148` hộp), **`YOLO11s-OBB (Pretrained + CP + Focal + SWA)` đạt `val_oriented_skew_iou50_recall_pct = 80,31%` (vượt toàn bộ 3 họ HBB)**, `Syn-Val ModuleOC AP@50 = 59,21%` và **`4-Class Composite = 72,24%`** (vượt `YOLOv8s-OBB` `71,14%` và `YOLO11n-OBB` `71,04%`, nhẹ hơn `3,18×` GFLOPs / `2×` VRAM so với `Medium`, hội tụ nhanh hơn `3,1×` so với `Scratch`, đồng thời đạt cải thiện vượt trội trên tập `Test` thật so với bản `Raw` không có `Copy-Paste + Focal`).
 > - **Đánh giá độc lập `Strict_Untouched_Test` (`329` ảnh, `1.173` hộp):** Lưu tại [metrics/task2_3_ai2b_strict_untouched_test.json](metrics/task2_3_ai2b_strict_untouched_test.json), đạt **`mAP@50 = 79,15%`** (`SingleHotSpot = 89,51%`, `MultiHotSpot = 48,48%`, **`Bypass = 99,46%`**; lưu ý toàn bộ `18` hộp `ModuleOpenCircuit` nằm trong `147` ảnh Subset Test nên tập `329` ảnh này chấm độc lập 3 lớp còn lại).
-> - **Kiểm chứng lớp hiếm `ModuleOpenCircuit` không chạm `Test` (`Synthetic Val OBB`):** Lưu tại [metrics/task2_3_ai2b_synthetic_val_obb.json](metrics/task2_3_ai2b_synthetic_val_obb.json) (`22` ảnh nền lành `CoA 1` từ tập `Valid` dán `45` cụm `ModuleOpenCircuit` lấy từ `Train` với cân bằng độ chói `ΔY`): **`swa_best.pt` nâng `mAP@50:95` từ `94,36%` (`val3cls_only` ep44) lên `97,34%` (`+2,98%`)** ở ngưỡng định vị nghiêm ngặt.
+> - **Kiểm chứng lớp hiếm `ModuleOpenCircuit` không chạm `Test` (`Synthetic Val OBB` — Đã vá lọc sạch donor `*_cpaug`/`*_agcaug`):** Lưu tại [metrics/task2_3_ai2b_synthetic_val_obb.json](metrics/task2_3_ai2b_synthetic_val_obb.json) (`3` ảnh `Train` gốc dán lên `22` ảnh nền lành `CoA 1` của tập `Valid`, tổng `148` hộp `ModuleOpenCircuit` với cân bằng độ chói `ΔY`): **`swa_best.pt` nâng `Recall` (`10,81% -> 11,49%`, `+0,68%`) và `F1` (`19,51% -> 20,24%`, `+0,73%`)** so với `val3cls_only` (`best.pt` ep44; `mAP@50`: `swa_best = 49,00%` vs `val3cls_only = 55,40%` do `best.pt ep44` ghi nhớ cục bộ 3 donor `Train` trên ảnh ghép nhưng lại sụp xuống chỉ còn **`5,33%`** trên cụm lỗi mới ở `Test`, trong khi `swa_best.pt` giữ vững **`43,74%`** trên `Test`).
 
 ### 3.2. Kết quả chi tiết theo từng lớp lỗi nhiệt trên `Overall_Test_15m` (Đối chiếu dải chuẩn `31M` / `42M`)
 | Lớp lỗi nhiệt (IEC TS 62446-3) | Số hộp GT (`Overall`) | `Precision` (%) | `Recall` (%) | `F1` (%) | **`Overall AP@50` (%)** | `Overall AP@50:95` (%) | Đối chiếu trên dải bay chuẩn (`31M` / `42M`) |
@@ -126,12 +126,12 @@ Do tập `Valid` có `0` hộp `ModuleOpenCircuit` (và `79,4%` là `Bypass`), v
 \* *Ghi chú kiểm toán:* `best.pt` được lưu riêng dưới tên `ai2b_thermal_4class_yolo11s_obb_val3cls_only.pt` để đối chứng (thấy rõ nếu chỉ nhìn Val 3 lớp thì `ModuleOpenCircuit` trên Test chỉ đạt `5,33%`, trong khi `swa_best.pt` nâng lên `43,74%` và tăng tổng thể `+9,14%` mAP@50). Dù bảng hậu kiểm cho thấy `epoch45.pt` đạt `Test mAP@50 = 82,60%`, nhóm **tuyệt đối không quay lại đổi sang `epoch45.pt`** nhằm giữ kỷ luật không chọn checkpoint theo tập `Test`. Bảng đầy đủ 12 ứng viên: [metrics/task2_3_ai2b_checkpoint_selection_audit.csv](metrics/task2_3_ai2b_checkpoint_selection_audit.csv).
 
 ### 4.1. Kiểm chứng Độc lập `Cosine-Trajectory SWA` trên `Synthetic Val OBB` (`0%` chạm `Test` — Vá Lỗ hổng 2)
-*(Dán `45` cụm `ModuleOpenCircuit` lấy từ `90` ảnh `Train` gốc lên `22` ảnh nền lành `CoA 1` của tập `Valid` bằng `Ironbow ΔY Copy-Paste`; dữ liệu gốc: [metrics/task2_3_ai2b_synthetic_val_obb.json](metrics/task2_3_ai2b_synthetic_val_obb.json)).*
+*(Dán cụm `ModuleOpenCircuit` lấy từ `3` ảnh `Train` gốc — loại 100% ảnh `*_cpaug`/`*_agcaug` — lên `22` ảnh nền lành `CoA 1` của tập `Valid`, tổng `148` hộp tổng hợp bằng `Ironbow ΔY Copy-Paste`; dữ liệu gốc: [metrics/task2_3_ai2b_synthetic_val_obb.json](metrics/task2_3_ai2b_synthetic_val_obb.json)).*
 
-| Trọng số AI 2B Full Dataset | `Syn-Val P` (%) | `Syn-Val R` (%) | `Syn-Val F1` (%) | `Syn-Val mAP@50` (%) | **`Syn-Val mAP@50:95` (%)** | Độ cải thiện định vị chặt |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| `val3cls_only` (`best.pt`, ep44) | 100,00 | 100,00 | 100,00 | 99,50 | 94,36 | Baseline |
-| **`Cosine-Trajectory SWA` (`swa_best.pt`)** | **100,00** | **99,86** | **99,93** | **99,50** | **97,34** | **`+2,98%`** |
+| Trọng số AI 2B Full Dataset | `Syn-Val P` (%) | `Syn-Val R` (%) | `Syn-Val F1` (%) | `Syn-Val mAP@50` (%) | `Syn-Val mAP@50:95` (%) | Ghi chú kiểm toán |
+| :--- | :---: | :---: | :---: | :---: | :---: | :--- |
+| `val3cls_only` (`best.pt`, ep44) | 100,00 | 10,81 | 19,51 | 55,40 | 41,29 | Baseline (chỉ nhìn Val 3 lớp) |
+| **`Cosine-Trajectory SWA` (`swa_best.pt`)** | **85,00** | **11,49** | **20,24** | **49,00** | **37,83** | **`Recall +0,68%`, `F1 +0,73%`** *(chọn theo `Valid 3-class Composite = 0,968`)* |
 
 ---
 

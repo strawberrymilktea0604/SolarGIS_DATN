@@ -22,6 +22,7 @@ import csv
 import http.client
 import json
 import os
+import re
 import shutil
 import statistics
 import subprocess
@@ -84,12 +85,23 @@ def http_json(
     return st, hdr, parsed, ms
 
 
+SAFE_CONTAINER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
+MIME_JPEG = "image/jpeg"
+
+
+def _validate_container_name(container_name: str) -> str:
+    if not SAFE_CONTAINER_RE.fullmatch(container_name):
+        raise ValueError(f"Invalid container name: {container_name!r}")
+    return container_name
+
+
 def run_psql(pg_container: str, sql: str) -> str:
+    safe_container = _validate_container_name(pg_container)
     return subprocess.check_output(
         [
             "docker",
             "exec",
-            pg_container,
+            safe_container,
             "psql",
             "-U",
             "solargis",
@@ -173,15 +185,17 @@ def encode_multipart_form(
             ).encode("utf-8")
         )
     for field_name, filename, data, content_type in files:
-        chunks.append(
-            (
-                f"--{boundary}\r\n"
-                f'Content-Disposition: form-data; name="{field_name}"; filename="{filename}"\r\n'
-                f"Content-Type: {content_type}\r\n\r\n"
-            ).encode("utf-8")
+        chunks.extend(
+            [
+                (
+                    f"--{boundary}\r\n"
+                    f'Content-Disposition: form-data; name="{field_name}"; filename="{filename}"\r\n'
+                    f"Content-Type: {content_type}\r\n\r\n"
+                ).encode("utf-8"),
+                data,
+                b"\r\n",
+            ]
         )
-        chunks.append(data)
-        chunks.append(b"\r\n")
     chunks.append(f"--{boundary}--\r\n".encode("utf-8"))
     return b"".join(chunks), f"multipart/form-data; boundary={boundary}"
 
@@ -295,7 +309,7 @@ def check_postgis_geom3857_and_pg_trgm(base_url: str, pg_container: str) -> Dict
     )
     trgm_explain = run_psql(
         pg_container,
-        "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) SELECT module_id FROM solar_modules WHERE module_id ILIKE '%B01%' LIMIT 25;",
+        "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) SELECT module_id FROM solar_modules WHERE module_id ILIKE '%block1_string4%' LIMIT 25;",
     )
 
     mvt_latencies: List[float] = []
@@ -309,7 +323,7 @@ def check_postgis_geom3857_and_pg_trgm(base_url: str, pg_container: str) -> Dict
     search_latencies: List[float] = []
     search_hits = 0
     for _ in range(10):
-        st, _, s_json, ms = http_json(base_url, "GET", "/api/modules/search?plant_key=TN19&q=B01")
+        st, _, s_json, ms = http_json(base_url, "GET", "/api/modules/search?plant_key=TN19&q=block1_string4")
         assert st == 200, f"Search failed ({st})"
         search_latencies.append(ms)
         search_hits = len(s_json.get("items", []))
@@ -346,7 +360,7 @@ def check_etag_and_selective_tile_cache(base_url: str, pg_container: str) -> Dic
     st2, hdr2, _, ms2 = http_req(base_url, "GET", TN19_TILE)
     assert st2 == 200 and hdr2.get("x-tile-cache") == "HIT", f"Lần 2 phải HIT ({hdr2})"
 
-    st3, hdr3, raw3, ms3 = http_req(
+    st3, _, raw3, ms3 = http_req(
         base_url,
         "GET",
         TN19_TILE,
@@ -494,7 +508,7 @@ def check_streaming_upload_jpeg_magic_and_ram(base_url: str, pg_container: str) 
         # 1. Gửi tệp giả không phải JPEG magic 0xFF 0xD8 0xFF -> phải bị chặn HTTP 400
         bad_body, bad_ct = encode_multipart_form(
             {"dispatch_redis": "false", "is_final_strip": "true"},
-            [("files", "FAKE_0001_W.JPG", b"NOT_A_REAL_JPEG_HEADER_PAYLOAD", "image/jpeg")],
+            [("files", "FAKE_0001_W.JPG", b"NOT_A_REAL_JPEG_HEADER_PAYLOAD", MIME_JPEG)],
         )
         st_bad, _, bad_raw, bad_ms = http_req(
             base_url,
@@ -520,8 +534,8 @@ def check_streaming_upload_jpeg_magic_and_ram(base_url: str, pg_container: str) 
             batch_files: List[Tuple[str, str, bytes, str]] = []
             for p_idx in range(6):
                 seq = b_idx * 6 + p_idx + 1
-                batch_files.append(("files", f"DJI_BENCH_{seq:04d}_W.JPG", rgb_bytes, "image/jpeg"))
-                batch_files.append(("files", f"DJI_BENCH_{seq:04d}_T.JPG", thm_bytes, "image/jpeg"))
+                batch_files.append(("files", f"DJI_BENCH_{seq:04d}_W.JPG", rgb_bytes, MIME_JPEG))
+                batch_files.append(("files", f"DJI_BENCH_{seq:04d}_T.JPG", thm_bytes, MIME_JPEG))
 
             body, ct = encode_multipart_form(
                 {

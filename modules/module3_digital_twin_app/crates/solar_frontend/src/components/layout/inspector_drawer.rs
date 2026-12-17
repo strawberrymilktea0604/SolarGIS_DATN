@@ -49,6 +49,7 @@ fn apply_qc_affected_modules(signals: AppSignals, affected: &[AffectedModuleStat
             aff.iec_coa_class,
             &aff.fault_class,
             &aff.om_priority,
+            &aff.qc_status,
         );
     }
 
@@ -207,12 +208,9 @@ fn render_history_section(
                         style="margin-top: 4px; text-align: left;"
                         title="Chuyển sang xem bản đồ đợt bay này (không Ghost State)"
                         on:click=move |_| {
-                            let is_top = signals
-                                .campaigns
-                                .get_untracked()
-                                .first()
-                                .map(|c| c.id == cid)
-                                .unwrap_or(false);
+                            let is_top = crate::state::latest_valid_campaign_id(
+                                &signals.campaigns.get_untracked(),
+                            ) == Some(cid);
                             signals.selected_campaign_id.set(Some(cid));
                             signals.is_latest_campaign.set(is_top);
                         }
@@ -566,7 +564,7 @@ pub fn RightInspectorDrawer() -> impl IntoView {
                                                 <input
                                                     type="text"
                                                     class="control-input tabular-mono"
-                                                    placeholder="VD: TN19-B01-S02-R1-P05"
+                                                    placeholder="VD: tn19_block1_string4_00459"
                                                     prop:value=move || corrected_module_id.get()
                                                     on:input=move |ev| corrected_module_id.set(event_target_value(&ev))
                                                 />

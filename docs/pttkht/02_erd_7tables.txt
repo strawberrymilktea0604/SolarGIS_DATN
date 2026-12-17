@@ -1,8 +1,8 @@
 // Use DBML to define your database structure
 // Docs: https://dbml.dbdiagram.io/docs
-// ERD - SolarGIS PostGIS Core (7 Tables - UTM EPSG:32649)
+// ERD - SolarGIS PostGIS Core (7 Tables - UTM EPSG:32649 + Pre-projected EPSG:3857)
 // Chuẩn hóa Khóa Nguyên mvt_id (ST_AsMVT), Phân hạng CoA 1/2/3 (IEC TS 62446-3:2017)
-// & Trigger Đồng bộ An toàn Thời gian (trg_sync_module_health_after_inspection)
+// & 04 Triggers Đồng bộ An toàn Thời gian (Task 6.0 Hardening — Bản V6.3)
 
 // ==========================
 // ENUMS (Tham chiếu giá trị chuẩn)
@@ -88,6 +88,7 @@ Table solar_blocks {
   Indexes {
     (plant_id, block_code) [unique, name: 'uq_solar_blocks_plant_code']
     geom [type: gist, name: 'idx_solar_blocks_geom']
+    block_code [type: gin, name: 'idx_solar_blocks_code_trgm', note: 'pg_trgm gin_trgm_ops']
   }
 
   Note: '2. Khu vực / Block Inverter'
@@ -108,6 +109,7 @@ Table solar_strings {
   Indexes {
     (block_id, string_code) [unique, name: 'uq_solar_strings_block_code']
     geom [type: gist, name: 'idx_solar_strings_geom']
+    string_code [type: gin, name: 'idx_solar_strings_code_trgm', note: 'pg_trgm gin_trgm_ops']
   }
 
   Note: '3. Chuỗi / Bàn pin & Trục Nội tại PCA'
@@ -126,14 +128,17 @@ Table solar_modules [headercolor: #16A34A] {
   current_coa_class smallint [not null, default: 1, note: 'CHECK IN (1,2,3): 1 = CoA 1 Normal, 2 = CoA 2, 3 = CoA 3']
   centroid_geom "geometry(Point, 32649)" [not null]
   geom "geometry(Polygon, 32649)" [not null]
+  geom_3857 "geometry(Polygon, 3857)" [note: 'Pre-projected Web Mercator đồng bộ tự động qua trg_sync_solar_module_geom_3857 (Task 6.0)']
 
   Indexes {
     (plant_id, mvt_id) [name: 'idx_solar_modules_plant_mvt']
     centroid_geom [type: gist, name: 'idx_solar_modules_centroid']
     geom [type: gist, name: 'idx_solar_modules_geom']
+    geom_3857 [type: gist, name: 'idx_solar_modules_geom_3857']
+    module_id [type: gin, name: 'idx_solar_modules_id_trgm', note: 'pg_trgm gin_trgm_ops']
   }
 
-  Note: '4. Định danh Gốc Digital Twin (36.739+ tấm)'
+  Note: '4. Định danh Gốc Digital Twin (145.979 tấm pin chuẩn V3 trên 4 nhà máy)'
 }
 
 // ==========================
@@ -163,7 +168,14 @@ Table flight_campaigns [headercolor: #CA8A04] {
     (plant_id, flight_date) [name: 'idx_flight_campaigns_plant_date']
   }
 
-  Note: '5. Chiến dịch Bay & Thông số Môi trường IEC 62446-3'
+  Note: '''
+    5. Chiến dịch Bay & Thông số Môi trường IEC 62446-3
+
+    Triggers an toàn vòng đời chiến dịch (02_triggers.sql):
+    - fn_get_latest_valid_campaign_id(plant_id): Bỏ qua PENDING/FAILED rỗng, chấp nhận COMPLETED 0 lỗi (VD: TT12).
+    - trg_reconcile_plant_after_campaign_delete (AFTER DELETE): Khôi phục solar_modules chống Ghost State khi ON DELETE CASCADE.
+    - trg_reconcile_plant_after_campaign_complete (AFTER UPDATE OF status): Đối soát reset tấm lành về NORMAL/CoA 1 khi đợt mới nhất COMPLETED.
+  '''
 }
 
 Table raw_image_pairs {
@@ -229,12 +241,12 @@ Table module_inspection_logs [headercolor: #DC2626] {
   Note: '''
     7. Kết quả Chẩn đoán Đã Khử Trùng lặp Đa Góc nhìn & QC
 
-    Trigger Đồng bộ Ngược An toàn Thời gian:
+    Trigger Đồng bộ Ngược An toàn Thời gian (02_triggers.sql — Task 6.0):
     trg_sync_module_health_after_inspection (AFTER INSERT OR UPDATE OR DELETE)
-    1. Kiểm tra v_camp_date = MAX(flight_date) của nhà máy. Nếu re-upload đợt bay cũ -> KHÔNG ghi đè solar_modules.
-    2. Lọc bỏ các bản ghi có qc_status = 'QC_REJECTED'.
+    1. Dùng fn_get_latest_valid_campaign_id(plant_id) bỏ qua đợt PENDING/FAILED rỗng (nhưng chấp nhận COMPLETED 0 lỗi). Nếu re-upload đợt bay cũ hơn -> KHÔNG ghi đè solar_modules.
+    2. Lọc bỏ các bản ghi có qc_status = 'QC_REJECTED'; hỗ trợ tính lại cho cả OLD.module_id và NEW.module_id khi HUMAN_CORRECTED.
     3. Chọn lỗi nghiêm trọng nhất: ORDER BY iec_coa_class DESC, fault_severity DESC, temp_delta_measured_c DESC LIMIT 1.
-    4. Nếu không còn lỗi (do DELETE / QC_REJECTED): Tự động trả solar_modules về 'NORMAL' & CoA 1.
+    4. Nếu không còn lỗi (do DELETE / QC_REJECTED / ON DELETE CASCADE): Tự động trả solar_modules về 'NORMAL' & CoA 1.
   '''
 }
 

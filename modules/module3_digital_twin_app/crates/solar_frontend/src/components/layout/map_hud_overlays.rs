@@ -87,6 +87,44 @@ pub fn MapHudOverlays() -> impl IntoView {
             </Show>
         </div>
 
+        // 1b. Cảnh báo QC dải bay (Aisle-Intrusion > 8% hoặc có quan sát ngoài lưới CAD không ghép được như TT12_39M)
+        {move || {
+            let warn_opt = signals.strip_qc_warning.get();
+            let unmatched = signals.unmatched_observations_count.get();
+            let aisle_warn = signals.aisle_intrusion_warning.get();
+            let banner_text = warn_opt.or_else(|| {
+                if aisle_warn || unmatched > 0 {
+                    Some(format!(
+                        "Cảnh báo QC dải bay: {} quan sát ngoài lưới CAD / Aisle-Intrusion vượt ngưỡng — Cần bay thấp hơn hoặc bổ sung CAD khu vực này.",
+                        unmatched
+                    ))
+                } else {
+                    None
+                }
+            });
+            banner_text.map(|msg| view! {
+                <div
+                    class="hud-overlay"
+                    role="alert"
+                    style="position: absolute; top: 54px; left: 12px; max-width: 560px; background: rgba(120, 53, 15, 0.92); border: 1px solid #f59e0b; color: #fef3c7; padding: 8px 10px; border-radius: 6px; display: flex; align-items: flex-start; gap: 8px; font-size: 12px; line-height: 1.4; z-index: 20;"
+                >
+                    <span style="flex: 1;">{msg}</span>
+                    <button
+                        class="btn-ghost"
+                        style="height: 20px; padding: 0 4px; color: #fde68a; flex-shrink: 0;"
+                        title="Ẩn cảnh báo QC dải bay"
+                        on:click=move |_| {
+                            signals.strip_qc_warning.set(None);
+                            signals.aisle_intrusion_warning.set(false);
+                            signals.unmatched_observations_count.set(0);
+                        }
+                    >
+                        <IconX size=12 />
+                    </button>
+                </div>
+            })
+        }}
+
         // 2. HUD Trên-Phải: Zoom +/-, Reset tâm nhà máy & Chế độ Clean Map (Alt+P)
         <div class="hud-overlay hud-top-right">
             <button

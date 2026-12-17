@@ -58,11 +58,45 @@ def test_iec_classifier_preserves_valid_contract_behavior() -> None:
     assert res_coa2.om_priority == "MEDIUM"
     assert res_coa2.temp_delta_measured_c == 15.0
     assert res_coa2.temp_delta_norm_1000wm2_c == 15.0
+    assert res_coa2.irradiance_exponent_x == 1.5
+    assert res_coa2.low_delta_t_warning is False
 
-    res_coa3 = classify_iec_coa("SingleHotSpot", temp_max_c=65.0, temp_median_ref_c=40.0, irradiance_wm2=800.0)
-    assert res_coa3.iec_coa_class == 3
-    assert res_coa3.om_priority == "HIGH"
-    assert res_coa3.temp_delta_norm_1000wm2_c == 31.25
+    # Điều 7.4 IEC TS 62446-3: SingleHotSpot cục bộ dùng x=1.5 -> 25 * (1000/800)^1.5 = 34.94°C
+    res_coa3_local = classify_iec_coa("SingleHotSpot", temp_max_c=65.0, temp_median_ref_c=40.0, irradiance_wm2=800.0)
+    assert res_coa3_local.iec_coa_class == 3
+    assert res_coa3_local.om_priority == "HIGH"
+    assert res_coa3_local.irradiance_exponent_x == 1.5
+    assert res_coa3_local.temp_delta_norm_1000wm2_c == 34.94
+
+    # Bất thường diện rộng (Bypass / MultiHotSpot / ModuleOpenCircuit) dùng x=1.0 -> 25 * (1000/800)^1.0 = 31.25°C
+    res_coa3_wide = classify_iec_coa("Bypass", temp_max_c=65.0, temp_median_ref_c=40.0, irradiance_wm2=800.0)
+    assert res_coa3_wide.iec_coa_class == 3
+    assert res_coa3_wide.om_priority == "HIGH"
+    assert res_coa3_wide.irradiance_exponent_x == 1.0
+    assert res_coa3_wide.temp_delta_norm_1000wm2_c == 31.25
+
+    # Ngưỡng sàn ΔT < 2.0°C gắn cờ low_delta_t_warning để chuyển PENDING_QC
+    res_low_dt = classify_iec_coa("SingleHotSpot", temp_max_c=41.5, temp_median_ref_c=40.0, irradiance_wm2=850.0)
+    assert res_low_dt.low_delta_t_warning is True
+
+    # Phân tách mức kiểm định theo AGL thực đo (Cell-Level >= 5x5 vs Screening-Level < 5x5)
+    gsd_cell = evaluate_thermal_gsd("DJI_ZH20T", 31.0)
+    assert gsd_cell.passes_iec_5x5_cell_level is True
+    assert gsd_cell.inspection_tier == "CELL_LEVEL"
+    gsd_screen = evaluate_thermal_gsd("DJI_ZH20T", 39.0)
+    assert gsd_screen.passes_iec_5x5_cell_level is False
+    assert gsd_screen.inspection_tier == "SCREENING_LEVEL"
+
+
+def test_apply_along_track_shift_preserves_projective_composition() -> None:
+    h_base = np.array(
+        [[2.6, 0.02, 120.0], [-0.01, 2.6, 95.0], [1.5e-5, -2.0e-5, 1.0]],
+        dtype=np.float64,
+    )
+    dcy_px = 18.5
+    h_shifted = dual_sensor_align.apply_along_track_shift(h_base, dcy_px)
+    t_shift = np.array([[1.0, 0.0, 0.0], [0.0, 1.0, dcy_px], [0.0, 0.0, 1.0]], dtype=np.float64)
+    np.testing.assert_allclose(h_shifted, t_shift @ h_base, rtol=1e-12, atol=1e-12)
 
 
 # ---------------------------------------------------------------------------
@@ -263,7 +297,9 @@ def test_extract_fault_temperatures_handles_nan_pixels() -> None:
     temp_map[25, 25] = 62.5
     corners = np.array([[20.0, 20.0], [30.0, 20.0], [30.0, 30.0], [20.0, 30.0]], dtype=np.float64)
     t_max, t_med, dt = extract_fault_temperatures_from_map(temp_map, corners)
-    assert math.isfinite(t_max) and math.isfinite(t_med) and math.isfinite(dt)
+    assert math.isfinite(t_max)
+    assert math.isfinite(t_med)
+    assert math.isfinite(dt)
     assert t_max == 62.5
     assert t_med == 40.0
     assert dt == 22.5
@@ -280,3 +316,84 @@ def test_requirements_worker_is_lightweight_without_torch() -> None:
             for line in content.splitlines()
             if line.strip() and not line.strip().startswith("#")
         )
+
+
+def test_decode_single_pair_agc_saturated_uses_valid_ironbow_kwargs(tmp_path: Path) -> None:
+    """Chặn hồi quy P0: nhánh is_agc_saturated=True phải gọi render_dynamic_ironbow_from_celsius(p_low=..., p_high=...)."""
+    from modules.module2_uav_thermal_ai.worker.redis_consumer import RealAIStripPipeline
+
+    rgb_path = tmp_path / "DJI_0001_W.JPG"
+    therm_path = tmp_path / "DJI_0001_T.JPG"
+    cv2.imwrite(str(rgb_path), np.full((64, 64, 3), 120, dtype=np.uint8))
+    # Ảnh nhiệt bão hòa AGC sáng rực (median luma = 240 > 155)
+    cv2.imwrite(str(therm_path), np.full((64, 64, 3), 240, dtype=np.uint8))
+
+    pipeline = RealAIStripPipeline.__new__(RealAIStripPipeline)
+    pipeline.allowed_data_roots = [tmp_path]
+    pipeline.auto_dynamic_ironbow_on_saturated_agc = True
+    pipeline.use_dynamic_ironbow_for_agc = False
+
+    fake_temp_map = np.linspace(35.0, 65.0, 64 * 64, dtype=np.float32).reshape(64, 64)
+    pipeline._decode_thermal_temp_map = mock.MagicMock(return_value=fake_temp_map)
+    pipeline._extract_intershutter_displacement = mock.MagicMock(return_value=0.0)
+
+    pkt = pipeline._decode_one_pair(
+        {"image_pair_id": "p_agc", "rgb_path": str(rgb_path), "thermal_path": str(therm_path)},
+        env_params={},
+    )
+    assert pkt.thermal_img is not None
+    assert pkt.thermal_img.shape == (64, 64, 3)
+    assert pkt.thermal_img.dtype == np.uint8
+    # Sau khi tái tạo Ironbow động, ảnh không còn bão hòa phẳng 240 nữa
+    assert float(np.std(pkt.thermal_img)) > 5.0
+
+
+def test_decode_thermal_temp_map_accepts_native_sdk_backend_without_error_log(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Chặn hồi quy P0: decoder_backend='DJI_DIRP_NATIVE_SDK' không được spam log ERROR giả."""
+    import logging
+    from modules.module2_uav_thermal_ai.worker.redis_consumer import RealAIStripPipeline
+
+    pipeline = RealAIStripPipeline.__new__(RealAIStripPipeline)
+    fake_temp = np.full((16, 16), 42.0, dtype=np.float32)
+    pipeline.dirp_decoder = mock.MagicMock()
+    pipeline.dirp_decoder.measure_celsius.return_value = (
+        fake_temp,
+        {"decoder_backend": "DJI_DIRP_NATIVE_SDK"},
+    )
+
+    with caplog.at_level(logging.ERROR):
+        out = pipeline._decode_thermal_temp_map("fake_T.JPG", {"recorded_agl_m": 31.0}, {})
+
+    assert out is fake_temp
+    assert not [rec for rec in caplog.records if rec.levelno >= logging.ERROR]
+
+
+def test_strip_qc_diagnostics_flags_tt12_unmatched_and_aisle_intrusion() -> None:
+    """Ngăn kịch bản TT12_39M (0 log ghép được, 1 quan sát ngoài lưới CAD, Aisle-Intrusion 11.63%) biến mất im lặng."""
+    from modules.module2_uav_thermal_ai.worker.redis_consumer import build_strip_qc_diagnostics
+
+    tt12_diag = build_strip_qc_diagnostics(
+        n_raw_observations=1,
+        n_matched_raw=0,
+        mean_aisle_intrusion_rate=0.1163,
+    )
+    assert tt12_diag["unmatched_observations_count"] == 1
+    assert tt12_diag["mean_aisle_intrusion_rate"] == 0.1163
+    assert tt12_diag["aisle_intrusion_warning"] is True
+    assert tt12_diag["strip_qc_warning"] is not None
+    assert "11.6%" in tt12_diag["strip_qc_warning"]
+    assert "CAD" in tt12_diag["strip_qc_warning"]
+
+    # Trường hợp bình thường (TN19_31M: 0 unmatched, Aisle-Intrusion 1.4%)
+    tn19_diag = build_strip_qc_diagnostics(
+        n_raw_observations=252,
+        n_matched_raw=252,
+        mean_aisle_intrusion_rate=0.014,
+    )
+    assert tn19_diag["unmatched_observations_count"] == 0
+    assert tn19_diag["aisle_intrusion_warning"] is False
+    assert tn19_diag["strip_qc_warning"] is None
+
+

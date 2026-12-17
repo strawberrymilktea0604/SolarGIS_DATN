@@ -92,6 +92,33 @@ class StripSiftSession:
             self._pair_cache.clear()
             self._detector = None
 
+    @staticmethod
+    def _load_scaled_grayscale(rgb_path: str, eff_max_side: int) -> Optional[Tuple[np.ndarray, float]]:
+        p = Path(rgb_path)
+        if not p.exists():
+            return None
+        img = imread_unicode(p)
+        if img is None or img.size == 0:
+            return None
+        gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if img.ndim == 3 else img
+        h, w = gray.shape[:2]
+        scale = min(1.0, float(eff_max_side) / float(max(h, w)))
+        if scale < 1.0:
+            gray_s = cv2.resize(gray, (int(round(w * scale)), int(round(h * scale))), interpolation=cv2.INTER_AREA)
+        else:
+            gray_s = gray
+        return gray_s, scale
+
+    def _detect_sift_locked(self, gray_s: np.ndarray, eff_nfeatures: int):
+        with self._lock:
+            if self._detector is None or eff_nfeatures != self.nfeatures:
+                detector = cv2.SIFT_create(nfeatures=eff_nfeatures)
+                if eff_nfeatures == self.nfeatures:
+                    self._detector = detector
+            else:
+                detector = self._detector
+            return detector.detectAndCompute(gray_s, None)
+
     def extract_features(
         self,
         rgb_path: str,
@@ -110,29 +137,12 @@ class StripSiftSession:
             if cached is not None:
                 return cached
 
-        p = Path(rgb_path)
-        if not p.exists():
+        loaded = self._load_scaled_grayscale(rgb_path, eff_max_side)
+        if loaded is None:
             return None
-        img = imread_unicode(p)
-        if img is None or img.size == 0:
-            return None
-        gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if img.ndim == 3 else img
-        h, w = gray.shape[:2]
-        scale = min(1.0, float(eff_max_side) / float(max(h, w)))
-        if scale < 1.0:
-            gray_s = cv2.resize(gray, (int(round(w * scale)), int(round(h * scale))), interpolation=cv2.INTER_AREA)
-        else:
-            gray_s = gray
+        gray_s, scale = loaded
 
-        with self._lock:
-            if self._detector is None or eff_nfeatures != self.nfeatures:
-                detector = cv2.SIFT_create(nfeatures=eff_nfeatures)
-                if eff_nfeatures == self.nfeatures:
-                    self._detector = detector
-            else:
-                detector = self._detector
-            kps, des = detector.detectAndCompute(gray_s, None)
-
+        kps, des = self._detect_sift_locked(gray_s, eff_nfeatures)
         if des is None or len(kps) < 12:
             return None
         pts_full = np.array([kp.pt for kp in kps], dtype=np.float64) / scale
@@ -302,6 +312,32 @@ class StripFrameInput:
     panel_confs: Optional[np.ndarray] = None
     camera_model: str = "DJI_ZH20T"
     rgb_path: Optional[str] = None
+
+    @classmethod
+    def from_cache_dict(
+        cls,
+        item: Dict[str, Any],
+        strip_sequence_idx: int,
+        camera_model: str,
+    ) -> "StripFrameInput":
+        return cls(
+            image_pair_id=item["image_pair_id"],
+            strip_sequence_idx=strip_sequence_idx,
+            rgb_size=tuple(item["rgb_size"]),
+            gps_x_utm=float(item["gps_x_utm"]),
+            gps_y_utm=float(item["gps_y_utm"]),
+            recorded_agl_m=float(item["recorded_agl_m"]),
+            gimbal_yaw=float(item["gimbal_yaw"]),
+            gimbal_pitch=float(item["gimbal_pitch"]),
+            gimbal_roll=float(item["gimbal_roll"]),
+            lrf_target_distance_m=item["lrf_target_distance_m"],
+            rtk_fix_flag=int(item["rtk_fix_flag"]),
+            dewarp_applied_in_camera=bool(item["dewarp_applied_in_camera"]),
+            panel_obbs_px=np.asarray(item["panel_obbs_px"], dtype=np.float64),
+            panel_confs=np.asarray(item["panel_confs"], dtype=np.float64),
+            camera_model=camera_model,
+            rgb_path=item["rgb_path"],
+        )
 
 
 @dataclass

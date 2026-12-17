@@ -42,11 +42,80 @@ CREATE TRIGGER trg_sync_solar_module_geom_3857
 BEFORE INSERT OR UPDATE OF geom ON solar_modules
 FOR EACH ROW EXECUTE FUNCTION fn_sync_solar_module_geom_3857();
 
+CREATE OR REPLACE FUNCTION fn_fault_class_priority(p_fault_class TEXT)
+RETURNS INT AS $$
+    SELECT CASE p_fault_class
+        WHEN 'ModuleOpenCircuit' THEN 4
+        WHEN 'Bypass' THEN 3
+        WHEN 'MultiHotSpot' THEN 2
+        ELSE 1
+    END;
+$$ LANGUAGE sql IMMUTABLE PARALLEL SAFE;
+
+CREATE OR REPLACE FUNCTION fn_get_latest_valid_campaign_id(p_plant_id INT)
+RETURNS UUID AS $$
+    SELECT fc.id
+    FROM flight_campaigns fc
+    WHERE fc.plant_id = p_plant_id
+      AND fc.status NOT IN ('PENDING', 'FAILED')
+      AND (
+          fc.status = 'COMPLETED'
+          OR EXISTS (
+              SELECT 1 FROM module_inspection_logs l WHERE l.campaign_id = fc.id
+          )
+      )
+    ORDER BY fc.flight_date DESC, fc.created_at DESC
+    LIMIT 1;
+$$ LANGUAGE sql STABLE;
+
+CREATE OR REPLACE FUNCTION fn_reconcile_plant_modules_to_campaign(
+    p_plant_id INT,
+    p_latest_cid UUID
+) RETURNS VOID AS $$
+DECLARE
+    c_status_normal CONSTANT TEXT := 'NORMAL';
+    c_qc_rejected CONSTANT TEXT := 'QC_REJECTED';
+BEGIN
+    IF p_latest_cid IS NULL THEN
+        UPDATE solar_modules
+        SET current_health_status = c_status_normal,
+            current_coa_class = 1
+        WHERE plant_id = p_plant_id
+          AND (current_coa_class <> 1 OR current_health_status <> c_status_normal);
+        RETURN;
+    END IF;
+
+    UPDATE solar_modules m
+    SET current_health_status = COALESCE(top_log.fault_class, c_status_normal),
+        current_coa_class = COALESCE(top_log.iec_coa_class, 1)
+    FROM solar_modules m2
+    LEFT JOIN LATERAL (
+        SELECT l.fault_class, l.iec_coa_class
+        FROM module_inspection_logs l
+        WHERE l.campaign_id = p_latest_cid
+          AND l.module_id = m2.module_id
+          AND l.qc_status <> c_qc_rejected
+        ORDER BY l.iec_coa_class DESC,
+                 fn_fault_class_priority(l.fault_class) DESC,
+                 l.temp_delta_measured_c DESC
+        LIMIT 1
+    ) top_log ON TRUE
+    WHERE m.module_id = m2.module_id
+      AND m2.plant_id = p_plant_id
+      AND (
+          m.current_health_status IS DISTINCT FROM COALESCE(top_log.fault_class, c_status_normal)
+          OR m.current_coa_class IS DISTINCT FROM COALESCE(top_log.iec_coa_class, 1)
+      );
+END;
+$$ LANGUAGE plpgsql;
+
 CREATE OR REPLACE FUNCTION fn_recompute_single_module_health(
     p_campaign_id UUID,
     p_module_id VARCHAR
 ) RETURNS VOID AS $$
 DECLARE
+    c_status_normal CONSTANT TEXT := 'NORMAL';
+    c_qc_rejected CONSTANT TEXT := 'QC_REJECTED';
     v_plant_id INT;
     v_camp_date TIMESTAMPTZ;
     v_latest_cid UUID;
@@ -70,15 +139,11 @@ BEGIN
         RETURN;
     END IF;
 
-    SELECT fc.id, fc.flight_date INTO v_latest_cid, v_latest_date
-    FROM flight_campaigns fc
-    WHERE fc.plant_id = v_plant_id
-      AND fc.status NOT IN ('PENDING', 'FAILED')
-      AND EXISTS (
-          SELECT 1 FROM module_inspection_logs l WHERE l.campaign_id = fc.id
-      )
-    ORDER BY fc.flight_date DESC, fc.created_at DESC
-    LIMIT 1;
+    v_latest_cid := fn_get_latest_valid_campaign_id(v_plant_id);
+    IF v_latest_cid IS NOT NULL THEN
+        SELECT flight_date INTO v_latest_date
+        FROM flight_campaigns WHERE id = v_latest_cid;
+    END IF;
 
     IF v_camp_date IS NOT NULL AND v_latest_date IS NOT NULL
        AND v_camp_date < v_latest_date AND p_campaign_id <> v_latest_cid THEN
@@ -87,7 +152,7 @@ BEGIN
 
     IF v_latest_cid IS NULL THEN
         UPDATE solar_modules
-        SET current_health_status = 'NORMAL',
+        SET current_health_status = c_status_normal,
             current_coa_class = 1
         WHERE module_id = p_module_id;
         RETURN;
@@ -97,19 +162,14 @@ BEGIN
     FROM module_inspection_logs
     WHERE campaign_id = v_latest_cid
       AND module_id = p_module_id
-      AND qc_status <> 'QC_REJECTED'
+      AND qc_status <> c_qc_rejected
     ORDER BY iec_coa_class DESC,
-             CASE fault_class
-                 WHEN 'ModuleOpenCircuit' THEN 4
-                 WHEN 'Bypass' THEN 3
-                 WHEN 'MultiHotSpot' THEN 2
-                 ELSE 1
-             END DESC,
+             fn_fault_class_priority(fault_class) DESC,
              temp_delta_measured_c DESC
     LIMIT 1;
 
     UPDATE solar_modules
-    SET current_health_status = COALESCE(v_top_fault, 'NORMAL'),
+    SET current_health_status = COALESCE(v_top_fault, c_status_normal),
         current_coa_class = COALESCE(v_top_coa, 1)
     WHERE module_id = p_module_id;
 END;
@@ -144,52 +204,8 @@ RETURNS TRIGGER AS $$
 DECLARE
     v_latest_cid UUID;
 BEGIN
-    SELECT fc.id INTO v_latest_cid
-    FROM flight_campaigns fc
-    WHERE fc.plant_id = OLD.plant_id
-      AND fc.status NOT IN ('PENDING', 'FAILED')
-      AND EXISTS (
-          SELECT 1 FROM module_inspection_logs l WHERE l.campaign_id = fc.id
-      )
-    ORDER BY fc.flight_date DESC, fc.created_at DESC
-    LIMIT 1;
-
-    IF v_latest_cid IS NULL THEN
-        UPDATE solar_modules
-        SET current_health_status = 'NORMAL',
-            current_coa_class = 1
-        WHERE plant_id = OLD.plant_id
-          AND (current_coa_class <> 1 OR current_health_status <> 'NORMAL');
-        RETURN OLD;
-    END IF;
-
-    UPDATE solar_modules m
-    SET current_health_status = COALESCE(top_log.fault_class, 'NORMAL'),
-        current_coa_class = COALESCE(top_log.iec_coa_class, 1)
-    FROM solar_modules m2
-    LEFT JOIN LATERAL (
-        SELECT l.fault_class, l.iec_coa_class
-        FROM module_inspection_logs l
-        WHERE l.campaign_id = v_latest_cid
-          AND l.module_id = m2.module_id
-          AND l.qc_status <> 'QC_REJECTED'
-        ORDER BY l.iec_coa_class DESC,
-                 CASE l.fault_class
-                     WHEN 'ModuleOpenCircuit' THEN 4
-                     WHEN 'Bypass' THEN 3
-                     WHEN 'MultiHotSpot' THEN 2
-                     ELSE 1
-                 END DESC,
-                 l.temp_delta_measured_c DESC
-        LIMIT 1
-    ) top_log ON TRUE
-    WHERE m.module_id = m2.module_id
-      AND m2.plant_id = OLD.plant_id
-      AND (
-          m.current_health_status IS DISTINCT FROM COALESCE(top_log.fault_class, 'NORMAL')
-          OR m.current_coa_class IS DISTINCT FROM COALESCE(top_log.iec_coa_class, 1)
-      );
-
+    v_latest_cid := fn_get_latest_valid_campaign_id(OLD.plant_id);
+    PERFORM fn_reconcile_plant_modules_to_campaign(OLD.plant_id, v_latest_cid);
     RETURN OLD;
 END;
 $$ LANGUAGE plpgsql;
@@ -198,6 +214,31 @@ DROP TRIGGER IF EXISTS trg_reconcile_plant_after_campaign_delete ON flight_campa
 CREATE TRIGGER trg_reconcile_plant_after_campaign_delete
 AFTER DELETE ON flight_campaigns
 FOR EACH ROW EXECUTE FUNCTION fn_reconcile_plant_after_campaign_delete();
+
+-- Trigger tự động đối soát khi đợt bay mới nhất chuyển sang COMPLETED (đảm bảo đợt 0 lỗi như TT12 reset tấm cũ về NORMAL)
+CREATE OR REPLACE FUNCTION fn_reconcile_plant_after_campaign_complete()
+RETURNS TRIGGER AS $$
+DECLARE
+    v_latest_cid UUID;
+BEGIN
+    IF NEW.status <> 'COMPLETED' OR OLD.status IS NOT DISTINCT FROM NEW.status THEN
+        RETURN NEW;
+    END IF;
+
+    v_latest_cid := fn_get_latest_valid_campaign_id(NEW.plant_id);
+    IF v_latest_cid IS DISTINCT FROM NEW.id THEN
+        RETURN NEW;
+    END IF;
+
+    PERFORM fn_reconcile_plant_modules_to_campaign(NEW.plant_id, NEW.id);
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS trg_reconcile_plant_after_campaign_complete ON flight_campaigns;
+CREATE TRIGGER trg_reconcile_plant_after_campaign_complete
+AFTER UPDATE OF status ON flight_campaigns
+FOR EACH ROW EXECUTE FUNCTION fn_reconcile_plant_after_campaign_complete();
 
 CREATE OR REPLACE FUNCTION get_solar_modules_mvt(
     p_z INT,
@@ -208,7 +249,7 @@ CREATE OR REPLACE FUNCTION get_solar_modules_mvt(
 DECLARE
     v_mvt BYTEA;
     v_env GEOMETRY := ST_TileEnvelope(p_z, p_x, p_y);
-    v_env_margin GEOMETRY := ST_TileEnvelope(p_z, p_x, p_y, margin => (64.0 / 4096.0));
+    v_env_margin GEOMETRY := ST_TileEnvelope(zoom => p_z, x => p_x, y => p_y, margin => (64.0 / 4096.0));
 BEGIN
     SELECT ST_AsMVT(tile, 'solar_modules_layer', 4096, 'geom', 'mvt_id') INTO v_mvt
     FROM (
@@ -222,7 +263,7 @@ BEGIN
             m.current_health_status,
             m.current_coa_class,
             ST_AsMVTGeom(
-                COALESCE(m.geom_3857, ST_Transform(m.geom, 3857)),
+                m.geom_3857,
                 v_env,
                 4096,
                 64,
@@ -230,10 +271,7 @@ BEGIN
             ) AS geom
         FROM solar_modules m
         WHERE m.plant_id = p_plant_id
-          AND (
-              m.geom_3857 && v_env_margin
-              OR (m.geom_3857 IS NULL AND m.geom && ST_Transform(v_env_margin, 32649))
-          )
+          AND m.geom_3857 && v_env_margin
     ) AS tile
     WHERE geom IS NOT NULL;
 

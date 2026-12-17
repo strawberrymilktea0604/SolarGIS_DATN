@@ -1,0 +1,5 @@
+﻿plant_code,v3_standard_total,onnx_output_total,delta_total,qgis_base_exact_match,only_in_v3_pca_recovered,only_in_v3_all_recovered_flag,only_in_onnx_recovered,only_in_onnx_all_recovered_flag,only_in_onnx_within_0_524m_of_v3,only_in_onnx_within_1_0m_of_v3,only_in_onnx_beyond_1_0m
+TN19,36739,36702,-37,36700,39,39,2,2,0,0,2
+BIM2,21418,21401,-17,21357,61,61,44,44,39,39,5
+TNDL,50825,50815,-10,50751,74,74,64,64,58,59,5
+TT12,36997,37322,325,33788,3209,3209,3534,3534,2777,2975,559

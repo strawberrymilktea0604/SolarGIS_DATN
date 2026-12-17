@@ -173,7 +173,7 @@ def is_valid_solar_panel(
         if not aoi_union.contains(Point(c.x, c.y)):
             return False
 
-    # 2. Xác thực tỷ lệ pixel thực sự mang màu tấm pin (>= 68%)
+    # 2. Xác thực tỷ lệ pixel thực sự mang màu tấm pin (>= 45%, MIN_PANEL_PIXEL_RATIO)
     if src is not None and thresholds is not None:
         rgb = read_patch_rgb(src, geom)
         if rgb is None:
@@ -439,7 +439,7 @@ def _try_recover_cross_row_cell(
         ctx["rejected_raster"] += 1
         return False
 
-    ctx["plant_new_geoms"].append(cand_geom)
+    ctx["plant_new_geoms"].add(cand_geom)
     new_rec = {
         "geom": cand_geom,
         "ID_Pin": int(ref_row["ID_Pin"]),

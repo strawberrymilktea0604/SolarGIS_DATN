@@ -45,6 +45,18 @@ pub enum QcStatus {
     QcRejected,
 }
 
+impl QcStatus {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            QcStatus::AutoVerified => "AUTO_VERIFIED",
+            QcStatus::PendingQc => "PENDING_QC",
+            QcStatus::HumanConfirmed => "HUMAN_CONFIRMED",
+            QcStatus::HumanCorrected => "HUMAN_CORRECTED",
+            QcStatus::QcRejected => "QC_REJECTED",
+        }
+    }
+}
+
 /// Gói tin trả về tại GET /api/campaigns/{campaign_id}/fault_states
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CampaignFaultStatesResponse {
@@ -52,6 +64,14 @@ pub struct CampaignFaultStatesResponse {
     pub is_latest: bool,
     pub irradiance_wm2: f64,
     pub faults: Vec<ModuleFaultStateItem>,
+    #[serde(default)]
+    pub unmatched_observations_count: i32,
+    #[serde(default)]
+    pub mean_aisle_intrusion_rate: Option<f64>,
+    #[serde(default)]
+    pub aisle_intrusion_warning: bool,
+    #[serde(default)]
+    pub strip_qc_warning: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -102,4 +122,31 @@ pub struct CampaignProgressEvent {
     pub progress: StripProgress,
     pub updated_modules: Vec<UpdatedModuleEventItem>,
     pub timestamp: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub unmatched_observations_count: i32,
+    #[serde(default)]
+    pub mean_aisle_intrusion_rate: Option<f64>,
+    #[serde(default)]
+    pub aisle_intrusion_warning: bool,
+    #[serde(default)]
+    pub strip_qc_warning: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn qc_status_as_str_matches_screaming_snake_case() {
+        let cases = [
+            (QcStatus::AutoVerified, "AUTO_VERIFIED"),
+            (QcStatus::PendingQc, "PENDING_QC"),
+            (QcStatus::HumanConfirmed, "HUMAN_CONFIRMED"),
+            (QcStatus::HumanCorrected, "HUMAN_CORRECTED"),
+            (QcStatus::QcRejected, "QC_REJECTED"),
+        ];
+        for (variant, expected) in cases {
+            assert_eq!(variant.as_str(), expected);
+        }
+    }
 }

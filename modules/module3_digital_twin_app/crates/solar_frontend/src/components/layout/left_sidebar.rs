@@ -672,6 +672,15 @@ fn PipelinePanelBody() -> impl IntoView {
             let mut total_rtk = 0usize;
             let mut failed_err: Option<String> = None;
 
+            // Giữ nguyên 01 strip_id duy nhất cho toàn bộ dải bay (không gắn hậu tố _01/_02)
+            // để bảo toàn Bidirectional Strip Anchoring & Multi-View Deduplication ở Module 2.
+            let unified_strip_id = if strip_s.trim().is_empty() {
+                let short_id = cid.to_string();
+                format!("{}_{}_STRIP_01", plant, &short_id[..8].to_uppercase())
+            } else {
+                strip_s.trim().to_string()
+            };
+
             for (idx, chunk) in chunks.into_iter().enumerate() {
                 upload_summary.set(Some(format!(
                     "Đang tải lô {}/{} ({} tệp)...",
@@ -679,19 +688,14 @@ fn PipelinePanelBody() -> impl IntoView {
                     total_chunks,
                     chunk.len()
                 )));
-                let chunk_is_final = final_strip && (idx + 1 == total_chunks);
-                let chunk_strip_id = if total_chunks == 1 {
-                    strip_s.clone()
-                } else if strip_s.trim().is_empty() {
-                    format!("{}_BATCH_{:02}", plant, idx + 1)
-                } else {
-                    format!("{}_{:02}", strip_s.trim(), idx + 1)
-                };
+                let is_last_chunk = idx + 1 == total_chunks;
+                let chunk_do_dispatch = do_dispatch && is_last_chunk;
+                let chunk_is_final = final_strip && is_last_chunk;
 
                 match api::upload_campaign_images_batch(
                     cid,
-                    &chunk_strip_id,
-                    do_dispatch,
+                    &unified_strip_id,
+                    chunk_do_dispatch,
                     chunk_is_final,
                     &chunk,
                 )

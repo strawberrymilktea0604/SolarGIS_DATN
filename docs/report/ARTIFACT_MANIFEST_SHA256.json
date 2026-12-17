@@ -1,0 +1,135 @@
+[
+  {
+    "path": "data/gpkg/BIM2_completed.gpkg",
+    "size_bytes": 8237056,
+    "size_mb_decimal": 8.24,
+    "size_mib_binary": 7.86,
+    "sha256": "df9c0edf3a9e7e7bd75b56e44cc5288bcbb39403e7baf56c9aaf77300fc9edf4"
+  },
+  {
+    "path": "data/gpkg/thientan_completed.gpkg",
+    "size_bytes": 15196160,
+    "size_mb_decimal": 15.2,
+    "size_mib_binary": 14.49,
+    "sha256": "1239e4536f0058b1b43d510d9197e022b240508457cf3aff831eea3125f84309"
+  },
+  {
+    "path": "data/gpkg/thuannam19_completed.gpkg",
+    "size_bytes": 15163392,
+    "size_mb_decimal": 15.16,
+    "size_mib_binary": 14.46,
+    "sha256": "d1bd26ac2ad5a32f75b3e36d7dd61335e3200f47c7234208d2ddbc61af3e427c"
+  },
+  {
+    "path": "data/gpkg/thuannamduclong_completed.gpkg",
+    "size_bytes": 22601728,
+    "size_mb_decimal": 22.6,
+    "size_mib_binary": 21.55,
+    "sha256": "385db2096bd142d9f05352607a085a5936c1d07b3def5cd3c775a3462d0ed080"
+  },
+  {
+    "path": "data/artifacts/bim2_ortho.pmtiles",
+    "size_bytes": 24847586,
+    "size_mb_decimal": 24.85,
+    "size_mib_binary": 23.7,
+    "sha256": "757c82254e1c7c1382dd61d234ab4c3f347cf0930fb414f6cdd361af2960abfd"
+  },
+  {
+    "path": "data/artifacts/tn19_ortho.pmtiles",
+    "size_bytes": 12716707,
+    "size_mb_decimal": 12.72,
+    "size_mib_binary": 12.13,
+    "sha256": "a149eb61a84a7ed8dd873a96f3003cdcd4b8d3e4aeed57312f61a8a81503f6ee"
+  },
+  {
+    "path": "data/artifacts/tndl_ortho.pmtiles",
+    "size_bytes": 19036758,
+    "size_mb_decimal": 19.04,
+    "size_mib_binary": 18.15,
+    "sha256": "dbc48e3a1cbe21dbb357115f66663d6312c63f80fb7d51e38768653815339674"
+  },
+  {
+    "path": "data/artifacts/tt12_ortho.pmtiles",
+    "size_bytes": 21209527,
+    "size_mb_decimal": 21.21,
+    "size_mib_binary": 20.23,
+    "sha256": "b9f4722fe02247a29130ef5c7d05ea33da6caa646fd2f902f03df9dec905e144"
+  },
+  {
+    "path": "data/artifacts/weights/module1/ai1_ortho_obb_best.pt",
+    "size_bytes": 19855816,
+    "size_mb_decimal": 19.86,
+    "size_mib_binary": 18.94,
+    "sha256": "8fcdfa3051601342d99df4b44806c3df929d44ade500f8d50b3299a7872eed8a"
+  },
+  {
+    "path": "data/artifacts/weights/module2/ai2a_rgb_panel_yolo11s_obb_best.pt",
+    "size_bytes": 19830280,
+    "size_mb_decimal": 19.83,
+    "size_mib_binary": 18.91,
+    "sha256": "0629f5b3fcfc5db3939be7e8765c57ec50c14329cb06312a9ef7121f0a249eb5"
+  },
+  {
+    "path": "data/artifacts/weights/module2/ai2b_thermal_4class_yolo11s_obb_best.pt",
+    "size_bytes": 19797800,
+    "size_mb_decimal": 19.8,
+    "size_mib_binary": 18.88,
+    "sha256": "4dba8d7f2c25793eb15696a668d0288e3d7bb944532875738440bcab0b32818d"
+  },
+  {
+    "path": "data/artifacts/weights/module2/ai2b_thermal_4class_yolo11s_obb_val3cls_only.pt",
+    "size_bytes": 19774216,
+    "size_mb_decimal": 19.77,
+    "size_mib_binary": 18.86,
+    "sha256": "c6556a680d8e903bbf8073e9af565818a87713644cff0354057057d1cabda3e6"
+  },
+  {
+    "path": "data/artifacts/weights/module1/ai1_ortho_obb_fp16.onnx",
+    "size_bytes": 19646510,
+    "size_mb_decimal": 19.65,
+    "size_mib_binary": 18.74,
+    "sha256": "0eb789bb548c367e5a52e908aa48f3fabcd680c216b44f02d8b85adc1fc4597e"
+  },
+  {
+    "path": "data/artifacts/weights/module1/ai1_ortho_obb_fp32.onnx",
+    "size_bytes": 39173938,
+    "size_mb_decimal": 39.17,
+    "size_mib_binary": 37.36,
+    "sha256": "75cb3564739241e8ee65b39f92388d2136ec44df0d11bf87567d28c702d25b59"
+  },
+  {
+    "path": "data/artifacts/weights/module1/ai1_ortho_obb_int8.onnx",
+    "size_bytes": 22455715,
+    "size_mb_decimal": 22.46,
+    "size_mib_binary": 21.42,
+    "sha256": "5433af7a7bf01cb1786e259d01ad226a333d2d2faf5ebca29355b33a84936055"
+  },
+  {
+    "path": "data/artifacts/weights/module2/ai2a_rgb_panel_yolo11s_obb_best.onnx",
+    "size_bytes": 38907755,
+    "size_mb_decimal": 38.91,
+    "size_mib_binary": 37.11,
+    "sha256": "4af12abad90ab5d16fcb7213f253fc01cf9749a678861935e2a562e847f4c276"
+  },
+  {
+    "path": "data/artifacts/weights/module2/ai2a_rgb_panel_yolo11s_obb_best_int8.onnx",
+    "size_bytes": 10051081,
+    "size_mb_decimal": 10.05,
+    "size_mib_binary": 9.59,
+    "sha256": "28b4c61a9f1de6f8f0b7220aac0c22cc38af2c14f218b0b1315f9c8b4c673b90"
+  },
+  {
+    "path": "data/artifacts/weights/module2/ai2b_thermal_4class_yolo11s_obb_best.onnx",
+    "size_bytes": 38912455,
+    "size_mb_decimal": 38.91,
+    "size_mib_binary": 37.11,
+    "sha256": "ddf3db7fd446b2295eb79e3dc7e49f9a890ec34cec6b21b9148bb822d91b01b4"
+  },
+  {
+    "path": "data/artifacts/weights/module2/ai2b_thermal_4class_yolo11s_obb_best_int8.onnx",
+    "size_bytes": 10052323,
+    "size_mb_decimal": 10.05,
+    "size_mib_binary": 9.59,
+    "sha256": "2ad1965d07b24b148794e6160c05bcfe0d34a7fdbff6c309f95a8af205400b8f"
+  }
+]

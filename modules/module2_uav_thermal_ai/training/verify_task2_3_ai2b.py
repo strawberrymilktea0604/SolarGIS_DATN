@@ -70,33 +70,16 @@ CLASS_BGR = {
 }
 
 
-def polygon_skew_iou(poly1: np.ndarray, poly2: np.ndarray) -> float:
-    p1 = cv2.convexHull(poly1.astype(np.float32))
-    p2 = cv2.convexHull(poly2.astype(np.float32))
-    a1 = float(cv2.contourArea(p1))
-    a2 = float(cv2.contourArea(p2))
-    if a1 <= 1e-6 or a2 <= 1e-6:
-        return 0.0
-    inter, _ = cv2.intersectConvexConvex(p1, p2)
-    union = a1 + a2 - float(inter)
-    return float(inter) / union if union > 1e-6 else 0.0
+_THIS_TRAINING_DIR = str(Path(__file__).resolve().parent)
+if _THIS_TRAINING_DIR not in sys.path:
+    sys.path.insert(0, _THIS_TRAINING_DIR)
 
-
-def max_corner_angle_error_deg(poly4x2: np.ndarray) -> float:
-    c = poly4x2.mean(axis=0)
-    ang = np.arctan2(poly4x2[:, 1] - c[1], poly4x2[:, 0] - c[0])
-    p = poly4x2[np.argsort(ang)]
-    max_err = 0.0
-    for i in range(4):
-        v1 = p[(i + 1) % 4] - p[i]
-        v2 = p[(i - 1) % 4] - p[i]
-        n1, n2 = float(np.linalg.norm(v1)), float(np.linalg.norm(v2))
-        if n1 < 1e-6 or n2 < 1e-6:
-            return 90.0
-        cos_a = float(np.clip(np.dot(v1, v2) / (n1 * n2), -1.0, 1.0))
-        deg = math.degrees(math.acos(cos_a))
-        max_err = max(max_err, abs(deg - 90.0))
-    return max_err
+from eval_metrics_common import (
+    compute_skew_curves_for_class as _compute_class_curves_on_grid,
+    find_best_skew_gt_match as _find_best_gt_match,
+    max_corner_angle_error_deg,
+    polygon_skew_iou,
+)
 
 
 def list_images(img_dir: Path) -> List[Path]:
@@ -127,69 +110,7 @@ def load_gt_obb_test(test_dir: Path) -> Tuple[Dict[int, Dict[str, List[np.ndarra
     return gts_by_cls, img_paths
 
 
-def _find_best_gt_match(
-    p_poly: np.ndarray,
-    g_polys: List[np.ndarray],
-    used_flags: List[bool],
-) -> Tuple[float, int]:
-    px0, py0 = float(p_poly[:, 0].min()), float(p_poly[:, 1].min())
-    px1, py1 = float(p_poly[:, 0].max()), float(p_poly[:, 1].max())
-    best_iou = 0.0
-    best_gi = -1
-    for gi, g_poly in enumerate(g_polys):
-        if used_flags[gi]:
-            continue
-        gx0, gy0 = float(g_poly[:, 0].min()), float(g_poly[:, 1].min())
-        gx1, gy1 = float(g_poly[:, 0].max()), float(g_poly[:, 1].max())
-        if px1 < gx0 or px0 > gx1 or py1 < gy0 or py0 > gy1:
-            continue
-        iou = polygon_skew_iou(p_poly, g_poly)
-        if iou > best_iou:
-            best_iou = iou
-            best_gi = gi
-    return best_iou, best_gi
-
-
-def _compute_class_curves_on_grid(
-    preds: List[Tuple[str, float, np.ndarray]],
-    gt_map: Dict[str, List[np.ndarray]],
-    iou_thresh: float,
-    conf_grid: np.ndarray,
-) -> Tuple[np.ndarray, np.ndarray]:
-    rec_row = np.zeros(len(conf_grid), dtype=np.float64)
-    f1_row = np.zeros(len(conf_grid), dtype=np.float64)
-    if not preds:
-        return rec_row, f1_row
-
-    n_gt = sum(len(v) for v in gt_map.values())
-    used = {stem: [False] * len(polys) for stem, polys in gt_map.items()}
-    tp = np.zeros(len(preds), dtype=np.float64)
-    fp = np.zeros(len(preds), dtype=np.float64)
-    scores = np.array([p[1] for p in preds], dtype=np.float64)
-
-    for i, (stem, _sc, p_poly) in enumerate(preds):
-        g_polys = gt_map.get(stem, [])
-        if not g_polys:
-            fp[i] = 1.0
-            continue
-        best_iou, best_gi = _find_best_gt_match(p_poly, g_polys, used[stem])
-        if best_iou >= iou_thresh and best_gi >= 0:
-            tp[i] = 1.0
-            used[stem][best_gi] = True
-        else:
-            fp[i] = 1.0
-
-    tp_cum = np.cumsum(tp)
-    fp_cum = np.cumsum(fp)
-    rec_c = tp_cum / float(n_gt)
-    prec_c = tp_cum / np.maximum(tp_cum + fp_cum, 1e-9)
-    f1_c = 2.0 * prec_c * rec_c / np.maximum(prec_c + rec_c, 1e-9)
-
-    ks = np.searchsorted(-scores, -conf_grid, side="right")
-    valid_mask = ks > 0
-    rec_row[valid_mask] = rec_c[ks[valid_mask] - 1]
-    f1_row[valid_mask] = f1_c[ks[valid_mask] - 1]
-    return rec_row, f1_row
+# _find_best_gt_match & _compute_class_curves_on_grid được nạp từ eval_metrics_common.py ở trên
 
 
 def compute_macro_skew_iou50_recall(

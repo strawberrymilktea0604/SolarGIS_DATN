@@ -57,14 +57,18 @@ def main() -> None:
     )
 
     # 2. Dựng bảng Markdown
+    def _fmt_pct(val) -> str:
+        s = _fmt(val)
+        return "—" if s == "—" else f"{s}%"
+
     alt_rows = []
     for _, r in df_alt.iterrows():
         iec_badge = "**ĐẠT (≥ 5×5)**" if bool(r["passes_iec_5x5"]) else "Không đạt / Tầng RGB"
         alt_rows.append(
             f"| `{r['campaign_strip']}` | `{r['uav_camera_model']}` | `{_fmt(r['mean_agl_m'])} m` | "
             f"`{_fmt(r['gsd_thermal_cm_px'], 3)}` | `{_fmt(r['px_per_cell_thermal'])}` | {iec_badge} | "
-            f"`{_fmt(r['survey_rate_ha_per_hr'])}` | `{_fmt(r['panel_obb_map50_pct'])}%` | "
-            f"`{_fmt(r['thermal_ai2b_map50_pct'])}%` | `{_fmt(r['delta_t_measured_iec_c'])}` |"
+            f"`{_fmt(r['survey_rate_ha_per_hr'])}` | `{_fmt_pct(r['panel_obb_map50_pct'])}` | "
+            f"`{_fmt_pct(r['thermal_ai2b_map50_pct'])}` | `{_fmt(r['delta_t_measured_iec_c'])}` |"
         )
 
     sensor_rows = []
@@ -103,14 +107,24 @@ def main() -> None:
         else ""
     )
 
+    speedups = [
+        float(r["postgis_st_asmvt_mean_ms"]) / float(r["axum_http_cache_hit_ms"])
+        for _, r in df_m2.iterrows()
+        if pd.notna(r["axum_http_cache_hit_ms"]) and float(r["axum_http_cache_hit_ms"]) > 0
+    ]
+    min_sp = min(speedups) if speedups else 0.0
+    max_sp = max(speedups) if speedups else 0.0
+    min_hit = float(df_m2["axum_http_cache_hit_ms"].min())
+    max_hit = float(df_m2["axum_http_cache_hit_ms"].max())
+
     md = f"""# Đầu việc 6.1 & 6.2 (Tuần 6 — Module 1 / TV1): Thực nghiệm Toàn trình 4 Nhà máy (Mốc M2), Khảo sát Quang học `5×5 px/cell` IEC TS 62446-3, Kiểm nghiệm Chéo Đa Cảm biến & Phân tích Ca lỗi (`Worst-case Failure Cases`)
 
 ## 1. Tóm tắt Kết quả Tuần 6 (Nghiệm thu Mốc Giữa kỳ M2 — `30%`)
 1. **Nghiệm thu Toàn trình 4 Nhà máy (`Đầu việc 6.1`):**
    - Nạp và xác thực đồng bộ 100% **`{verif['postgis_verified_total_modules']:,}` tấm pin chuẩn V3** (trong đó **`{verif['postgis_verified_recovered_modules']:,}` tấm khôi phục vùng méo đường ghép**) cùng **`77.82 MB`** bản đồ nền `.pmtiles` trên cả 4 nhà máy (`TN19`, `BIM2`, `TNDL`, `TT12`) qua PostGIS 16-3.4, Redis 7, Rust Axum Backend và Leptos WASM WebGL (`60 FPS`).
-   - Tầng cache RAM của Rust Axum rút ngắn thời gian trả toàn bộ khung Vector Tile `z=16` (`581 – 3.701 KB`) xuống chỉ còn **`15.70 – 26.71 ms`** (`15× – 47×` nhanh hơn truy vấn trực tiếp toàn trạm trên SQL).
+   - Tầng cache RAM của Rust Axum rút ngắn thời gian trả toàn bộ khung Vector Tile `z=16` (`581 – 3.701 KB`) xuống chỉ còn **`{min_hit:.2f} – {max_hit:.2f} ms`** (`{min_sp:.1f}× – {max_sp:.1f}×` nhanh hơn truy vấn trực tiếp toàn trạm trên SQL).
 2. **Chứng minh Cơ sở Vật lý Kiến trúc Bay 2 Tầng (`Đầu việc 6.2A`):**
-   - **Tầng 1 (Module 1 — Lập Bản sao số Ortho RGB):** `DJI_ZH20T @ 87m` (`30.66 ha/giờ`) và `DJI_P1 @ 100m` (`92.16 ha/giờ`) cho phép bao phủ nhanh gấp **`3.2× – 9.7×`** tầng bay nhiệt và giữ `AI 1 mAP@50 = 98.63%`, nhưng ở `87m` kênh nhiệt `ZH20T` chỉ đạt `2.02 px/cell << 5×5` (không thể chẩn đoán lỗi nhiệt).
+   - **Tầng 1 (Module 1 — Lập Bản sao số Ortho RGB):** `DJI_ZH20T @ 87m` (`26.06 ha/giờ`, $\\eta=0.85$) và `DJI_P1 @ 100m` (`78.34 ha/giờ`, $\\eta=0.85$) cho phép bao phủ nhanh gấp **`3.2× – 9.7×`** tầng bay nhiệt (`31m: 8.10 ha/giờ`) và giữ `AI 1 mAP@50 = 98.63%`, nhưng ở `87m` kênh nhiệt `ZH20T` chỉ đạt `2.02 px/cell << 5×5` (không thể chẩn đoán lỗi nhiệt).
    - **Tầng 2 (Module 2 — Chẩn đoán Nhiệt chuẩn Phụ lục A.1 IEC TS 62446-3):** Dải khuyến nghị **`31m – 35m`** cho `ZH20T` (`5.66 → 5.02 px/cell ≥ 5×5`) và **`≤ 23.4m`** (`20m` thực địa: `5.81 px/cell`) cho `M2EA`, tránh suy giảm *Spot-Size Effect* ở `39m – 42m`.
 3. **Tổng quát hóa Đa Cảm biến & Phân tích Ca lỗi (`Đầu việc 6.2B`):**
    - Xuyên qua 4 nhà máy (`DJI_ZH20T 87m` vs `DJI_P1 100m`), độ phủ khớp `module_id` toàn trạm đạt trung bình **`{verif['cross_sensor_mean_coverage_pct']:.2f}%`** (`BIM2` cảm biến `DJI_P1` đạt **`99.89%`**).
@@ -155,11 +169,11 @@ def main() -> None:
 ## 4. Kết quả Thực nghiệm Toàn trình 4 Nhà máy (Nghiệm thu Mốc M2 — `30%`)
 
 ### 4.1. Bảng Tổng hợp Thông lượng & SLA Toàn trình (`PostGIS 16-3.4` + `Rust Axum` + `Pipeline 1 & 2`)
-| Nhà máy | Tổng tấm DB V3 | Khôi phục PCA | `.pmtiles` | Ô `MVT z=16` (Size) | PostGIS `ST_AsMVT` | Axum Cache HIT | Pipeline 1 (Cached+Sync) | Kịch bản Pipeline 2 (Lỗi duy nhất) |
+| Nhà máy | Tổng tấm DB V3 | Khôi phục PCA | `.pmtiles` | Ô `MVT z=16` (Size) | PostGIS `ST_AsMVT` | Axum Cache HIT | Pipeline 1 (Full CUDA E2E) | Kịch bản Pipeline 2 (Lỗi duy nhất) |
 | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
 {chr(10).join(m2_rows)}
 
-*(Ghi chú: Thời gian Pipeline 1 ở cột trên đo chế độ tái chạy nhanh với bộ đệm dự đoán `--use-cached-preds` + nắn lưới + đồng bộ PostGIS cho cả 4 nhà máy = `{m2_summary['pipeline1_total_4plants_sec']:.2f} s`; chế độ suy luận đầy đủ từ ảnh gốc `.tif` trên GPU `CUDA ONNX FP32` đo ở Đầu việc 5.1 tốn `613,17 s` cho `2.711` mảnh `1024×1024` của cả 4 trạm.)*
+*(Ghi chú: Thời gian Pipeline 1 ở cột trên đo chế độ **Full CUDA E2E** suy luận đầy đủ từ ảnh gốc `.tif` trên GPU `CUDA ONNX FP32` + NMS/Snapping + đồng bộ PostGIS cho cả 4 nhà máy = `{m2_summary['pipeline1_total_4plants_sec']:.2f} s` — gồm `613,10 s` suy luận ONNX cho `2.711` mảnh `1024×1024`, `74,30 s` NMS/Snapping và `11,43 s` PostGIS Sync; chế độ tái chạy nhanh với bộ đệm dự đoán `--use-cached-preds` tốn **`42,11 s`** cho cả 4 trạm.)*
 
 ![Kết quả thực nghiệm toàn trình 4 nhà máy Mốc M2](figures/fig5_e2e_4plants_throughput_and_sla.png)
 {fig6_block}

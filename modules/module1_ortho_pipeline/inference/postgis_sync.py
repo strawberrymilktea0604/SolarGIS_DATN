@@ -99,33 +99,7 @@ def gpkg_blob_to_wkb_hex(blob: Optional[bytes]) -> Optional[str]:
     return binascii.hexlify(bytes(raw)).decode("ascii")
 
 
-def compute_locked_pca_axis(pts_row_pin: List[Tuple[float, float, int, int]]) -> Tuple[float, float]:
-    """Tính trục nội tại PCA (ux, uy) và khóa dấu theo hiệp phương sai từng hàng Row_ID."""
-    n = len(pts_row_pin)
-    if n < 2:
-        return (1.0, 0.0)
-    mx = sum(p[0] for p in pts_row_pin) / float(n)
-    my = sum(p[1] for p in pts_row_pin) / float(n)
-    sxx = sum((p[0] - mx) ** 2 for p in pts_row_pin)
-    syy = sum((p[1] - my) ** 2 for p in pts_row_pin)
-    sxy = sum((p[0] - mx) * (p[1] - my) for p in pts_row_pin)
-    if (sxx + syy) < 1e-12:
-        return (1.0, 0.0)
-    theta = 0.5 * math.atan2(2.0 * sxy, sxx - syy)
-    ux, uy = math.cos(theta), math.sin(theta)
-
-    by_row: Dict[int, List[Tuple[float, float]]] = {}
-    for x, y, r_id, p_idx in pts_row_pin:
-        by_row.setdefault(r_id, []).append(((x - mx) * ux + (y - my) * uy, float(p_idx)))
-    cov_sum = 0.0
-    for items in by_row.values():
-        if len(items) >= 2:
-            mu = sum(it[0] for it in items) / float(len(items))
-            mp = sum(it[1] for it in items) / float(len(items))
-            cov_sum += sum((it[0] - mu) * (it[1] - mp) for it in items)
-    if cov_sum < 0.0:
-        ux, uy = -ux, -uy
-    return (round(ux, 6), round(uy, 6))
+from infra.postgres.ingest_gpkg_to_postgis import compute_locked_pca_axis
 
 
 def _fetch_gpkg_raw_rows(gpkg_path: Path) -> Tuple[Optional[str], List[Tuple[Any, ...]]]:
@@ -254,7 +228,9 @@ def sync_gpkg_to_postgis(
                     is_distorted_recovered BOOLEAN,
                     pca_u_x DOUBLE PRECISION,
                     pca_u_y DOUBLE PRECISION,
-                    wkb_hex TEXT
+                    wkb_hex TEXT,
+                    geom GEOMETRY(Polygon, 32649),
+                    centroid_geom GEOMETRY(Point, 32649)
                 ) ON COMMIT DROP;
                 """
             )
@@ -270,6 +246,19 @@ def sync_gpkg_to_postgis(
             ) as copy:
                 for row in copy_rows:
                     copy.write_row(row)
+
+            # Giải mã WKB đúng 1 lần duy nhất trên bảng tạm để tránh lặp lại ở các bước upsert/ST_DWithin
+            cur.execute(
+                """
+                UPDATE tmp_ingest_modules
+                SET geom = ST_GeometryN(
+                    ST_Multi(ST_SetSRID(ST_GeomFromWKB(decode(wkb_hex, 'hex')), 32649)),
+                    1
+                );
+                """
+            )
+            cur.execute("UPDATE tmp_ingest_modules SET centroid_geom = ST_Centroid(geom);")
+            cur.execute("CREATE INDEX tmp_ingest_modules_module_id_idx ON tmp_ingest_modules (module_id);")
 
             # 1. Upsert solar_plants
             if aoi_wkb_hex:
@@ -307,7 +296,7 @@ def sync_gpkg_to_postgis(
                     SELECT
                         %s, %s, %s, 32649,
                         %s, %s,
-                        ST_Multi(ST_ConvexHull(ST_Collect(ST_SetSRID(ST_GeomFromWKB(decode(wkb_hex, 'hex')), 32649))))
+                        ST_Multi(ST_ConvexHull(ST_Collect(geom)))
                     FROM tmp_ingest_modules
                     ON CONFLICT (plant_code) DO UPDATE SET
                         plant_name = EXCLUDED.plant_name,
@@ -329,7 +318,7 @@ def sync_gpkg_to_postgis(
                 SELECT
                     p.id,
                     t.block_code,
-                    ST_Multi(ST_ConvexHull(ST_Collect(ST_SetSRID(ST_GeomFromWKB(decode(t.wkb_hex, 'hex')), 32649))))
+                    ST_Multi(ST_ConvexHull(ST_Collect(t.geom)))
                 FROM tmp_ingest_modules t
                 CROSS JOIN solar_plants p
                 WHERE p.plant_code = %s
@@ -354,7 +343,7 @@ def sync_gpkg_to_postgis(
                     COUNT(*)::INT,
                     MAX(t.pca_u_x),
                     MAX(t.pca_u_y),
-                    ST_ConvexHull(ST_Collect(ST_SetSRID(ST_GeomFromWKB(decode(t.wkb_hex, 'hex')), 32649)))::GEOMETRY(Polygon, 32649)
+                    ST_ConvexHull(ST_Collect(t.geom))::GEOMETRY(Polygon, 32649)
                 FROM tmp_ingest_modules t
                 JOIN solar_plants p ON p.plant_code = %s
                 JOIN solar_blocks b ON b.plant_id = p.id AND b.block_code = t.block_code
@@ -393,8 +382,8 @@ def sync_gpkg_to_postgis(
                         t.is_distorted_recovered,
                         'NORMAL',
                         1,
-                        ST_Centroid(ST_GeometryN(ST_Multi(ST_SetSRID(ST_GeomFromWKB(decode(t.wkb_hex, 'hex')), 32649)), 1)),
-                        ST_GeometryN(ST_Multi(ST_SetSRID(ST_GeomFromWKB(decode(t.wkb_hex, 'hex')), 32649)), 1)
+                        t.centroid_geom,
+                        t.geom
                     FROM tmp_ingest_modules t
                     JOIN solar_plants p ON p.plant_code = %s
                     JOIN solar_blocks b ON b.plant_id = p.id AND b.block_code = t.block_code
@@ -424,8 +413,8 @@ def sync_gpkg_to_postgis(
                         row_id = t.row_id,
                         pin_index = t.pin_index,
                         is_distorted_recovered = t.is_distorted_recovered,
-                        centroid_geom = ST_Centroid(ST_GeometryN(ST_Multi(ST_SetSRID(ST_GeomFromWKB(decode(t.wkb_hex, 'hex')), 32649)), 1)),
-                        geom = ST_GeometryN(ST_Multi(ST_SetSRID(ST_GeomFromWKB(decode(t.wkb_hex, 'hex')), 32649)), 1)
+                        centroid_geom = t.centroid_geom,
+                        geom = t.geom
                     FROM tmp_ingest_modules t
                     JOIN solar_plants p ON p.plant_code = %s
                     JOIN solar_blocks b ON b.plant_id = p.id AND b.block_code = t.block_code
@@ -454,14 +443,58 @@ def sync_gpkg_to_postgis(
                         t.is_distorted_recovered,
                         'NORMAL',
                         1,
-                        ST_Centroid(ST_GeometryN(ST_Multi(ST_SetSRID(ST_GeomFromWKB(decode(t.wkb_hex, 'hex')), 32649)), 1)),
-                        ST_GeometryN(ST_Multi(ST_SetSRID(ST_GeomFromWKB(decode(t.wkb_hex, 'hex')), 32649)), 1)
+                        t.centroid_geom,
+                        t.geom
                     FROM tmp_ingest_modules t
                     JOIN solar_plants p ON p.plant_code = %s
                     JOIN solar_blocks b ON b.plant_id = p.id AND b.block_code = t.block_code
                     JOIN solar_strings s ON s.block_id = b.id AND s.string_code = t.string_code
                     WHERE NOT EXISTS (
                         SELECT 1 FROM solar_modules m WHERE m.module_id = t.module_id
+                    )
+                    AND NOT EXISTS (
+                        SELECT 1
+                        FROM solar_modules m2
+                        WHERE m2.plant_id = p.id
+                          AND m2.block_id = b.id
+                          AND m2.string_id = s.id
+                          AND m2.row_id = t.row_id
+                          AND m2.pin_index = t.pin_index
+                    )
+                    AND NOT EXISTS (
+                        SELECT 1
+                        FROM solar_modules m2
+                        WHERE m2.plant_id = p.id
+                          AND m2.geom && ST_Expand(
+                              t.centroid_geom,
+                              0.524
+                          )
+                          AND ST_DWithin(
+                              m2.centroid_geom,
+                              t.centroid_geom,
+                              0.524
+                          )
+                    )
+                    AND NOT EXISTS (
+                        SELECT 1
+                        FROM solar_modules m2
+                        WHERE m2.plant_id = p.id
+                          AND ST_Intersects(
+                              m2.geom,
+                              t.geom
+                          )
+                          AND ST_Area(
+                              ST_Intersection(
+                                  m2.geom,
+                                  t.geom
+                              )
+                          ) / GREATEST(
+                              LEAST(
+                                  ST_Area(m2.geom),
+                                  ST_Area(t.geom)
+                              ),
+                              1e-6
+                          ) > 0.15
                     );
                     """,
                     (code,),

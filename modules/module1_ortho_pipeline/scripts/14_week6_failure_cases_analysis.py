@@ -87,22 +87,30 @@ class TileFailureAudit:
     def fp_total(self) -> int:
         return self.fp_boundary_partial + self.fp_localization_jitter + self.fp_background_mimicry
 
+    def to_row(self) -> Dict[str, Any]:
+        return {
+            "tile_stem": self.stem,
+            "plant_code": self.plant_code,
+            "gt_boxes": int(self.n_gt),
+            "distorted_gt": int(self.n_distorted_gt),
+            "pred_boxes": int(self.n_pred),
+            "tp_total": int(self.tp_total),
+            "tp_distorted": int(self.tp_distorted),
+            "fn_total": int(self.fn_total),
+            "fn_seamline_total": int(self.fn_seamline_severe + self.fn_seamline_low_iou),
+            "fn_seamline_severe": int(self.fn_seamline_severe),
+            "fn_seamline_low_iou": int(self.fn_seamline_low_iou),
+            "fn_boundary_truncation": int(self.fn_boundary_truncation),
+            "fn_interior_contrast": int(self.fn_interior_contrast),
+            "fp_total": int(self.fp_total),
+            "fp_boundary_partial": int(self.fp_boundary_partial),
+            "fp_localization_jitter": int(self.fp_localization_jitter),
+            "fp_background_mimicry": int(self.fp_background_mimicry),
+            "fp_interior_total": int(self.fp_localization_jitter + self.fp_background_mimicry),
+        }
 
-def poly_to_aabb(poly: np.ndarray) -> Tuple[float, float, float, float]:
-    xs, ys = poly[:, 0], poly[:, 1]
-    return float(xs.min()), float(ys.min()), float(xs.max()), float(ys.max())
 
-
-def polygon_skew_iou(poly1: np.ndarray, poly2: np.ndarray) -> float:
-    p1 = cv2.convexHull(poly1.astype(np.float32))
-    p2 = cv2.convexHull(poly2.astype(np.float32))
-    a1 = float(cv2.contourArea(p1))
-    a2 = float(cv2.contourArea(p2))
-    if a1 <= 1e-6 or a2 <= 1e-6:
-        return 0.0
-    inter, _ = cv2.intersectConvexConvex(p1, p2)
-    union = a1 + a2 - float(inter)
-    return float(inter) / union if union > 1e-6 else 0.0
+from spatial_grid_index.geometry_utils import poly_to_aabb, polygon_skew_iou
 
 
 def is_near_tile_border(
@@ -191,6 +199,58 @@ def _compute_pairwise_ious(
     return iou_mat
 
 
+def _greedy_match_preds_to_gt(
+    iou_mat: np.ndarray, n_pred: int, n_gt: int
+) -> Tuple[List[bool], List[bool]]:
+    gt_matched = [False] * n_gt
+    pred_matched = [False] * n_pred
+    for pi in range(n_pred):
+        best_iou, best_gi = 0.0, -1
+        for gi in range(n_gt):
+            if not gt_matched[gi] and float(iou_mat[pi, gi]) > best_iou:
+                best_iou = float(iou_mat[pi, gi])
+                best_gi = gi
+        if best_gi >= 0 and best_iou >= IOU_MATCH_THRES:
+            gt_matched[best_gi] = True
+            pred_matched[pi] = True
+    return gt_matched, pred_matched
+
+
+def _tally_tile_failures(
+    iou_mat: np.ndarray,
+    gt_polys: List[np.ndarray],
+    gt_flags: List[int],
+    gt_matched: List[bool],
+    pred_polys: List[np.ndarray],
+    pred_matched: List[bool],
+    w: int,
+    h: int,
+) -> Dict[str, int]:
+    counts = {
+        "FN_SEAMLINE_SEVERE_DISTORTION": 0,
+        "FN_SEAMLINE_LOW_IOU_DRIFT": 0,
+        "FN_BOUNDARY_TRUNCATION": 0,
+        "FN_INTERIOR_OCCLUSION_OR_CONTRAST": 0,
+        "FP_BOUNDARY_PARTIAL_BOX": 0,
+        "FP_LOCALIZATION_JITTER_NEAR_GT": 0,
+        "FP_BACKGROUND_STRUCTURAL_MIMICRY": 0,
+    }
+    for gi, matched in enumerate(gt_matched):
+        if matched:
+            continue
+        best_p_iou = float(iou_mat[:, gi].max()) if pred_polys else 0.0
+        cat = classify_fn_case(gt_flags[gi] == 1, best_p_iou, is_near_tile_border(gt_polys[gi], w, h))
+        counts[cat] += 1
+
+    for pi, matched in enumerate(pred_matched):
+        if matched:
+            continue
+        best_g_iou = float(iou_mat[pi, :].max()) if gt_polys else 0.0
+        cat = classify_fp_case(best_g_iou, is_near_tile_border(pred_polys[pi], w, h))
+        counts[cat] += 1
+    return counts
+
+
 def audit_single_tile(
     img_path: Path,
     dataset_dir: Path,
@@ -209,42 +269,8 @@ def audit_single_tile(
     pred_polys = [corners[i] for i in order]
 
     iou_mat = _compute_pairwise_ious(pred_polys, gt_polys)
-    gt_matched = [False] * len(gt_polys)
-    pred_matched = [False] * len(pred_polys)
-
-    for pi in range(len(pred_polys)):
-        best_iou, best_gi = 0.0, -1
-        for gi in range(len(gt_polys)):
-            if not gt_matched[gi] and float(iou_mat[pi, gi]) > best_iou:
-                best_iou = float(iou_mat[pi, gi])
-                best_gi = gi
-        if best_gi >= 0 and best_iou >= IOU_MATCH_THRES:
-            gt_matched[best_gi] = True
-            pred_matched[pi] = True
-
-    counts = {
-        "FN_SEAMLINE_SEVERE_DISTORTION": 0,
-        "FN_SEAMLINE_LOW_IOU_DRIFT": 0,
-        "FN_BOUNDARY_TRUNCATION": 0,
-        "FN_INTERIOR_OCCLUSION_OR_CONTRAST": 0,
-        "FP_BOUNDARY_PARTIAL_BOX": 0,
-        "FP_LOCALIZATION_JITTER_NEAR_GT": 0,
-        "FP_BACKGROUND_STRUCTURAL_MIMICRY": 0,
-    }
-
-    for gi, matched in enumerate(gt_matched):
-        if matched:
-            continue
-        best_p_iou = float(iou_mat[:, gi].max()) if len(pred_polys) > 0 else 0.0
-        cat = classify_fn_case(gt_flags[gi] == 1, best_p_iou, is_near_tile_border(gt_polys[gi], w, h))
-        counts[cat] += 1
-
-    for pi, matched in enumerate(pred_matched):
-        if matched:
-            continue
-        best_g_iou = float(iou_mat[pi, :].max()) if len(gt_polys) > 0 else 0.0
-        cat = classify_fp_case(best_g_iou, is_near_tile_border(pred_polys[pi], w, h))
-        counts[cat] += 1
+    gt_matched, pred_matched = _greedy_match_preds_to_gt(iou_mat, len(pred_polys), len(gt_polys))
+    counts = _tally_tile_failures(iou_mat, gt_polys, gt_flags, gt_matched, pred_polys, pred_matched, w, h)
 
     tp_dist = sum(1 for gi, m in enumerate(gt_matched) if m and gt_flags[gi] == 1)
     return TileFailureAudit(
@@ -553,12 +579,15 @@ def main() -> None:
     df_top12.to_csv(top12_csv, index=False, encoding="utf-8-sig")
 
     all_row = df_tax[df_tax["plant_code"] == "ALL_4PLANTS"].iloc[0].to_dict()
+    df_all_audits = pd.DataFrame([a.to_row() for a in audits]).sort_values(
+        by=["fn_total", "fp_total"], ascending=[False, False]
+    )
     summary_payload = {
         "eval_split": "dataset_ai1_full/test (137 independent tiles)",
         "onnx_weights": str(args.onnx_weights.relative_to(ROOT)),
         "overall_taxonomy": all_row,
         "worst_tile_per_plant": {
-            r["plant_code"]: r for r in df_top12.drop_duplicates(subset=["plant_code"]).to_dict(orient="records")
+            r["plant_code"]: r for r in df_all_audits.drop_duplicates(subset=["plant_code"]).to_dict(orient="records")
         },
     }
     summary_json.write_text(json.dumps(summary_payload, indent=2, ensure_ascii=False), encoding="utf-8")

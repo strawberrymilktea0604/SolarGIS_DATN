@@ -6,14 +6,11 @@
 
 FROM --platform=linux/amd64 python:3.11-slim-bookworm
 
-# Install system dependencies and prepare DJI Thermal SDK directory
+# Install minimal runtime system dependencies and prepare DJI Thermal SDK directory
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    build-essential \
-    gdal-bin \
-    libgeos-dev \
     libgl1 \
     libglib2.0-0 \
-    libproj-dev \
+    libgomp1 \
     && rm -rf /var/lib/apt/lists/* \
     && mkdir -p /opt/dji_tsdk
 
@@ -23,17 +20,19 @@ ENV LD_LIBRARY_PATH="/opt/dji_tsdk:${LD_LIBRARY_PATH}"
 
 WORKDIR /app
 
-COPY modules/module2_uav_thermal_ai/requirements-worker.txt /app/requirements-worker.txt
-RUN pip install --no-cache-dir --only-binary :all: -r /app/requirements-worker.txt
+COPY modules/module2_uav_thermal_ai/requirements-worker.lock.txt /app/requirements-worker.lock.txt
+RUN pip install --no-cache-dir --only-binary :all: --require-hashes -r /app/requirements-worker.lock.txt
 
 COPY packages/spatial_grid_index /app/packages/spatial_grid_index
 COPY modules/module2_uav_thermal_ai /app/modules/module2_uav_thermal_ai
+# Đóng gói sẵn 2 hồ sơ hiệu chuẩn đồng trục RGB-Nhiệt (ZH20T & M2EA) vào image worker
+COPY docs/report/task3_2_dual_sensor_align/metrics/zh20t_dual_sensor_homography.json /app/docs/report/task3_2_dual_sensor_align/metrics/zh20t_dual_sensor_homography.json
+COPY docs/report/task3_2_dual_sensor_align/metrics/m2ea_dual_sensor_homography.json /app/docs/report/task3_2_dual_sensor_align/metrics/m2ea_dual_sensor_homography.json
 
-RUN pip install --no-cache-dir --no-deps -e /app/packages/spatial_grid_index \
-    && pip install --no-cache-dir --no-deps -e /app/modules/module2_uav_thermal_ai \
-    && useradd --create-home --shell /bin/bash worker \
+RUN useradd --create-home --shell /bin/bash worker \
     && chown -R worker:worker /app /opt/dji_tsdk
 
+ENV PYTHONPATH="/app:/app/packages/spatial_grid_index:/app/modules/module2_uav_thermal_ai"
 ENV USE_ONNX_RUNTIME="1"
 USER worker
 CMD ["python", "-m", "modules.module2_uav_thermal_ai.worker.redis_consumer"]

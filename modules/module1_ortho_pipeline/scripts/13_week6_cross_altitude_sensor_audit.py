@@ -37,6 +37,7 @@ FIGURES_DIR = REPORT_DIR / "figures"
 
 CELL_SIZE_CM = 15.6
 IEC_MIN_PX_PER_CELL = 5.0
+TURNAROUND_EFFICIENCY = 0.85  # Hệ số hiệu dụng quay đầu hai đầu dải bay (thống nhất với Module 2 Task 6.2)
 
 THERMAL_CAMERA_SPECS: Dict[str, Dict[str, float]] = {
     "DJI_ZH20T": {
@@ -106,7 +107,7 @@ def compute_thermal_optics(
 
     swath_w_m = spec["sensor_w"] * (gsd_cm / 100.0)
     eff_spacing_m = swath_w_m * (1.0 - spec["sidelap"])
-    survey_ha_hr = (eff_spacing_m * spec["flight_speed_ms"] * 3600.0) / 10000.0
+    survey_ha_hr = (eff_spacing_m * spec["flight_speed_ms"] * 3600.0 / 10000.0) * TURNAROUND_EFFICIENCY
 
     if px_per_cell >= 5.0:
         risk = "LOW (Đạt chuẩn cấp Cell >= 5x5)"
@@ -134,7 +135,7 @@ def compute_ortho_survey_rate_ha_hr(camera_model: str) -> Dict[str, float]:
     gsd_m = spec["gsd_cm_px"] / 100.0
     swath_w_m = spec["sensor_w"] * gsd_m
     eff_spacing_m = swath_w_m * (1.0 - spec["sidelap"])
-    rate_ha_hr = (eff_spacing_m * spec["flight_speed_ms"] * 3600.0) / 10000.0
+    rate_ha_hr = (eff_spacing_m * spec["flight_speed_ms"] * 3600.0 / 10000.0) * TURNAROUND_EFFICIENCY
     px_per_cell_rgb = CELL_SIZE_CM / spec["gsd_cm_px"]
     return {
         "gsd_rgb_cm_px": round(spec["gsd_cm_px"], 3),
@@ -189,12 +190,11 @@ def build_cross_altitude_matrix() -> pd.DataFrame:
         "TT12_GSD1_T1": "HardAGC_39M_TT12",
         "TN19_42M_T1": "Altitude_42M",
         "BIM2_20M": "LowAlt_20M_BIM2_M2EA",
-        "BIM2_GSD3_T1_30M": "LowAlt_20M_BIM2_M2EA",
+        # BIM2_GSD3_T1_30M chưa có tập nhãn AI 2B/AI 2A riêng -> không copy proxy từ 20m / ZH20T 31m
     }
     strip_to_ai2a_prefix = {
         "TN19_31M_T1": "Tier_31m_Real",
         "TNDL_GSD3_T1_30M": "Tier_31m_Real",
-        "BIM2_GSD3_T1_30M": "Tier_31m_Real",
         "TNDL_GSD3_T2_35M": "Tier_35m_Real",
         "TN19_35M_T1": "Tier_35m_Real",
         "TN19_42M_T1": "Tier_42m_GSD_Scaled",
@@ -271,7 +271,10 @@ def build_cross_altitude_matrix() -> pd.DataFrame:
             "thermal_ai2b_map50_pct": None,
             "single_hotspot_map50_pct": None,
             "delta_t_measured_iec_c": None,
-            "assessment_note": "Cảm biến RGB chuyên dụng 45MP (12.48 px/cell RGB, 92.16 ha/giờ), không có kênh nhiệt",
+            "assessment_note": (
+                f"Cảm biến RGB chuyên dụng 45MP (12.48 px/cell RGB, "
+                f"{ortho_p1_rgb['survey_rate_ha_per_hr']:.2f} ha/giờ), không có kênh nhiệt"
+            ),
         }
     )
 
@@ -285,12 +288,13 @@ def build_cross_sensor_4plants_matrix() -> pd.DataFrame:
     df_split = _read_csv_safe("docs/report/module-1/task4_1_topological_snapping_mass_spring/metrics/ai1_per_plant_val_test_audit.csv")
     df_snap = _read_csv_safe("docs/report/module-1/task4_1_topological_snapping_mass_spring/metrics/topological_snapping_4plants.csv").set_index("plant_code")
     df_onnx = _read_csv_safe("docs/report/module-1/task5_1_onnx_pipeline/metrics/ai1_onnx_autocomplete_summary.csv").set_index("plant_code")
-    df_mv = _read_csv_safe("docs/report/task5_2_hungarian_multiview_sync/metrics/task5_2_multiview_4plants.csv")
+    df_mv = _read_csv_safe("docs/report/task6_1_real_ai_4plants_e2e/metrics/task6_1_e2e_4plants_summary.csv").set_index("plant_code")
 
+    sensor_zh20t_rtk = "DJI_ZH20T (RTK)"
     plant_profiles = {
-        "TN19": ("DJI_ZH20T", 87.0, 1.05, "DJI_ZH20T (RTK)", "31/35/42m", "TN19_31M_STRIDE1"),
-        "TNDL": ("DJI_ZH20T", 87.0, 1.05, "DJI_ZH20T (RTK)", "30/35m", "TNDL_34M_STRIDE1"),
-        "TT12": ("DJI_ZH20T", 87.0, 1.05, "DJI_ZH20T (RTK)", "39m (HardAGC)", "TT12_39M"),
+        "TN19": ("DJI_ZH20T", 87.0, 1.05, sensor_zh20t_rtk, "31/35/42m", "TN19_31M_STRIDE1"),
+        "TNDL": ("DJI_ZH20T", 87.0, 1.05, sensor_zh20t_rtk, "30/35m", "TNDL_34M_STRIDE1"),
+        "TT12": ("DJI_ZH20T", 87.0, 1.05, sensor_zh20t_rtk, "39m (HardAGC)", "TT12_39M"),
         "BIM2": ("DJI_P1", 100.0, 1.25, "DJI_M2EA (Non-RTK)", "20/30m", "BIM2_30M"),
     }
 
@@ -298,7 +302,7 @@ def build_cross_sensor_4plants_matrix() -> pd.DataFrame:
     for code, (ortho_cam, ortho_alt, ortho_gsd, low_cam, low_alts, mv_scen) in plant_profiles.items():
         val_r = df_split[(df_split["plant_code"] == code) & (df_split["split"] == "val")].iloc[0]
         test_r = df_split[(df_split["plant_code"] == code) & (df_split["split"] == "test")].iloc[0]
-        mv_r = df_mv[df_mv["scenario_id"] == mv_scen].iloc[0]
+        mv_r = df_mv.loc[code]
 
         total_v3 = int(df_pca.loc[code, "total_completed"])
         pca_rec = int(df_pca.loc[code, "recovered_in_row"]) + int(df_pca.loc[code, "recovered_cross_row"])
@@ -322,9 +326,9 @@ def build_cross_sensor_4plants_matrix() -> pd.DataFrame:
                 "raw_collinearity_rms_cm": round(float(df_snap.loc[code, "raw_collinearity_rms_cm"]), 2),
                 "snapped_collinearity_rms_cm": round(float(df_snap.loc[code, "snapped_collinearity_rms_cm"]), 2),
                 "onnx_recovered_new_modules": int(df_onnx.loc[code, "recovered_new_modules"]),
-                "m2_ref_scenario": mv_scen,
+                "m2_ref_scenario": str(mv_r.get("strip_id", mv_scen)),
                 "m2_cross_frame_id_agree_pct": round(float(mv_r["cross_frame_id_agreement_pct"]), 2),
-                "m2_aisle_intrusion_pct": round(float(mv_r["mean_aisle_intrusion_pct"]), 2),
+                "m2_aisle_intrusion_pct": round(float(mv_r["mean_aisle_intrusion_rate"]) * 100.0, 2),
             }
         )
 
@@ -498,6 +502,9 @@ def main() -> None:
     m2ea_20 = compute_thermal_optics("DJI_M2EA", 20.0)
     m2ea_30 = compute_thermal_optics("DJI_M2EA", 30.0)
 
+    ortho_zh20t_rgb = compute_ortho_survey_rate_ha_hr("DJI_ZH20T")
+    ortho_p1_rgb = compute_ortho_survey_rate_ha_hr("DJI_P1")
+
     summary_payload = {
         "iec_standard": "IEC TS 62446-3:2017 Annex A.1 (min 5x5 px/cell, cell=15.6 cm)",
         "theoretical_reference_points": {
@@ -509,7 +516,10 @@ def main() -> None:
             "M2EA_30m": asdict(m2ea_30),
         },
         "recommended_dual_tier_architecture": {
-            "tier1_ortho_mapping": "87m (DJI_ZH20T, 1.05 cm/px, 30.7 ha/hr) hoặc 100m (DJI_P1, 1.25 cm/px, 92.2 ha/hr)",
+            "tier1_ortho_mapping": (
+                f"87m (DJI_ZH20T, 1.05 cm/px, {ortho_zh20t_rgb['survey_rate_ha_per_hr']:.2f} ha/hr, eta=0.85) "
+                f"hoặc 100m (DJI_P1, 1.25 cm/px, {ortho_p1_rgb['survey_rate_ha_per_hr']:.2f} ha/hr, eta=0.85)"
+            ),
             "tier2_thermal_inspection_zh20t": "31m – 35m (2.75 – 3.11 cm/px, 5.02 – 5.66 px/cell >= 5x5 IEC)",
             "tier2_thermal_inspection_m2ea": "<= 23.4m (thực địa 20m đạt 2.67 cm/px, 5.85 px/cell >= 5x5 IEC)",
         },

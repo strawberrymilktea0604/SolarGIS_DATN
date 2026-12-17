@@ -15,7 +15,8 @@ METRICS_DIR = (
 def _load_script_module(module_name: str, filename: str):
     path = SCRIPTS_DIR / filename
     spec = importlib.util.spec_from_file_location(module_name, path)
-    assert spec is not None and spec.loader is not None
+    assert spec is not None
+    assert spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
     sys.modules[module_name] = mod
     spec.loader.exec_module(mod)
@@ -32,12 +33,18 @@ def test_iec_5x5_thermal_optics_physics():
     m2_20 = mod.compute_thermal_optics("DJI_M2EA", 20.0)
     m2_30 = mod.compute_thermal_optics("DJI_M2EA", 30.0)
 
-    assert zh_31.passes_iec_5x5 is True and zh_31.px_per_cell >= 5.5
-    assert zh_35.passes_iec_5x5 is True and zh_35.px_per_cell >= 5.0
-    assert zh_42.passes_iec_5x5 is False and zh_42.px_per_cell < 4.5
-    assert zh_87.passes_iec_5x5 is False and zh_87.px_per_cell < 2.5
-    assert m2_20.passes_iec_5x5 is True and m2_20.px_per_cell >= 5.5
-    assert m2_30.passes_iec_5x5 is False and m2_30.px_per_cell < 4.0
+    assert zh_31.passes_iec_5x5 is True
+    assert zh_31.px_per_cell >= 5.5
+    assert zh_35.passes_iec_5x5 is True
+    assert zh_35.px_per_cell >= 5.0
+    assert zh_42.passes_iec_5x5 is False
+    assert zh_42.px_per_cell < 4.5
+    assert zh_87.passes_iec_5x5 is False
+    assert zh_87.px_per_cell < 2.5
+    assert m2_20.passes_iec_5x5 is True
+    assert m2_20.px_per_cell >= 5.5
+    assert m2_30.passes_iec_5x5 is False
+    assert m2_30.px_per_cell < 4.0
 
 
 def test_failure_taxonomy_classification_rules():

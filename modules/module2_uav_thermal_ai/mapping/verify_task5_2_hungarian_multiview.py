@@ -308,24 +308,7 @@ def load_or_extract_stride1_strip(
     if cache_file.exists():
         payload = json.loads(cache_file.read_text(encoding="utf-8"))
         return [
-            StripFrameInput(
-                image_pair_id=item["image_pair_id"],
-                strip_sequence_idx=idx,
-                rgb_size=tuple(item["rgb_size"]),
-                gps_x_utm=float(item["gps_x_utm"]),
-                gps_y_utm=float(item["gps_y_utm"]),
-                recorded_agl_m=float(item["recorded_agl_m"]),
-                gimbal_yaw=float(item["gimbal_yaw"]),
-                gimbal_pitch=float(item["gimbal_pitch"]),
-                gimbal_roll=float(item["gimbal_roll"]),
-                lrf_target_distance_m=item["lrf_target_distance_m"],
-                rtk_fix_flag=int(item["rtk_fix_flag"]),
-                dewarp_applied_in_camera=bool(item["dewarp_applied_in_camera"]),
-                panel_obbs_px=np.asarray(item["panel_obbs_px"], dtype=np.float64),
-                panel_confs=np.asarray(item["panel_confs"], dtype=np.float64),
-                camera_model=scenario["camera_model"],
-                rgb_path=item["rgb_path"],
-            )
+            StripFrameInput.from_cache_dict(item, idx, scenario["camera_model"])
             for idx, item in enumerate(payload["frames"], start=1)
         ]
 
@@ -986,7 +969,7 @@ def _evaluate_greedy_on_golden(
         "auto_verified_top1_acc_pct": round(100.0 * g_correct / max(n_gold - g_unmatched, 1), 2),
         "pending_qc_count": g_unmatched,
         "pending_qc_rate_pct": round(100.0 * g_unmatched / max(n_gold, 1), 2),
-        "aliasing_rate_pct": round(100.0 * g_aliased / max(n_gold, 1), 2),
+        "aliasing_rate_pct": round(100.0 * g_aliased / max(n_gold - g_unmatched, 1), 2),
         "global_duplicate_conflict_rate_pct": round(100.0 * global_greedy_dups / max(global_greedy_total, 1), 3),
     }
 

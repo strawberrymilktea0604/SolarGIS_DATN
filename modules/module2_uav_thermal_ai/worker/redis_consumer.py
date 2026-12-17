@@ -114,36 +114,30 @@ _running = True
 _PIPELINE_INSTANCE: Optional["RealAIStripPipeline"] = None
 
 
+def _collect_default_data_roots() -> List[Path]:
+    roots: List[Path] = []
+    for env_key in ("UPLOAD_DIR", "SOLARGIS_DATA_DIR", "SOLARGIS_CROPS_DIR"):
+        val = os.environ.get(env_key, "").strip()
+        if val:
+            roots.append(Path(val).resolve())
+    roots.append((_REPO_ROOT / "data").resolve())
+    app_data = Path("/app/data")
+    if app_data.exists():
+        roots.append(app_data.resolve())
+    return roots
+
+
 def get_allowed_data_roots() -> List[Path]:
     """
     Trả về danh sách các thư mục gốc hợp lệ (Path Jail) cho mọi tệp ảnh nhận từ hàng đợi Redis.
     Có thể ghi đè qua biến môi trường `SOLARGIS_ALLOWED_DATA_DIRS` (phân tách bằng `os.pathsep`).
     """
     raw_env = os.environ.get("SOLARGIS_ALLOWED_DATA_DIRS", "").strip()
-    roots: List[Path] = []
     if raw_env:
-        for item in raw_env.split(os.pathsep):
-            item = item.strip()
-            if item:
-                roots.append(Path(item).resolve())
+        roots = [Path(item.strip()).resolve() for item in raw_env.split(os.pathsep) if item.strip()]
     else:
-        for env_key in ("UPLOAD_DIR", "SOLARGIS_DATA_DIR", "SOLARGIS_CROPS_DIR"):
-            val = os.environ.get(env_key, "").strip()
-            if val:
-                roots.append(Path(val).resolve())
-        roots.append((_REPO_ROOT / "data").resolve())
-        app_data = Path("/app/data")
-        if app_data.exists():
-            roots.append(app_data.resolve())
-
-    deduped: List[Path] = []
-    seen = set()
-    for r in roots:
-        key = str(r)
-        if key not in seen:
-            seen.add(key)
-            deduped.append(r)
-    return deduped
+        roots = _collect_default_data_roots()
+    return list(dict.fromkeys(roots))
 
 
 def validate_path_in_jail(
@@ -274,6 +268,61 @@ def render_dynamic_ironbow_from_celsius(
     return cv2.applyColorMap(gray8, cv2.COLORMAP_INFERNO)
 
 
+def _compute_fault_max_temp(
+    temp_map_c: np.ndarray,
+    fault_mask: np.ndarray,
+    poly: np.ndarray,
+    ambient_fallback_c: float,
+) -> float:
+    h, w = temp_map_c.shape[:2]
+    f_vals = temp_map_c[fault_mask == 1]
+    f_vals = f_vals[np.isfinite(f_vals)]
+    if f_vals.size > 0:
+        return float(np.percentile(f_vals, 99.0))
+    cx = int(np.clip(round(float(poly[:, 0].mean())), 0, w - 1))
+    cy = int(np.clip(round(float(poly[:, 1].mean())), 0, h - 1))
+    center_val = float(temp_map_c[cy, cx])
+    return center_val if math.isfinite(center_val) else float(ambient_fallback_c + 24.0)
+
+
+def _compute_reference_median_temp(
+    temp_map_c: np.ndarray,
+    fault_mask: np.ndarray,
+    poly_int: np.ndarray,
+    all_fault_boxes_thermal_px: Optional[np.ndarray],
+    ambient_fallback_c: float,
+) -> float:
+    h, w = temp_map_c.shape[:2]
+    ref_mask = np.zeros((h, w), dtype=np.uint8)
+    x1, y1 = int(poly_int[:, 0].min()), int(poly_int[:, 1].min())
+    x2, y2 = int(poly_int[:, 0].max()), int(poly_int[:, 1].max())
+    pad_x = max(int((x2 - x1) * 2.5), 40)
+    pad_y = max(int((y2 - y1) * 2.5), 40)
+    ref_mask[max(0, y1 - pad_y) : min(h, y2 + pad_y), max(0, x1 - pad_x) : min(w, x2 + pad_x)] = 1
+
+    if all_fault_boxes_thermal_px is not None and len(all_fault_boxes_thermal_px) > 0:
+        for b in all_fault_boxes_thermal_px:
+            bi = np.round(np.asarray(b, dtype=np.float64).reshape(-1, 2)).astype(np.int32)
+            bi[:, 0] = np.clip(bi[:, 0], 0, w - 1)
+            bi[:, 1] = np.clip(bi[:, 1], 0, h - 1)
+            cv2.fillPoly(ref_mask, [bi], 0)
+    else:
+        ref_mask[fault_mask == 1] = 0
+
+    ref_vals = temp_map_c[ref_mask == 1]
+    ref_vals = ref_vals[np.isfinite(ref_vals)]
+    if ref_vals.size < 25:
+        ref_vals = temp_map_c[fault_mask == 0]
+        ref_vals = ref_vals[np.isfinite(ref_vals)]
+    if ref_vals.size == 0:
+        return float(ambient_fallback_c + 12.0)
+
+    q25 = float(np.percentile(ref_vals, 25.0))
+    q85 = float(np.percentile(ref_vals, 85.0))
+    panel_band = ref_vals[(ref_vals >= q25) & (ref_vals <= q85)]
+    return float(np.median(panel_band)) if panel_band.size > 0 else float(np.median(ref_vals))
+
+
 def extract_fault_temperatures_from_map(
     temp_map_c: Optional[np.ndarray],
     fault_corners_thermal_px: np.ndarray,
@@ -301,46 +350,11 @@ def extract_fault_temperatures_from_map(
 
     fault_mask = np.zeros((h, w), dtype=np.uint8)
     cv2.fillPoly(fault_mask, [poly_int], 1)
-    f_vals = temp_map_c[fault_mask == 1]
-    f_vals = f_vals[np.isfinite(f_vals)]
-    if f_vals.size == 0:
-        cx = int(np.clip(round(float(poly[:, 0].mean())), 0, w - 1))
-        cy = int(np.clip(round(float(poly[:, 1].mean())), 0, h - 1))
-        center_val = float(temp_map_c[cy, cx])
-        t_max = center_val if math.isfinite(center_val) else float(ambient_fallback_c + 24.0)
-    else:
-        t_max = float(np.percentile(f_vals, 99.0))
 
-    # Vùng tham chiếu nhiệt độ chuỗi pin lành (vành đai cục bộ quanh tấm pin bị lỗi, trừ tất cả các hộp lỗi)
-    ref_mask = np.zeros((h, w), dtype=np.uint8)
-    x1, y1 = int(poly_int[:, 0].min()), int(poly_int[:, 1].min())
-    x2, y2 = int(poly_int[:, 0].max()), int(poly_int[:, 1].max())
-    pad_x = max(int((x2 - x1) * 2.5), 40)
-    pad_y = max(int((y2 - y1) * 2.5), 40)
-    ref_mask[max(0, y1 - pad_y) : min(h, y2 + pad_y), max(0, x1 - pad_x) : min(w, x2 + pad_x)] = 1
-
-    if all_fault_boxes_thermal_px is not None and len(all_fault_boxes_thermal_px) > 0:
-        for b in all_fault_boxes_thermal_px:
-            bi = np.round(np.asarray(b, dtype=np.float64).reshape(-1, 2)).astype(np.int32)
-            bi[:, 0] = np.clip(bi[:, 0], 0, w - 1)
-            bi[:, 1] = np.clip(bi[:, 1], 0, h - 1)
-            cv2.fillPoly(ref_mask, [bi], 0)
-    else:
-        ref_mask[fault_mask == 1] = 0
-
-    ref_vals = temp_map_c[ref_mask == 1]
-    ref_vals = ref_vals[np.isfinite(ref_vals)]
-    if ref_vals.size < 25:
-        ref_vals = temp_map_c[fault_mask == 0]
-        ref_vals = ref_vals[np.isfinite(ref_vals)]
-    if ref_vals.size > 0:
-        # Lọc bỏ phần đất/mặt nước quá lạnh bằng nửa trên phân bố để bám sát nhiệt độ mặt kính pin lành
-        q25 = float(np.percentile(ref_vals, 25.0))
-        q85 = float(np.percentile(ref_vals, 85.0))
-        panel_band = ref_vals[(ref_vals >= q25) & (ref_vals <= q85)]
-        t_med = float(np.median(panel_band)) if panel_band.size > 0 else float(np.median(ref_vals))
-    else:
-        t_med = float(ambient_fallback_c + 12.0)
+    t_max = _compute_fault_max_temp(temp_map_c, fault_mask, poly, ambient_fallback_c)
+    t_med = _compute_reference_median_temp(
+        temp_map_c, fault_mask, poly_int, all_fault_boxes_thermal_px, ambient_fallback_c
+    )
 
     if not math.isfinite(t_max) or not math.isfinite(t_med):
         t_med = float(ambient_fallback_c + 12.0)
@@ -350,45 +364,12 @@ def extract_fault_temperatures_from_map(
     return round(t_max, 2), round(t_med, 2), round(delta_t, 2)
 
 
-def _letterbox_bgr(
-    img_bgr: np.ndarray,
-    new_shape: int,
-    color: Tuple[int, int, int] = (114, 114, 114),
-) -> Tuple[np.ndarray, float, Tuple[float, float]]:
-    h, w = img_bgr.shape[:2]
-    if h == new_shape and w == new_shape:
-        return img_bgr, 1.0, (0.0, 0.0)
-    r = min(new_shape / h, new_shape / w)
-    new_unpad = (int(round(w * r)), int(round(h * r)))
-    dw = (new_shape - new_unpad[0]) / 2.0
-    dh = (new_shape - new_unpad[1]) / 2.0
-    if (w, h) != new_unpad:
-        img_bgr = cv2.resize(img_bgr, new_unpad, interpolation=cv2.INTER_LINEAR)
-    top, bottom = int(round(dh - 0.1)), int(round(dh + 0.1))
-    left, right = int(round(dw - 0.1)), int(round(dw + 0.1))
-    padded = cv2.copyMakeBorder(img_bgr, top, bottom, left, right, cv2.BORDER_CONSTANT, value=color)
-    return padded, r, (dw, dh)
+from spatial_grid_index.geometry_utils import letterbox_bgr as _letterbox_bgr
+from spatial_grid_index.geometry_utils import xywhr_to_xyxyxyxy as _shared_xywhr_to_xyxyxyxy
 
 
 def _xywhr_to_xyxyxyxy(xywhr: np.ndarray) -> np.ndarray:
-    if len(xywhr) == 0:
-        return np.empty((0, 4, 2), dtype=np.float64)
-    cx = xywhr[:, 0:1]
-    cy = xywhr[:, 1:2]
-    w = xywhr[:, 2:3] * 0.5
-    h = xywhr[:, 3:4] * 0.5
-    angle = xywhr[:, 4:5]
-    cos_a = np.cos(angle)
-    sin_a = np.sin(angle)
-    vec1_x = w * cos_a
-    vec1_y = w * sin_a
-    vec2_x = -h * sin_a
-    vec2_y = h * cos_a
-    p1 = np.concatenate([cx + vec1_x + vec2_x, cy + vec1_y + vec2_y], axis=1)
-    p2 = np.concatenate([cx + vec1_x - vec2_x, cy + vec1_y - vec2_y], axis=1)
-    p3 = np.concatenate([cx - vec1_x - vec2_x, cy - vec1_y - vec2_y], axis=1)
-    p4 = np.concatenate([cx - vec1_x + vec2_x, cy - vec1_y + vec2_y], axis=1)
-    return np.stack([p1, p2, p3, p4], axis=1).astype(np.float64)
+    return _shared_xywhr_to_xyxyxyxy(xywhr, dtype=np.float64)
 
 
 class _OnnxObbRunner:
@@ -403,7 +384,7 @@ class _OnnxObbRunner:
         imgsz: int,
         conf: float,
         iou_thres: float = 0.45,
-        max_det: int = 800,
+        max_det: int = 1000,
     ) -> None:
         import onnxruntime as ort
 
@@ -467,9 +448,11 @@ class _OnnxObbRunner:
         xywh = preds[:, :4]
         angles_rad = preds[:, -1]
         angles_deg = angles_rad * (180.0 / np.pi)
+        # Class-aware NMS (cộng offset cls_id * max_wh để không xóa mất lỗi lớp thứ 2 trên cùng 1 tấm pin)
+        max_wh = 7680.0 if num_classes > 1 else 0.0
         rotated_boxes = [
-            ((float(cx), float(cy)), (float(w), float(h)), float(ang))
-            for (cx, cy, w, h), ang in zip(xywh, angles_deg)
+            ((float(cx) + float(cid) * max_wh, float(cy) + float(cid) * max_wh), (float(w), float(h)), float(ang))
+            for (cx, cy, w, h), ang, cid in zip(xywh, angles_deg, cls_ids_all)
         ]
         keep = cv2.dnn.NMSBoxesRotated(rotated_boxes, scores.tolist(), self.conf, self.iou_thres)
         if len(keep) == 0:
@@ -521,9 +504,13 @@ class _UltralyticsObbRunner:
         return out
 
 
+ONNX_EXT = ".onnx"
+PT_EXT = ".pt"
+
+
 def _build_obb_runner(weights_path: str | Path, imgsz: int, conf: float) -> Any:
     p = Path(weights_path)
-    if p.suffix.lower() == ".onnx":
+    if p.suffix.lower() == ONNX_EXT:
         return _OnnxObbRunner(p, imgsz=imgsz, conf=conf)
     return _UltralyticsObbRunner(p, imgsz=imgsz, conf=conf)
 
@@ -570,6 +557,7 @@ class RealAIPipelineConfig:
     ai2a_imgsz: int = 1024
     ai2b_imgsz: int = 640
     use_dynamic_ironbow_for_agc: bool = False
+    auto_dynamic_ironbow_on_saturated_agc: bool = True
     crop_output_dir: Optional[str | Path] = None
     min_observations_for_auto_verify: int = 1
     max_cached_fault_frames: int = 16
@@ -604,6 +592,7 @@ class RealAIStripPipeline:
         self.ai2a_imgsz = int(cfg.ai2a_imgsz)
         self.ai2b_imgsz = int(cfg.ai2b_imgsz)
         self.use_dynamic_ironbow_for_agc = bool(cfg.use_dynamic_ironbow_for_agc)
+        self.auto_dynamic_ironbow_on_saturated_agc = bool(cfg.auto_dynamic_ironbow_on_saturated_agc)
         self.crop_output_dir = cfg.crop_output_dir
         self.max_cached_fault_frames = int(max(0, cfg.max_cached_fault_frames))
         self.allowed_data_roots = (
@@ -640,12 +629,20 @@ class RealAIStripPipeline:
             relative_humidity_pct=float(env_params.get("relative_humidity_pct", 70.0)),
             reflected_temp_c=float(env_params.get("reflected_temp_c", 5.0)),
         )
+        allow_fallback = os.environ.get("ALLOW_DIRP_SIMULATION", "0") == "1"
         try:
-            temp_map_c, _ = self.dirp_decoder.measure_celsius(
+            temp_map_c, meta = self.dirp_decoder.measure_celsius(
                 str(thermal_path),
                 env=t_env,
-                allow_physics_fallback=True,
+                allow_physics_fallback=allow_fallback,
             )
+            backend_name = meta.get("decoder_backend") if isinstance(meta, dict) else None
+            if backend_name not in (None, "DJI_DIRP_NATIVE_SDK", "dji_dirp_native", "native"):
+                logger.error(
+                    "CẢNH BÁO: Ảnh %s đang dùng chế độ mô phỏng nhiệt (%s) thay vì libdirp gốc!",
+                    thermal_path,
+                    backend_name,
+                )
             return temp_map_c
         except Exception as exc:
             logger.warning("Không thể giải mã nhiệt độ R-JPEG %s: %s", thermal_path, exc)
@@ -661,6 +658,33 @@ class RealAIStripPipeline:
         except Exception:
             return 0.0
 
+    def _validate_pair_paths(self, rgb_path: Optional[str], thermal_path: Optional[str]) -> None:
+        if self.allowed_data_roots is None:
+            return
+        if rgb_path:
+            validate_path_in_jail(str(rgb_path), self.allowed_data_roots)
+        if thermal_path:
+            validate_path_in_jail(str(thermal_path), self.allowed_data_roots)
+
+    def _decode_thermal_channel(
+        self,
+        thermal_path: Optional[str],
+        pair: Dict[str, Any],
+        env_params: Dict[str, Any],
+    ) -> Tuple[Optional[np.ndarray], Optional[np.ndarray]]:
+        if not (thermal_path and Path(thermal_path).exists()):
+            return None, None
+        thermal_img = imread_unicode(thermal_path)
+        temp_map_c = self._decode_thermal_temp_map(thermal_path, pair, env_params)
+        is_agc_saturated = (
+            thermal_img is not None
+            and self.auto_dynamic_ironbow_on_saturated_agc
+            and float(np.median(cv2.cvtColor(thermal_img, cv2.COLOR_BGR2GRAY))) > 155.0
+        )
+        if (self.use_dynamic_ironbow_for_agc or is_agc_saturated) and temp_map_c is not None:
+            thermal_img = render_dynamic_ironbow_from_celsius(temp_map_c, p_low=20.0, p_high=99.7)
+        return thermal_img, temp_map_c
+
     def _decode_one_pair(
         self,
         pair: Dict[str, Any],
@@ -669,24 +693,12 @@ class RealAIStripPipeline:
         t0 = time.perf_counter()
         rgb_path = pair.get("rgb_path")
         thermal_path = pair.get("thermal_path")
-        if self.allowed_data_roots is not None:
-            if rgb_path:
-                validate_path_in_jail(str(rgb_path), self.allowed_data_roots)
-            if thermal_path:
-                validate_path_in_jail(str(thermal_path), self.allowed_data_roots)
+        self._validate_pair_paths(rgb_path, thermal_path)
 
         has_rgb = bool(rgb_path and Path(rgb_path).exists())
-        has_thermal = bool(thermal_path and Path(thermal_path).exists())
         rgb_img = imread_unicode(rgb_path) if has_rgb else None
         rgb_size = (int(rgb_img.shape[1]), int(rgb_img.shape[0])) if rgb_img is not None else (4056, 3040)
-
-        thermal_img = imread_unicode(thermal_path) if has_thermal else None
-        temp_map_c: Optional[np.ndarray] = None
-        if has_thermal and thermal_path:
-            temp_map_c = self._decode_thermal_temp_map(thermal_path, pair, env_params)
-            if self.use_dynamic_ironbow_for_agc and temp_map_c is not None:
-                thermal_img = render_dynamic_ironbow_from_celsius(temp_map_c)
-
+        thermal_img, temp_map_c = self._decode_thermal_channel(thermal_path, pair, env_params)
         d_along_m = self._extract_intershutter_displacement(rgb_path, thermal_path)
 
         return _DecodedPairPacket(
@@ -745,11 +757,169 @@ class RealAIStripPipeline:
                     temp_map_c=pkt.temp_map_c,
                     d_along_m=pkt.d_along_m,
                     infer_ms=per_item_ms,
-                    rgb_img=pkt.rgb_img if has_faults else None,
+                    # Không giữ ảnh full-frame RGB 4056x3040 (~37 MB/ảnh) trên RAM qua Stage 2;
+                    # Stage 3 multiview_agg chỉ đọc 1 lần đúng ảnh best_image_pair_id thắng cuộc.
+                    rgb_img=None,
                     thermal_img=pkt.thermal_img if has_faults else None,
                 )
             )
         return out
+
+    @staticmethod
+    def _build_strip_frame_inputs(
+        ordered: Sequence[_InferredPairPacket],
+        camera_model: str,
+    ) -> List[StripFrameInput]:
+        return [
+            StripFrameInput(
+                image_pair_id=str(pkt.pair_meta["image_pair_id"]),
+                strip_sequence_idx=int(pkt.pair_meta.get("strip_sequence_idx", 0)),
+                rgb_size=pkt.rgb_size,
+                gps_x_utm=float(pkt.pair_meta["gps_x_utm"]),
+                gps_y_utm=float(pkt.pair_meta["gps_y_utm"]),
+                recorded_agl_m=float(pkt.pair_meta.get("recorded_agl_m", 31.0)),
+                gimbal_yaw=float(pkt.pair_meta.get("gimbal_yaw", 0.0)),
+                gimbal_pitch=float(pkt.pair_meta.get("gimbal_pitch", -90.0)),
+                lrf_target_distance_m=pkt.pair_meta.get("lrf_target_distance_m"),
+                rtk_fix_flag=int(pkt.pair_meta.get("rtk_fix_flag", 50)),
+                dewarp_applied_in_camera=bool(pkt.pair_meta.get("dewarp_applied_in_camera", True)),
+                dewarp_params=pkt.pair_meta.get("dewarp_params"),
+                panel_obbs_px=pkt.panel_obbs_px,
+                panel_confs=pkt.panel_confs,
+                camera_model=camera_model,
+                rgb_path=pkt.pair_meta.get("rgb_path"),
+            )
+            for pkt in ordered
+        ]
+
+    def _collect_packet_fault_observations(
+        self,
+        pkt: _InferredPairPacket,
+        fr: Any,
+        aligner: DualSensorAligner,
+        *,
+        campaign_id: str,
+        plant_code: str,
+        irradiance_wm2: float,
+        ambient_c: float,
+    ) -> List[RawFaultObservation]:
+        m = pkt.pair_meta
+        pair_id = str(m["image_pair_id"])
+        rec_agl = float(m.get("recorded_agl_m", 31.0))
+        aligned_faults = aligner.align_faults_to_rgb_panels(
+            thermal_fault_boxes_px=pkt.fault_obbs_px,
+            thermal_fault_classes=pkt.fault_classes,
+            thermal_fault_confs=pkt.fault_confs,
+            rgb_panel_boxes_px=pkt.panel_obbs_px,
+            rgb_panel_confs=pkt.panel_confs.tolist(),
+            recorded_agl_m=rec_agl,
+            d_along_m=pkt.d_along_m,
+            options=FaultAlignmentOptions(
+                rgb_size=pkt.rgb_size,
+                dewarp_applied_in_camera=bool(m.get("dewarp_applied_in_camera", True)),
+                dewarp_params=m.get("dewarp_params"),
+            ),
+        )
+        _, h_t2r, _ = aligner.get_homography(recorded_agl_m=rec_agl, d_along_m=pkt.d_along_m)
+
+        det_list: List[ProjectedDetectionUTM] = []
+        det_aux: List[Tuple[Any, np.ndarray, Optional[np.ndarray]]] = []
+        for af in aligned_faults:
+            t_corners = np.asarray(af.thermal_corners_px, dtype=np.float64)
+            if (
+                af.is_matched
+                and af.matched_rgb_panel_idx is not None
+                and af.matched_rgb_panel_idx < len(fr.refined_panel_corners_utm)
+            ):
+                utm_corners = np.asarray(fr.refined_panel_corners_utm[af.matched_rgb_panel_idx], dtype=np.float64)
+                utm_center = tuple(float(v) for v in fr.refined_panel_centers_utm[af.matched_rgb_panel_idx])
+                rgb_corners = np.asarray(af.matched_rgb_panel_corners_px, dtype=np.float64)
+            else:
+                utm_corners = project_thermal_fault_to_utm(t_corners, h_t2r, fr.homography_px_to_utm)
+                utm_center = (float(utm_corners[:, 0].mean()), float(utm_corners[:, 1].mean()))
+                rgb_corners = np.asarray(af.projected_rgb_corners_px, dtype=np.float64)
+
+            det_list.append(
+                ProjectedDetectionUTM(
+                    det_idx=af.fault_index,
+                    corners_utm=utm_corners,
+                    centroid_utm=utm_center,
+                    confidence=af.fault_confidence,
+                    fault_class=af.fault_class_name,
+                    dist_to_image_center_px=af.dist_to_image_center_px,
+                )
+            )
+            det_aux.append((af, utm_corners, rgb_corners))
+
+        h_summary = self.hungarian_matcher.match_frame(
+            plant_code=plant_code,
+            detections=det_list,
+            frame_aisle_intrusion_rate=fr.aisle_intrusion_rate,
+            frame_qc_flag_pending=fr.qc_flag_pending,
+            irradiance_wm2=irradiance_wm2,
+            enforce_irradiance_qc=True,
+        )
+
+        observations: List[RawFaultObservation] = []
+        for (af, utm_corners, rgb_corners), hm in zip(det_aux, h_summary.matches):
+            t_corners = np.asarray(af.thermal_corners_px, dtype=np.float64)
+            t_max, t_med, dt_meas = extract_fault_temperatures_from_map(
+                temp_map_c=pkt.temp_map_c,
+                fault_corners_thermal_px=t_corners,
+                all_fault_boxes_thermal_px=pkt.fault_obbs_px,
+                ambient_fallback_c=ambient_c,
+            )
+            observations.append(
+                RawFaultObservation(
+                    campaign_id=campaign_id,
+                    image_pair_id=pair_id,
+                    strip_sequence_idx=int(m.get("strip_sequence_idx", 0)),
+                    fault_class=af.fault_class_name,
+                    confidence=float(af.fault_confidence),
+                    temp_max_c=t_max,
+                    temp_median_ref_c=t_med,
+                    temp_delta_measured_c=dt_meas,
+                    dist_to_image_center_px=float(af.dist_to_image_center_px),
+                    bbox_thermal_px=bbox_dict_from_corners(t_corners),
+                    projected_centroid_utm=(float(utm_corners[:, 0].mean()), float(utm_corners[:, 1].mean())),
+                    projected_corners_utm=utm_corners,
+                    module_id=hm.module_id,
+                    mvt_id=hm.mvt_id,
+                    spatial_iou=float(hm.spatial_iou),
+                    centroid_error_cm=float(hm.centroid_error_cm),
+                    hungarian_margin=float(hm.hungarian_margin),
+                    anchoring_mode=fr.anchoring_mode,
+                    frame_qc_status=hm.qc_status,
+                    frame_qc_reasons=list(hm.qc_reasons),
+                    frame_aisle_intrusion_rate=float(fr.aisle_intrusion_rate),
+                    rgb_corners_px=rgb_corners,
+                    thermal_corners_px=t_corners,
+                    rgb_path=m.get("rgb_path"),
+                    thermal_path=m.get("thermal_path"),
+                    irradiance_wm2=irradiance_wm2,
+                )
+            )
+        return observations
+
+    def _build_preloaded_crop_images(
+        self, ordered: Sequence[_InferredPairPacket]
+    ) -> Dict[str, Optional[np.ndarray]]:
+        preloaded_images: Dict[str, Optional[np.ndarray]] = {}
+        if self.crop_output_dir is None or self.max_cached_fault_frames <= 0:
+            return preloaded_images
+        cached_frames = 0
+        for pkt in ordered:
+            if len(pkt.fault_obbs_px) == 0:
+                continue
+            if cached_frames >= self.max_cached_fault_frames:
+                break
+            m = pkt.pair_meta
+            if pkt.rgb_img is not None and m.get("rgb_path"):
+                preloaded_images[str(Path(str(m["rgb_path"])))] = pkt.rgb_img
+            if pkt.thermal_img is not None and m.get("thermal_path"):
+                preloaded_images[str(Path(str(m["thermal_path"])))] = pkt.thermal_img
+            cached_frames += 1
+        return preloaded_images
 
     def _run_stage3_mapping_and_aggregation(
         self,
@@ -766,29 +936,7 @@ class RealAIStripPipeline:
         ambient_c = float(env_params.get("ambient_temp_c", 32.0))
 
         ordered = sorted(inferred_packets, key=lambda p: int(p.pair_meta.get("strip_sequence_idx", 0)))
-        strip_frames: List[StripFrameInput] = []
-        for pkt in ordered:
-            m = pkt.pair_meta
-            strip_frames.append(
-                StripFrameInput(
-                    image_pair_id=str(m["image_pair_id"]),
-                    strip_sequence_idx=int(m.get("strip_sequence_idx", 0)),
-                    rgb_size=pkt.rgb_size,
-                    gps_x_utm=float(m["gps_x_utm"]),
-                    gps_y_utm=float(m["gps_y_utm"]),
-                    recorded_agl_m=float(m.get("recorded_agl_m", 31.0)),
-                    gimbal_yaw=float(m.get("gimbal_yaw", 0.0)),
-                    gimbal_pitch=float(m.get("gimbal_pitch", -90.0)),
-                    lrf_target_distance_m=m.get("lrf_target_distance_m"),
-                    rtk_fix_flag=int(m.get("rtk_fix_flag", 50)),
-                    dewarp_applied_in_camera=bool(m.get("dewarp_applied_in_camera", True)),
-                    dewarp_params=m.get("dewarp_params"),
-                    panel_obbs_px=pkt.panel_obbs_px,
-                    panel_confs=pkt.panel_confs,
-                    camera_model=camera_model,
-                    rgb_path=m.get("rgb_path"),
-                )
-            )
+        strip_frames = self._build_strip_frame_inputs(ordered, camera_model)
 
         # Chiếu toàn dải bay bằng Quy trình 3 Bước Đầu việc 4.2
         strip_proj = self.strip_projector.project_strip(
@@ -803,126 +951,22 @@ class RealAIStripPipeline:
         for pkt in ordered:
             if len(pkt.fault_obbs_px) == 0:
                 continue
-            m = pkt.pair_meta
-            pair_id = str(m["image_pair_id"])
-            fr = frame_res_by_id.get(pair_id)
+            fr = frame_res_by_id.get(str(pkt.pair_meta["image_pair_id"]))
             if fr is None:
                 continue
-
-            rec_agl = float(m.get("recorded_agl_m", 31.0))
-            aligned_faults = aligner.align_faults_to_rgb_panels(
-                thermal_fault_boxes_px=pkt.fault_obbs_px,
-                thermal_fault_classes=pkt.fault_classes,
-                thermal_fault_confs=pkt.fault_confs,
-                rgb_panel_boxes_px=pkt.panel_obbs_px,
-                rgb_panel_confs=pkt.panel_confs.tolist(),
-                recorded_agl_m=rec_agl,
-                d_along_m=pkt.d_along_m,
-                options=FaultAlignmentOptions(
-                    rgb_size=pkt.rgb_size,
-                    dewarp_applied_in_camera=bool(m.get("dewarp_applied_in_camera", True)),
-                    dewarp_params=m.get("dewarp_params"),
-                ),
+            raw_observations.extend(
+                self._collect_packet_fault_observations(
+                    pkt,
+                    fr,
+                    aligner,
+                    campaign_id=campaign_id,
+                    plant_code=plant_code,
+                    irradiance_wm2=irradiance_wm2,
+                    ambient_c=ambient_c,
+                )
             )
 
-            _, h_t2r, _ = aligner.get_homography(recorded_agl_m=rec_agl, d_along_m=pkt.d_along_m)
-
-            # Xây dựng danh sách phát hiện lỗi đã chiếu sang UTM EPSG:32649 cho Hungarian Matching
-            det_list: List[ProjectedDetectionUTM] = []
-            det_aux: List[Tuple[Any, np.ndarray, Optional[np.ndarray]]] = []
-
-            for af in aligned_faults:
-                t_corners = np.asarray(af.thermal_corners_px, dtype=np.float64)
-                rgb_corners: Optional[np.ndarray] = None
-
-                if (
-                    af.is_matched
-                    and af.matched_rgb_panel_idx is not None
-                    and af.matched_rgb_panel_idx < len(fr.refined_panel_corners_utm)
-                ):
-                    utm_corners = np.asarray(fr.refined_panel_corners_utm[af.matched_rgb_panel_idx], dtype=np.float64)
-                    utm_center = tuple(float(v) for v in fr.refined_panel_centers_utm[af.matched_rgb_panel_idx])
-                    rgb_corners = np.asarray(af.matched_rgb_panel_corners_px, dtype=np.float64)
-                else:
-                    utm_corners = project_thermal_fault_to_utm(t_corners, h_t2r, fr.homography_px_to_utm)
-                    utm_center = (float(utm_corners[:, 0].mean()), float(utm_corners[:, 1].mean()))
-                    rgb_corners = np.asarray(af.projected_rgb_corners_px, dtype=np.float64)
-
-                det_list.append(
-                    ProjectedDetectionUTM(
-                        det_idx=af.fault_index,
-                        corners_utm=utm_corners,
-                        centroid_utm=utm_center,
-                        confidence=af.fault_confidence,
-                        fault_class=af.fault_class_name,
-                        dist_to_image_center_px=af.dist_to_image_center_px,
-                    )
-                )
-                det_aux.append((af, utm_corners, rgb_corners))
-
-            h_summary = self.hungarian_matcher.match_frame(
-                plant_code=plant_code,
-                detections=det_list,
-                frame_aisle_intrusion_rate=fr.aisle_intrusion_rate,
-                frame_qc_flag_pending=fr.qc_flag_pending,
-                irradiance_wm2=irradiance_wm2,
-                enforce_irradiance_qc=True,
-            )
-
-            for (af, utm_corners, rgb_corners), hm in zip(det_aux, h_summary.matches):
-                t_corners = np.asarray(af.thermal_corners_px, dtype=np.float64)
-                t_max, t_med, dt_meas = extract_fault_temperatures_from_map(
-                    temp_map_c=pkt.temp_map_c,
-                    fault_corners_thermal_px=t_corners,
-                    all_fault_boxes_thermal_px=pkt.fault_obbs_px,
-                    ambient_fallback_c=ambient_c,
-                )
-                raw_observations.append(
-                    RawFaultObservation(
-                        campaign_id=campaign_id,
-                        image_pair_id=pair_id,
-                        strip_sequence_idx=int(m.get("strip_sequence_idx", 0)),
-                        fault_class=af.fault_class_name,
-                        confidence=float(af.fault_confidence),
-                        temp_max_c=t_max,
-                        temp_median_ref_c=t_med,
-                        temp_delta_measured_c=dt_meas,
-                        dist_to_image_center_px=float(af.dist_to_image_center_px),
-                        bbox_thermal_px=bbox_dict_from_corners(t_corners),
-                        projected_centroid_utm=(float(utm_corners[:, 0].mean()), float(utm_corners[:, 1].mean())),
-                        projected_corners_utm=utm_corners,
-                        module_id=hm.module_id,
-                        mvt_id=hm.mvt_id,
-                        spatial_iou=float(hm.spatial_iou),
-                        centroid_error_cm=float(hm.centroid_error_cm),
-                        hungarian_margin=float(hm.hungarian_margin),
-                        anchoring_mode=fr.anchoring_mode,
-                        frame_qc_status=hm.qc_status,
-                        frame_qc_reasons=list(hm.qc_reasons),
-                        frame_aisle_intrusion_rate=float(fr.aisle_intrusion_rate),
-                        rgb_corners_px=rgb_corners,
-                        thermal_corners_px=t_corners,
-                        rgb_path=m.get("rgb_path"),
-                        thermal_path=m.get("thermal_path"),
-                        irradiance_wm2=irradiance_wm2,
-                    )
-                )
-
-        preloaded_images: Dict[str, Optional[np.ndarray]] = {}
-        if self.crop_output_dir is not None and self.max_cached_fault_frames > 0:
-            cached_frames = 0
-            for pkt in ordered:
-                if len(pkt.fault_obbs_px) == 0:
-                    continue
-                if cached_frames >= self.max_cached_fault_frames:
-                    break
-                m = pkt.pair_meta
-                if pkt.rgb_img is not None and m.get("rgb_path"):
-                    preloaded_images[str(Path(str(m["rgb_path"])))] = pkt.rgb_img
-                if pkt.thermal_img is not None and m.get("thermal_path"):
-                    preloaded_images[str(Path(str(m["thermal_path"])))] = pkt.thermal_img
-                cached_frames += 1
-
+        preloaded_images = self._build_preloaded_crop_images(ordered)
         try:
             agg_summary = self.multiview_agg.aggregate(
                 observations=raw_observations,
@@ -1057,14 +1101,13 @@ def _get_or_init_real_ai_pipeline() -> RealAIStripPipeline:
 
     weights_dir = Path(os.environ.get("SOLARGIS_WEIGHTS_DIR", str(_REPO_ROOT / "data" / "artifacts" / "weights" / "module2")))
     use_onnx_env = os.environ.get("USE_ONNX_RUNTIME", "1").lower() in ("1", "true", "yes")
-    ext = ".onnx" if use_onnx_env else ".pt"
+    ext = ONNX_EXT if use_onnx_env else PT_EXT
+    alt_ext = PT_EXT if ext == ONNX_EXT else ONNX_EXT
     ai2a_path = Path(os.environ.get("AI2A_WEIGHTS_PATH", str(weights_dir / f"ai2a_rgb_panel_yolo11s_obb_best{ext}")))
     ai2b_path = Path(os.environ.get("AI2B_WEIGHTS_PATH", str(weights_dir / f"ai2b_thermal_4class_yolo11s_obb_best{ext}")))
     if not ai2a_path.exists():
-        alt_ext = ".pt" if ext == ".onnx" else ".onnx"
         ai2a_path = weights_dir / f"ai2a_rgb_panel_yolo11s_obb_best{alt_ext}"
     if not ai2b_path.exists():
-        alt_ext = ".pt" if ext == ".onnx" else ".onnx"
         ai2b_path = weights_dir / f"ai2b_thermal_4class_yolo11s_obb_best{alt_ext}"
 
     align_dir = _REPO_ROOT / "data" / "artifacts" / "task3_2_dual_sensor_align"
@@ -1229,7 +1272,154 @@ def _mock_detect_faults_for_strip(
     return updated_modules
 
 
-def process_strip_job(conn: psycopg.Connection, job: Dict[str, Any]) -> Dict[str, Any]:
+AISLE_INTRUSION_WARNING_THRESHOLD = 0.08
+
+
+def build_strip_qc_diagnostics(
+    n_raw_observations: int,
+    n_matched_raw: int,
+    mean_aisle_intrusion_rate: Optional[float],
+    aisle_threshold: float = AISLE_INTRUSION_WARNING_THRESHOLD,
+) -> Dict[str, Any]:
+    """
+    Tổng hợp chỉ số QC dải bay (không phá ERD 7 bảng) để ngăn trường hợp
+    nhà máy có `0` bản ghi lỗi ghép được (như TT12_39M: 1 quan sát ngoài lưới CAD,
+    Aisle-Intrusion = 11,63% > 8%) biến mất im lặng trên giao diện O&M.
+    """
+    unmatched_count = max(0, int(n_raw_observations) - int(n_matched_raw))
+    rate_val: Optional[float] = None
+    if mean_aisle_intrusion_rate is not None and np.isfinite(float(mean_aisle_intrusion_rate)):
+        rate_val = round(float(mean_aisle_intrusion_rate), 4)
+    aisle_warning = bool(rate_val is not None and rate_val > float(aisle_threshold))
+
+    warning_msg: Optional[str] = None
+    if aisle_warning and unmatched_count > 0:
+        warning_msg = (
+            f"Cảnh báo QC dải bay: Aisle-Intrusion={rate_val * 100.0:.1f}% (>8%) và "
+            f"{unmatched_count} quan sát ngoài lưới CAD không ghép được — "
+            f"Cần bay thấp hơn (31–35m) hoặc bổ sung đa giác CAD .gpkg khu vực này."
+        )
+    elif aisle_warning:
+        warning_msg = (
+            f"Cảnh báo QC dải bay: Aisle-Intrusion={rate_val * 100.0:.1f}% (>8%) — "
+            f"Độ lệch chiếu vượt ngưỡng, cần bay thấp hơn (31–35m) hoặc kiểm tra lưới CAD khu vực này."
+        )
+    elif unmatched_count > 0 and int(n_matched_raw) == 0:
+        warning_msg = (
+            f"Cảnh báo QC dải bay: {unmatched_count} quan sát bất thường nhiệt nằm ngoài lưới CAD "
+            f"(0 log ghép được) — Cần bay thấp hơn hoặc bổ sung đa giác CAD .gpkg khu vực này."
+        )
+
+    return {
+        "unmatched_observations_count": unmatched_count,
+        "mean_aisle_intrusion_rate": rate_val,
+        "aisle_intrusion_warning": aisle_warning,
+        "strip_qc_warning": warning_msg,
+    }
+
+
+def _mark_campaign_processing_ai(conn: psycopg.Connection, campaign_id: str) -> None:
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            UPDATE flight_campaigns
+            SET status = 'PROCESSING_AI'
+            WHERE id = %s AND status IN ('PENDING', 'UPLOADED', 'PROCESSING')
+            """,
+            (campaign_id,),
+        )
+    conn.commit()
+
+
+def _mark_campaign_failed(db_pool, campaign_id: str) -> None:
+    if not campaign_id:
+        return
+    try:
+        with _acquire_db_connection(db_pool, DATABASE_URL) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    UPDATE flight_campaigns
+                    SET status = 'FAILED'
+                    WHERE id = %s AND status NOT IN ('COMPLETED', 'FAILED')
+                    """,
+                    (campaign_id,),
+                )
+            conn.commit()
+    except Exception as db_exc:
+        logger.warning("Không thể cập nhật status='FAILED' cho campaign_id=%s: %s", campaign_id, db_exc)
+
+
+def _run_with_db_conn(conn: Optional[psycopg.Connection], db_pool, fn):
+    if conn is not None:
+        return fn(conn)
+    with _acquire_db_connection(db_pool, DATABASE_URL) as short_conn:
+        return fn(short_conn)
+
+
+def _commit_real_ai_strip_results(
+    active_conn: psycopg.Connection,
+    agg_summary: MultiViewAggregationSummary,
+    campaign_id: str,
+    is_final_strip: bool,
+):
+    upd_mods, latest_flag = upsert_aggregated_faults_to_postgis(
+        conn=active_conn,
+        records=agg_summary.records,
+        replace_observation_count=False,
+        commit=True,
+        campaign_id=campaign_id,
+    )
+    if is_final_strip:
+        with active_conn.cursor() as cur:
+            cur.execute(
+                "UPDATE flight_campaigns SET status = 'COMPLETED' WHERE id = %s",
+                (campaign_id,),
+            )
+        active_conn.commit()
+        logger.info("Hoàn tất chiến dịch %s (trigger PostGIS đã tự động đối soát toàn trạm).", campaign_id)
+    return upd_mods, latest_flag
+
+
+def _run_mock_strip_job(active_conn: psycopg.Connection, job: Dict[str, Any], campaign_id: str):
+    upd_mods = _mock_detect_faults_for_strip(active_conn, job)
+    latest_flag = True
+    with active_conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT (
+                c.status NOT IN ('PENDING', 'FAILED')
+                AND c.id = (
+                    SELECT fc.id
+                    FROM flight_campaigns fc
+                    WHERE fc.plant_id = c.plant_id
+                      AND fc.status NOT IN ('PENDING', 'FAILED')
+                      AND (
+                          fc.status = 'COMPLETED'
+                          OR EXISTS (
+                              SELECT 1 FROM module_inspection_logs l2 WHERE l2.campaign_id = fc.id
+                          )
+                      )
+                    ORDER BY fc.flight_date DESC, fc.created_at DESC
+                    LIMIT 1
+                )
+            )
+            FROM flight_campaigns c
+            WHERE c.id = %s
+            """,
+            (campaign_id,),
+        )
+        row = cur.fetchone()
+        if row is not None and row[0] is not None:
+            latest_flag = bool(row[0])
+    return upd_mods, latest_flag
+
+
+def process_strip_job(
+    conn: Optional[psycopg.Connection],
+    job: Dict[str, Any],
+    db_pool=None,
+) -> Dict[str, Any]:
     """
     Điểm móc (Hook) xử lý 1 dải bay (`strip_id`):
       - `WORKER_MODE=MOCK`: Luồng kiểm thử Mock 10 cặp ảnh mẫu.
@@ -1254,25 +1444,25 @@ def process_strip_job(conn: psycopg.Connection, job: Dict[str, Any]) -> Dict[str
         WORKER_MODE,
     )
 
-    is_latest = True
-    if WORKER_MODE == "REAL_AI":
+    qc_diag = build_strip_qc_diagnostics(
+        n_raw_observations=0,
+        n_matched_raw=0,
+        mean_aisle_intrusion_rate=0.0,
+    )
+    if WORKER_MODE in ("REAL_AI", "REAL"):
+        _run_with_db_conn(conn, db_pool, lambda c: _mark_campaign_processing_ai(c, campaign_id))
         pipeline = _get_or_init_real_ai_pipeline()
         agg_summary, diag = pipeline.run_strip_pipelined(job)
-        updated_modules, is_latest = upsert_aggregated_faults_to_postgis(
-            conn=conn,
-            records=agg_summary.records,
-            replace_observation_count=False,
-            commit=True,
+        qc_diag = build_strip_qc_diagnostics(
+            n_raw_observations=agg_summary.n_raw_observations,
+            n_matched_raw=agg_summary.n_matched_raw,
+            mean_aisle_intrusion_rate=diag.get("mean_aisle_intrusion_rate"),
         )
-        if is_final_strip:
-            reconciled = reconcile_latest_campaign_solar_modules(conn, campaign_id, commit=True)
-            with conn.cursor() as cur:
-                cur.execute(
-                    "UPDATE flight_campaigns SET status = 'COMPLETED' WHERE id = %s",
-                    (campaign_id,),
-                )
-            conn.commit()
-            logger.info("Hoàn tất chiến dịch %s | đối soát reset %d tấm lành về NORMAL/CoA 1.", campaign_id, reconciled)
+        updated_modules, is_latest = _run_with_db_conn(
+            conn,
+            db_pool,
+            lambda c: _commit_real_ai_strip_results(c, agg_summary, campaign_id, is_final_strip),
+        )
         logger.info(
             "REAL_AI strip_id=%s | raw=%d -> agg=%d (dedup=%.1f%%, auto=%d, pending_qc=%d, conflicts=%d) | mode=%s",
             strip_id,
@@ -1285,19 +1475,9 @@ def process_strip_job(conn: psycopg.Connection, job: Dict[str, Any]) -> Dict[str
             diag.get("anchoring_mode"),
         )
     else:
-        updated_modules = _mock_detect_faults_for_strip(conn, job)
-        with conn.cursor() as cur:
-            cur.execute(
-                """
-                SELECT (c.flight_date = (SELECT MAX(flight_date) FROM flight_campaigns WHERE plant_id = c.plant_id))
-                FROM flight_campaigns c
-                WHERE c.id = %s
-                """,
-                (campaign_id,),
-            )
-            row = cur.fetchone()
-            if row is not None and row[0] is not None:
-                is_latest = bool(row[0])
+        updated_modules, is_latest = _run_with_db_conn(
+            conn, db_pool, lambda c: _run_mock_strip_job(c, job, campaign_id)
+        )
 
     elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
     logger.info(
@@ -1320,7 +1500,34 @@ def process_strip_job(conn: psycopg.Connection, job: Dict[str, Any]) -> Dict[str
             "total_pairs": total_pairs,
         },
         "updated_modules": updated_modules,
+        "unmatched_observations_count": qc_diag["unmatched_observations_count"],
+        "mean_aisle_intrusion_rate": qc_diag["mean_aisle_intrusion_rate"],
+        "aisle_intrusion_warning": qc_diag["aisle_intrusion_warning"],
+        "strip_qc_warning": qc_diag["strip_qc_warning"],
     }
+
+
+def _handle_strip_job_exception(
+    r_client: redis.Redis,
+    db_pool,
+    job: Any,
+    exc: Exception,
+) -> None:
+    if not (isinstance(job, dict) and job.get("campaign_id")):
+        return
+    _mark_campaign_failed(db_pool, str(job["campaign_id"]))
+    try:
+        fail_evt = {
+            "event_type": "STRIP_FAILED",
+            "campaign_id": str(job["campaign_id"]),
+            "plant_id": job.get("plant_id"),
+            "strip_id": str(job.get("strip_id", "STRIP_UNKNOWN")),
+            "error": str(exc)[:300],
+            "published_at_unix_ms": round(time.time() * 1000.0, 3),
+        }
+        r_client.publish(PUBSUB_CAMPAIGN_EVENTS, json.dumps(fail_evt, ensure_ascii=False))
+    except Exception:
+        pass
 
 
 def main():
@@ -1345,6 +1552,7 @@ def main():
 
     try:
         while _running:
+            job = None
             try:
                 item = r_client.blpop(QUEUE_STRIP_JOBS, timeout=3)
                 if item is None:
@@ -1352,8 +1560,7 @@ def main():
                 _queue_name, raw_payload = item
                 job = json.loads(raw_payload)
 
-                with _acquire_db_connection(db_pool, DATABASE_URL) as conn:
-                    event_payload = process_strip_job(conn, job)
+                event_payload = process_strip_job(None, job, db_pool=db_pool)
 
                 event_payload["published_at_unix_ms"] = round(time.time() * 1000.0, 3)
                 r_client.publish(PUBSUB_CAMPAIGN_EVENTS, json.dumps(event_payload, ensure_ascii=False))
@@ -1363,6 +1570,7 @@ def main():
                 time.sleep(3)
             except Exception as exc:
                 logger.exception("Lỗi khi xử lý job dải bay: %s", exc)
+                _handle_strip_job_exception(r_client, db_pool, job, exc)
                 time.sleep(1)
     finally:
         if db_pool is not None:

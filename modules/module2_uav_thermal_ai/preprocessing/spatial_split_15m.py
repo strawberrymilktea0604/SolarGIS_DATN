@@ -211,21 +211,9 @@ def compute_camera_ground_footprint(
     else:
         sensor_w_mm, sensor_h_mm, focal_mm = 6.17, 4.63, 4.50
 
-    ground_w_m = agl_m * (sensor_w_mm / focal_mm)
-    ground_h_m = agl_m * (sensor_h_mm / focal_mm)
+    from spatial_grid_index.geometry_utils import compute_utm_footprint_corners
 
-    hw, hh = ground_w_m / 2.0, ground_h_m / 2.0
-    local_corners = np.array(
-        [[-hw, hh], [hw, hh], [hw, -hh], [-hw, -hh]], dtype=np.float64
-    )
-
-    # Quy đổi góc GimbalYawDegree (0° = Bắc, chiều kim đồng hồ) sang góc toán học UTM
-    theta_rad = math.radians(-yaw_deg)
-    cos_t, sin_t = math.cos(theta_rad), math.sin(theta_rad)
-    rot_mat = np.array([[cos_t, -sin_t], [sin_t, cos_t]], dtype=np.float64)
-
-    utm_corners = (local_corners @ rot_mat.T) + np.array([x_utm, y_utm], dtype=np.float64)
-    return utm_corners, ground_w_m, ground_h_m
+    return compute_utm_footprint_corners(x_utm, y_utm, agl_m, yaw_deg, sensor_w_mm, sensor_h_mm, focal_mm)
 
 
 def infer_plant_and_strip_group(lbl_filename: str) -> Tuple[str, str]:

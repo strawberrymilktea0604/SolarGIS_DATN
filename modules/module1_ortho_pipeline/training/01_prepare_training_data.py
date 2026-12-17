@@ -47,36 +47,7 @@ def read_obb_and_meta(
     return items
 
 
-def is_box_on_valid_pixels(img: np.ndarray, pts_px: np.ndarray) -> bool:
-    """Đảm bảo hộp GT sau biến dạng không rơi vào vùng đen NoData."""
-    h, w = img.shape[:2]
-    xs = np.clip(pts_px[:, 0], 0.0, float(w - 1))
-    ys = np.clip(pts_px[:, 1], 0.0, float(h - 1))
-
-    cx = int(round(float(xs.mean())))
-    cy = int(round(float(ys.mean())))
-    c_patch = img[max(0, cy - 1) : min(h, cy + 2), max(0, cx - 1) : min(w, cx + 2)]
-    if c_patch.size == 0 or float(c_patch.astype(np.int32).sum(axis=2).max()) <= 30.0:
-        return False
-
-    x0 = max(0, int(np.floor(xs.min())))
-    x1 = min(w, int(np.ceil(xs.max())) + 1)
-    y0 = max(0, int(np.floor(ys.min())))
-    y1 = min(h, int(np.ceil(ys.max())) + 1)
-    if (x1 - x0) < 6 or (y1 - y0) < 6:
-        return False
-
-    sub_mask = np.zeros((y1 - y0, x1 - x0), dtype=np.uint8)
-    local_pts = np.column_stack([xs - x0, ys - y0]).round().astype(np.int32)
-    cv2.fillPoly(sub_mask, [local_pts], 1)
-    pix = img[y0:y1, x0:x1][sub_mask == 1]
-    if len(pix) < 16:
-        return False
-
-    black_ratio = float((pix.astype(np.int32).sum(axis=1) <= 25).mean())
-    if black_ratio > 0.20 or float(pix.mean()) < 15.0:
-        return False
-    return True
+from spatial_grid_index.geometry_utils import is_box_on_valid_pixels
 
 
 def write_obb_and_meta(

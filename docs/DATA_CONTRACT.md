@@ -2,8 +2,8 @@
 
 - **Dự án:** Hệ thống Bản sao số (Digital Twin) & AI Đa luồng Giám sát Nhà máy Điện mặt trời từ Dữ liệu UAV
 - **Kho mã nguồn:** `solargis-digital-twin-rust`
-- **Phiên bản:** `V6.1 (Locked Freeze - Production-Ready)`
-- **Ngày hiệu lực:** `16/11/2026`
+- **Phiên bản:** `V6.3 (Synced Pre-M2 & IEC TS 62446-3 Clause 7.4 Hardened)`
+- **Ngày hiệu lực:** `17/12/2026`
 - **Thành viên ký kết:** Thành viên 1 (Module 1 – 33%) | Thành viên 2 (Module 2 – 33%) | Thành viên 3 (Module 3 – 34%)
 
 ---
@@ -33,19 +33,26 @@ Mọi module trong hệ thống (Python AI 1, Python AI 2, Rust Axum Backend, Po
   - Dùng làm **top-level Feature ID** trong `ST_AsMVT(..., 'mvt_id')` và `map.setFeatureState({ id: mvt_id })`.
   - **Tuyệt đối không** dùng `promoteId: "module_id"` trên MapLibre GL JS để tránh nghẽn bộ nhớ WebGL và lỗi ép kiểu số nguyên.
 
-### 1.3. Bảng mã 4 lớp lỗi nhiệt & Phân hạng chuẩn IEC TS 62446-3:2017
+### 1.3. Bảng mã 4 lớp lỗi nhiệt & Sàng lọc Phân hạng Sơ bộ chuẩn IEC TS 62446-3:2017
 
-| `class_id` (YOLO-OBB) | `fault_class` (DB & JSON) | Thứ tự ưu tiên (`severity_rank`) | Quy tắc gán `iec_coa_class` chuẩn IEC TS 62446-3 | Gợi ý `om_priority` |
-| :---: | :--- | :---: | :--- | :---: |
-| *(Không hộp)* | `'NORMAL'` | `0` | **`1`** (*CoA 1: No thermal abnormality*) — Chỉ lưu ở `solar_modules` | — |
-| `0` | `'SingleHotSpot'` | `1` | **`3`** nếu $\Delta T_{\text{measured}} > 20.0^\circ\text{C}$; **`2`** nếu $\Delta T_{\text{measured}} \le 20.0^\circ\text{C}$ | `LOW` ($\le 10^\circ\text{C}$), `MEDIUM` ($10\text{–}20^\circ\text{C}$), `HIGH` ($> 20^\circ\text{C}$) |
-| `1` | `'MultiHotSpot'` | `2` | **`3`** nếu $\Delta T_{\text{measured}} > 20.0^\circ\text{C}$; **`2`** nếu $\Delta T_{\text{measured}} \le 20.0^\circ\text{C}$ | `MEDIUM` / `HIGH` |
-| `2` | `'Bypass'` | `3` | **`3`** (*CoA 3: Safety-relevant abnormality*) | `HIGH` |
-| `3` | `'ModuleOpenCircuit'` | `4` | **`3`** (*CoA 3: Safety-relevant abnormality*) | `HIGH` |
+> **Nguyên tắc phân hạng (`Preliminary CoA Screening`):** Kết quả phân hạng `iec_coa_class` (CoA 2 / CoA 3) do pipeline AI sinh ra là **Sàng lọc phân hạng CoA sơ bộ tự động** phục vụ ưu tiên O&M; quyết định nghiệm thu cuối cùng yêu cầu kỹ sư O&M xác nhận trên giao diện QC kèm điều kiện đo hiện trường.
 
-- **Công thức quy đổi chuẩn bức xạ $1000\text{ W/m}^2$:**
-  $$\Delta T_{\text{norm}} = \Delta T_{\text{measured}} \times \left(\frac{1000.0}{G_{\text{POA}}}\right)^{1.0}$$
-  *(Hệ thống hiển thị cảnh báo độ tin cậy trên giao diện nếu $G_{\text{POA}} < 600.0\text{ W/m}^2$).*
+| `class_id` (YOLO-OBB) | `fault_class` (DB & JSON) | Thứ tự ưu tiên (`severity_rank`) | Hệ số mũ $x$ (Điều 7.4 IEC) | Quy tắc gán `iec_coa_class` sơ bộ chuẩn IEC TS 62446-3 | Gợi ý `om_priority` |
+| :---: | :--- | :---: | :---: | :--- | :---: |
+| *(Không hộp)* | `'NORMAL'` | `0` | `1.0` | **`1`** (*CoA 1: No thermal abnormality*) — Chỉ lưu ở `solar_modules` | — |
+| `0` | `'SingleHotSpot'` | `1` | **`1.5`** *(cục bộ $\in [1.5, 1.8]$)* | **`3`** nếu $\Delta T_{\text{measured}} > 20.0^\circ\text{C}$; **`2`** nếu $\Delta T_{\text{measured}} \le 20.0^\circ\text{C}$ | `LOW` ($\le 10^\circ\text{C}$), `MEDIUM` ($10\text{–}20^\circ\text{C}$), `HIGH` ($> 20^\circ\text{C}$) |
+| `1` | `'MultiHotSpot'` | `2` | **`1.0`** *(diện rộng)* | **`3`** nếu $\Delta T_{\text{measured}} > 20.0^\circ\text{C}$; **`2`** nếu $\Delta T_{\text{measured}} \le 20.0^\circ\text{C}$ | `MEDIUM` / `HIGH` |
+| `2` | `'Bypass'` | `3` | **`1.0`** *(diện rộng)* | **`3`** (*Preliminary CoA 3: Safety-relevant abnormality*) | `HIGH` |
+| `3` | `'ModuleOpenCircuit'` | `4` | **`1.0`** *(diện rộng)* | **`3`** (*Preliminary CoA 3: Safety-relevant abnormality*) | `HIGH` |
+
+- **Công thức quy đổi chuẩn bức xạ $1000\text{ W/m}^2$ theo Điều 7.4 IEC TS 62446-3:2017:**
+  $$\Delta T_{\text{norm}} = \Delta T_{\text{measured}} \times \left(\frac{1000.0}{G_{\text{POA}}}\right)^{x}$$
+  trong đó $x = 1,5$ (thuộc khoảng $[1,5; 1,8]$) cho điểm nóng cục bộ (`SingleHotSpot`) và $x = 1,0$ cho bất thường diện rộng (`MultiHotSpot`, `Bypass`, `ModuleOpenCircuit`).
+- **Ngưỡng sàn nhiễu nhiệt & chất lượng đo:**
+  - Nếu $G_{\text{POA}} < 600,0\text{ W/m}^2$: gắn cờ cảnh báo `LOW_IRRADIANCE` và đẩy sang hàng đợi hậu kiểm `PENDING_QC`.
+  - Nếu có phát hiện lỗi nhưng $\Delta T_{\text{measured}} < 2,0^\circ\text{C}$: gắn cờ `LOW_DELTA_T` và đẩy sang `PENDING_QC` để tránh báo động giả.
+  - Ngưỡng độ phân giải nhiệt Phụ lục A.1 ($5 \times 5\text{ px/cell}$ trên cell chuẩn $15,6\text{ cm}$): tách rõ mức `CELL_LEVEL` ($\text{GSD}_{\text{thermal}} \le 3,12\text{ cm/px}$) và `SCREENING_LEVEL` ($\text{GSD}_{\text{thermal}} > 3,12\text{ cm/px}$).
+  - Hàm mất mát hồi quy hộp xoay OBB: `ProbIoU Loss` *(Llerena et al., WACV 2023 / arXiv:2106.06072)*.
 
 ---
 
@@ -175,8 +182,9 @@ class SpatialGridIndex:
 
 ### 4.1. Tên kênh Redis cố định
 - **Hàng đợi Pipeline AI 1 (Ortho Gap Recovery):** `queue:solargis:ortho_jobs` (`BLPOP`)
+- **Kênh sự kiện Pipeline AI 1 (Worker Ortho bắn $\rightarrow$ Rust Axum đẩy SSE / invalidate tile cache):** `pubsub:solargis:ortho_events` (`PUBLISH`)
 - **Hàng đợi Pipeline AI 2 (Theo từng Dải bay `strip_id` để chạy Strip Anchoring):** `queue:solargis:strip_inspection_jobs` (`BLPOP`)
-- **Kênh sự kiện thời gian thực (Worker bắn $\rightarrow$ Rust Axum đẩy SSE lên Web):** `pubsub:solargis:campaign_events` (`PUBLISH`)
+- **Kênh sự kiện thời gian thực Pipeline AI 2 (Worker bắn $\rightarrow$ Rust Axum đẩy SSE lên Web):** `pubsub:solargis:campaign_events` (`PUBLISH`)
 
 ### 4.2. JSON Schema Job đầu vào: `queue:solargis:strip_inspection_jobs`
 *(Lưu ý thiết kế quan trọng: Đẩy theo **từng dải bay `strip_id`** thay vì từng ảnh rời rạc để Worker của TV2 có đủ chuỗi ảnh liên tiếp `strip_sequence_idx` phục vụ `Bidirectional Strip Anchoring` và `Multi-View Deduplication`).*
@@ -272,6 +280,7 @@ Sau khi Python Worker UPSERT kết quả vào `module_inspection_logs` (kích ho
 
 CREATE EXTENSION IF NOT EXISTS postgis;
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
+CREATE EXTENSION IF NOT EXISTS pg_trgm;
 
 -- -----------------------------------------------------------------------------
 -- Bảng 1: Nhà máy điện mặt trời (solar_plants)
@@ -302,6 +311,7 @@ CREATE TABLE IF NOT EXISTS solar_blocks (
 );
 
 CREATE INDEX IF NOT EXISTS idx_solar_blocks_geom ON solar_blocks USING GIST (geom);
+CREATE INDEX IF NOT EXISTS idx_solar_blocks_code_trgm ON solar_blocks USING GIN (block_code gin_trgm_ops);
 
 -- -----------------------------------------------------------------------------
 -- Bảng 3: Dãy bàn pin (solar_strings)
@@ -322,6 +332,7 @@ CREATE TABLE IF NOT EXISTS solar_strings (
 );
 
 CREATE INDEX IF NOT EXISTS idx_solar_strings_geom ON solar_strings USING GIST (geom);
+CREATE INDEX IF NOT EXISTS idx_solar_strings_code_trgm ON solar_strings USING GIN (string_code gin_trgm_ops);
 
 -- -----------------------------------------------------------------------------
 -- Bảng 4: Tấm pin mặt trời - Master Digital Twin Inventory (solar_modules)
@@ -342,12 +353,15 @@ CREATE TABLE IF NOT EXISTS solar_modules (
     current_coa_class SMALLINT NOT NULL DEFAULT 1
         CHECK (current_coa_class IN (1, 2, 3)),
     centroid_geom GEOMETRY(Point, 32649) NOT NULL,
-    geom GEOMETRY(Polygon, 32649) NOT NULL
+    geom GEOMETRY(Polygon, 32649) NOT NULL,
+    geom_3857 GEOMETRY(Polygon, 3857)
 );
 
 CREATE INDEX IF NOT EXISTS idx_solar_modules_geom ON solar_modules USING GIST (geom);
+CREATE INDEX IF NOT EXISTS idx_solar_modules_geom_3857 ON solar_modules USING GIST (geom_3857);
 CREATE INDEX IF NOT EXISTS idx_solar_modules_centroid ON solar_modules USING GIST (centroid_geom);
 CREATE INDEX IF NOT EXISTS idx_solar_modules_plant_mvt ON solar_modules (plant_id, mvt_id);
+CREATE INDEX IF NOT EXISTS idx_solar_modules_id_trgm ON solar_modules USING GIN (module_id gin_trgm_ops);
 
 -- -----------------------------------------------------------------------------
 -- Bảng 5: Chiến dịch / Đợt bay kiểm tra UAV (flight_campaigns)
@@ -442,11 +456,25 @@ CREATE INDEX IF NOT EXISTS idx_inspection_logs_campaign_module ON module_inspect
 CREATE INDEX IF NOT EXISTS idx_inspection_logs_qc_status ON module_inspection_logs (campaign_id, qc_status);
 ```
 
-### 5.2. Trigger Đồng bộ Sức khỏe Tấm pin An toàn `INSERT / UPDATE / DELETE` (Bản vá kỹ thuật #3)
-Xử lý trọn vẹn cả 3 thao tác `INSERT`, `UPDATE` (kể cả khi kỹ sư QC sửa mã `OLD.module_id` sang tấm pin bên cạnh `NEW.module_id` hoặc bác bỏ lỗi giả `QC_REJECTED`) và `DELETE` (tự động trả tấm pin về `'NORMAL'` / CoA 1 nếu không còn lỗi nào khác trong đợt bay mới nhất):
+### 5.2. Trigger Đồng bộ Sức khỏe Tấm pin An toàn `INSERT / UPDATE / DELETE` & `geom_3857` (Đồng bộ `infra/postgres/init/02_triggers.sql` sau Hardening 6.0)
+Xử lý trọn vẹn cả 3 thao tác `INSERT`, `UPDATE` (kể cả khi kỹ sư QC sửa mã `OLD.module_id` sang tấm pin bên cạnh `NEW.module_id` hoặc bác bỏ lỗi giả `QC_REJECTED`) và `DELETE` (kể cả khi xóa trực tiếp dòng cha trong `flight_campaigns` qua `ON DELETE CASCADE` bằng `trg_reconcile_plant_after_campaign_delete`), đồng thời bỏ qua các đợt `'PENDING'`/`'FAILED'` rỗng khi xét đợt bay hợp lệ mới nhất và tự động đồng bộ cột `geom_3857` (`trg_sync_solar_module_geom_3857`):
 
 ```sql
--- Hàm con tính lại trạng thái sức khỏe cho 1 tấm pin cụ thể tại đợt bay mới nhất
+-- 1. Tự động đồng bộ cột geom_3857 mỗi khi chèn/cập nhật polygon tấm pin (EPSG:32649)
+CREATE OR REPLACE FUNCTION fn_sync_solar_module_geom_3857()
+RETURNS TRIGGER AS $$
+BEGIN
+    NEW.geom_3857 := CASE WHEN NEW.geom IS NOT NULL THEN ST_Transform(NEW.geom, 3857) ELSE NULL END;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS trg_sync_solar_module_geom_3857 ON solar_modules;
+CREATE TRIGGER trg_sync_solar_module_geom_3857
+BEFORE INSERT OR UPDATE OF geom ON solar_modules
+FOR EACH ROW EXECUTE FUNCTION fn_sync_solar_module_geom_3857();
+
+-- 2. Hàm con tính lại trạng thái sức khỏe cho 1 tấm pin tại đợt bay hợp lệ mới nhất (bỏ qua PENDING/FAILED/rỗng)
 CREATE OR REPLACE FUNCTION fn_recompute_single_module_health(
     p_campaign_id UUID,
     p_module_id VARCHAR
@@ -454,8 +482,9 @@ CREATE OR REPLACE FUNCTION fn_recompute_single_module_health(
 DECLARE
     v_plant_id INT;
     v_camp_date TIMESTAMPTZ;
-    v_max_date TIMESTAMPTZ;
-    v_top_fault VARCHAR;
+    v_latest_cid UUID;
+    v_latest_date TIMESTAMPTZ;
+    v_top_fault TEXT;
     v_top_coa SMALLINT;
 BEGIN
     IF p_module_id IS NULL THEN
@@ -465,71 +494,73 @@ BEGIN
     SELECT plant_id, flight_date INTO v_plant_id, v_camp_date
     FROM flight_campaigns WHERE id = p_campaign_id;
 
-    SELECT MAX(flight_date) INTO v_max_date
-    FROM flight_campaigns WHERE plant_id = v_plant_id;
+    -- Fallback khi row flight_campaigns đã bị xóa bởi ON DELETE CASCADE
+    IF v_plant_id IS NULL THEN
+        SELECT plant_id INTO v_plant_id FROM solar_modules WHERE module_id = p_module_id;
+    END IF;
+    IF v_plant_id IS NULL THEN
+        RETURN;
+    END IF;
 
-    -- Chỉ cập nhật bảng gốc solar_modules nếu sự kiện thuộc đợt bay mới nhất của nhà máy
-    IF v_camp_date = v_max_date THEN
-        SELECT fault_class, iec_coa_class INTO v_top_fault, v_top_coa
-        FROM module_inspection_logs
-        WHERE campaign_id = p_campaign_id
-          AND module_id = p_module_id
-          AND qc_status <> 'QC_REJECTED'
-        ORDER BY iec_coa_class DESC,
-                 CASE fault_class
-                     WHEN 'ModuleOpenCircuit' THEN 4
-                     WHEN 'Bypass' THEN 3
-                     WHEN 'MultiHotSpot' THEN 2
-                     ELSE 1
-                 END DESC,
-                 temp_delta_measured_c DESC
-        LIMIT 1;
+    SELECT fc.id, fc.flight_date INTO v_latest_cid, v_latest_date
+    FROM flight_campaigns fc
+    WHERE fc.plant_id = v_plant_id
+      AND fc.status NOT IN ('PENDING', 'FAILED')
+      AND EXISTS (SELECT 1 FROM module_inspection_logs l WHERE l.campaign_id = fc.id)
+    ORDER BY fc.flight_date DESC, fc.created_at DESC
+    LIMIT 1;
 
-        -- Nếu không còn lỗi hợp lệ nào (do DELETE hoặc QC_REJECTED), tự động trả về NORMAL & CoA 1
+    -- Bỏ qua nếu sự kiện thuộc một đợt bay lịch sử cũ hơn đợt hợp lệ mới nhất
+    IF v_camp_date IS NOT NULL AND v_latest_date IS NOT NULL
+       AND v_camp_date < v_latest_date AND p_campaign_id <> v_latest_cid THEN
+        RETURN;
+    END IF;
+
+    IF v_latest_cid IS NULL THEN
         UPDATE solar_modules
-        SET current_health_status = COALESCE(v_top_fault, 'NORMAL'),
-            current_coa_class = COALESCE(v_top_coa, 1)
+        SET current_health_status = 'NORMAL', current_coa_class = 1
         WHERE module_id = p_module_id;
+        RETURN;
     END IF;
+
+    SELECT fault_class, iec_coa_class INTO v_top_fault, v_top_coa
+    FROM module_inspection_logs
+    WHERE campaign_id = v_latest_cid
+      AND module_id = p_module_id
+      AND qc_status <> 'QC_REJECTED'
+    ORDER BY iec_coa_class DESC,
+             CASE fault_class
+                 WHEN 'ModuleOpenCircuit' THEN 4
+                 WHEN 'Bypass' THEN 3
+                 WHEN 'MultiHotSpot' THEN 2
+                 ELSE 1
+             END DESC,
+             temp_delta_measured_c DESC
+    LIMIT 1;
+
+    UPDATE solar_modules
+    SET current_health_status = COALESCE(v_top_fault, 'NORMAL'),
+        current_coa_class = COALESCE(v_top_coa, 1)
+    WHERE module_id = p_module_id;
 END;
 $$ LANGUAGE plpgsql;
 
--- Trigger chính bắt đủ INSERT, UPDATE, DELETE
-CREATE OR REPLACE FUNCTION fn_sync_module_health_after_inspection()
-RETURNS TRIGGER AS $$
-BEGIN
-    IF TG_OP = 'DELETE' THEN
-        PERFORM fn_recompute_single_module_health(OLD.campaign_id, OLD.module_id);
-        RETURN OLD;
-    ELSIF TG_OP = 'UPDATE' THEN
-        -- Nếu kỹ sư QC đổi gán lỗi từ tấm pin cũ sang tấm pin bên cạnh, tính lại cho cả tấm cũ
-        IF OLD.module_id IS DISTINCT FROM NEW.module_id THEN
-            PERFORM fn_recompute_single_module_health(OLD.campaign_id, OLD.module_id);
-        END IF;
-        PERFORM fn_recompute_single_module_health(NEW.campaign_id, NEW.module_id);
-        RETURN NEW;
-    ELSE -- INSERT
-        PERFORM fn_recompute_single_module_health(NEW.campaign_id, NEW.module_id);
-        RETURN NEW;
-    END IF;
-END;
-$$ LANGUAGE plpgsql;
-
-DROP TRIGGER IF EXISTS trg_sync_module_health_after_inspection ON module_inspection_logs;
-CREATE TRIGGER trg_sync_module_health_after_inspection
-AFTER INSERT OR UPDATE OR DELETE ON module_inspection_logs
-FOR EACH ROW EXECUTE FUNCTION fn_sync_module_health_after_inspection();
+-- 3. Trigger chính trên module_inspection_logs (INSERT / UPDATE / DELETE)
+-- và Trigger hậu kiểm trg_reconcile_plant_after_campaign_delete (AFTER DELETE ON flight_campaigns)
+-- Chi tiết đầy đủ tại: infra/postgres/init/02_triggers.sql
 ```
+
+> *Ghi chú đồng bộ hậu-Task 6.0 (`Pre-M2 Hardening`):* Bản triển khai hiện hành trong [01_schema.sql](../infra/postgres/init/01_schema.sql) và [02_triggers.sql](../infra/postgres/init/02_triggers.sql) bổ sung cột hình học chiếu sẵn `solar_modules.geom_3857` (chỉ mục GIST) cùng 3 chỉ mục `GIN pg_trgm` tìm kiếm nhanh (`idx_solar_modules_id_trgm`, `idx_solar_blocks_code_trgm`, `idx_solar_strings_code_trgm`) và 4 trigger đồng bộ toàn diện (`trg_sync_solar_module_geom_3857`, `trg_sync_module_health_after_inspection`, `trg_reconcile_plant_after_campaign_complete`, `trg_reconcile_plant_after_campaign_delete`) nhằm bảo đảm `0%` Ghost State cả khi hoàn tất đợt bay 0 lỗi hoặc xóa `ON DELETE CASCADE`.
 
 ---
 
 ## 6. HỢP ĐỒNG REST API & CẦU NỐI WASM-BINDGEN MAPLIBRE GL JS (`Rust Axum` $\leftrightarrow$ `solar_shared` $\leftrightarrow$ `Rust Leptos WASM`)
 
 ### 6.1. Các Endpoint bắt buộc trên Rust Axum (`crates/solar_backend`)
-*(Toàn bộ Request/Response DTO được định nghĩa duy nhất 1 lần tại `crates/solar_shared` và import trực tiếp vào cả `solar_backend` lẫn `solar_frontend` biên dịch `wasm32-unknown-unknown`).*
+*(Các kiểu Enum & DTO lõi liên-module như `ThermalFaultClass`, `IecCoaClass`, `OmPriority`, `QcStatus`, `QcReviewRequest`, `CampaignFaultStatesResponse` được định nghĩa duy nhất tại `crates/solar_shared` và import trực tiếp vào cả `solar_backend` lẫn `solar_frontend` biên dịch `wasm32-unknown-unknown`. Trên môi trường triển khai công cộng `.id.vn`, các route ghi/xóa `POST/PATCH/DELETE` được bảo vệ bằng khóa `SOLARGIS_API_KEY` qua `Authorization: Bearer <key>` hoặc `X-API-Key`.)*
 
 1. **`GET /api/tiles/{plant_id}/{z}/{x}/{y}.mvt`** *(Gọi hàm PostGIS `get_solar_modules_mvt(z, x, y, plant_id)` tại `03_mvt_funcs.sql`)*
-   - Header trả về: `Content-Type: application/vnd.mapbox-vector-tile`, `Cache-Control: public, max-age=3600`.
+   - Header trả về: `Content-Type: application/vnd.mapbox-vector-tile`, `Cache-Control: public, max-age=0, must-revalidate`, `ETag`.
    - Layer name bên trong MVT: `solar_modules_layer`.
    - Top-level Feature ID: `mvt_id` (`uint64`); thuộc tính đi kèm: `mvt_id_prop`, `module_id`, `row_id`, `pin_index`, `is_distorted_recovered`, `current_health_status`, `current_coa_class`.
 2. **`POST /api/campaigns` & `POST /api/campaigns/{campaign_id}/upload`**
@@ -567,6 +598,7 @@ FOR EACH ROW EXECUTE FUNCTION fn_sync_module_health_after_inspection();
    - Bắt buộc chạy trình biên dịch Typst bên trong `tokio::task::spawn_blocking` để không chặn bất đồng bộ event loop của Tokio.
 
 ### 6.2. Quy tắc Bất biến trên Frontend `Leptos (Rust WASM)` + Thin Bridge `wasm-bindgen` MapLibre GL JS (Chống Ghost State & Lỗi Filter #6213)
+*(Ghi chú đồng bộ Task 6.0: Trong triển khai thực tế tại `crates/solar_frontend/js/maplibre_bridge.js`, mọi lệnh từ Rust WASM gọi trước khi MapLibre hoàn tất nạp style đều được đưa vào hàng đợi `!isMapStyleReady()` và phát lại trong `map.once('load')`; sự kiện `mousemove` được throttle qua `requestAnimationFrame` để không nghẽn cầu FFI WASM–JS).*
 
 ```rust
 // [A] Phía Rust WASM: crates/solar_frontend/src/map_bridge.rs
@@ -583,7 +615,13 @@ extern "C" {
     );
     pub fn apply_campaign_fault_states(is_latest: bool, faults: JsValue);
     pub fn apply_coa_or_fault_filter(matched_mvt_ids: &[f64], show_all: bool);
-    pub fn upsert_single_module_state(mvt_id: f64, coa_class: i16, fault_class: &str, om_priority: &str);
+    pub fn upsert_single_module_state(
+        mvt_id: f64,
+        coa_class: i16,
+        fault_class: &str,
+        om_priority: &str,
+        qc_status: &str,
+    );
 }
 
 // 1. Khi đổi đợt bay (Campaign Switcher trong Leptos Effect):
@@ -611,10 +649,10 @@ pub fn filter_modules_on_webgl(faults: &[ModuleFaultStateItem], target_coa: Opti
 ```javascript
 // [B] Phía Thin JS Bridge: crates/solar_frontend/js/maplibre_bridge.js
 export function apply_campaign_fault_states(isLatest, faults) {
-  map.removeFeatureState({ source: "solar_modules", sourceLayer: "solar_modules_layer" });
+  map.removeFeatureState({ source: "solargis-mvt", sourceLayer: "solar_modules_layer" });
   for (const item of faults) {
     map.setFeatureState(
-      { source: "solar_modules", sourceLayer: "solar_modules_layer", id: item.mvt_id },
+      { source: "solargis-mvt", sourceLayer: "solar_modules_layer", id: item.mvt_id },
       { coa_class: item.iec_coa_class, fault_class: item.fault_class, om_priority: item.om_priority }
     );
   }
@@ -623,7 +661,7 @@ export function apply_campaign_fault_states(isLatest, faults) {
     ? ["coalesce", ["feature-state", "coa_class"], ["get", "current_coa_class"]]
     : ["coalesce", ["feature-state", "coa_class"], 1];
 
-  map.setPaintProperty("solar-modules-fill", "fill-color", [
+  map.setPaintProperty("modules-coa-fill", "fill-color", [
     "match", activeCoaExpr,
     3, "#ef4444", // CoA 3 - Đỏ
     2, "#f59e0b", // CoA 2 - Vàng cam
@@ -633,9 +671,9 @@ export function apply_campaign_fault_states(isLatest, faults) {
 
 export function apply_coa_or_fault_filter(matchedMvtIds, showAll) {
   if (showAll) {
-    map.setFilter("solar-modules-fill", null);
+    map.setFilter("modules-coa-fill", null);
   } else {
-    map.setFilter("solar-modules-fill", ["in", ["id"], ["literal", Array.from(matchedMvtIds)]]);
+    map.setFilter("modules-coa-fill", ["in", ["id"], ["literal", Array.from(matchedMvtIds)]]);
   }
 }
 ```
@@ -644,12 +682,13 @@ export function apply_coa_or_fault_filter(matchedMvtIds, showAll) {
 
 ## 7. QUY CHUẨN MÔI TRƯỜNG DOCKER & CÔNG CỤ BUILD BẢN ĐỒ (Bản vá kỹ thuật #4)
 
-### 7.1. Container AI Worker (`Dockerfile.worker`)
-- Bắt buộc khai báo `FROM --platform=linux/amd64 nvidia/cuda:12.1.1-cudnn8-runtime-ubuntu22.04` (hoặc `python:3.11-slim` với `--platform=linux/amd64` khi chạy CPU trên Mac Apple Silicon M1/M2/M3) vì thư viện gốc `libdirp.so` của DJI Thermal SDK chỉ biên dịch cho kiến trúc `x86_64`.
+### 7.1. Container AI Worker (`infra/Dockerfile.worker`)
+- Bắt buộc khai báo `FROM --platform=linux/amd64 python:3.11-slim-bookworm` (hỗ trợ chạy `ONNX Runtime` nhẹ không phụ thuộc PyTorch, `ENV USE_ONNX_RUNTIME="1"`, chạy bằng người dùng non-root `USER worker`; có thể đổi base sang `nvidia/cuda:12.1.1-cudnn8-runtime-ubuntu22.04` khi triển khai GPU) vì thư viện gốc `libdirp.so` của DJI Thermal SDK chỉ biên dịch cho kiến trúc `x86_64`.
 - Toàn bộ các tệp `libdirp.so`, `libv_dirp.so`, `libv_iirp.so`, `libv_list.ini` phải nằm chung một thư mục `/opt/dji_tsdk/` và khai báo:
   ```dockerfile
   ENV LD_LIBRARY_PATH="/opt/dji_tsdk:${LD_LIBRARY_PATH}"
   ```
+- *(Lưu ý bind-mount Linux VPS: cần chạy `chown -R 1000:1000 data/uploads data/crops` trên host trước khi `docker compose up -d` để container non-root `worker` và `backend` có quyền ghi tệp).*
 
 ### 7.2. Quy trình chuẩn xuất XYZ WebP $\rightarrow$ PMTiles (TV1 – Chốt bàn giao TN19 ngày 18/11/2026)
 
@@ -674,7 +713,7 @@ pmtiles convert ./tn19_ortho.mbtiles ./tn19_ortho.pmtiles
 - **Lưu trữ Lai (`Local Hot Volume` + `Cloudflare R2 Object Storage`):**
   - Ảnh bay thô `_W.JPG` & `_T.JPG` giữ trên shared volume cục bộ (`/app/data/uploads/...`) để `libdirp.so` giải mã trực tiếp tốc độ đĩa.
   - 04 tệp `.pmtiles` (`77,82 MB`) lưu trên bucket **Cloudflare R2** gắn tên miền phụ `https://cdn.<ten-mien>.id.vn` (bật CORS `AllowedMethods: ["GET", "HEAD"]`, `AllowedHeaders: ["Range", "If-None-Match"]`, `ExposeHeaders: ["Content-Range", "Content-Length", "ETag", "Accept-Ranges"]`) — tương thích sẵn với hàm `buildPmtilesUrl` trong `maplibre_bridge.js`.
-- **Cổng CI/CD Tự động (`GitHub Actions -> ghcr.io -> VPS`):** Mọi bản phát hành bắt buộc vượt qua `cargo test`, `cargo check --target wasm32-unknown-unknown` và `pytest` trước khi đóng gói image gắn nhãn `git SHA` đẩy lên `ghcr.io`; máy chủ VPS đặt sẵn `.env` ngoài Git và chỉ thực thi `docker compose pull && docker compose up -d`.
+- **Cổng CI/CD Tự động (`GitHub Actions -> ghcr.io -> VPS`):** Mọi bản phát hành bắt buộc vượt qua `cargo test`, `cargo check -p solar_frontend --target wasm32-unknown-unknown` và `pytest` trước khi đóng gói image gắn nhãn `git SHA` đẩy lên `ghcr.io`; máy chủ VPS đặt sẵn `.env` ngoài Git và chỉ thực thi `docker compose pull && docker compose up -d`.
 
 ---
 

@@ -88,3 +88,44 @@ def test_all_qgis_scripts_compile_cleanly():
     assert len(py_files) >= 12
     for py_file in py_files:
         py_compile.compile(str(py_file), doraise=True)
+
+
+def test_week6_failure_audit_to_row():
+    """Chặn hồi quy P1: TileFailureAudit.to_row() tồn tại và trả đủ khóa cho DataFrame."""
+    import importlib.util
+    import sys
+
+    script_path = ROOT / "modules" / "module1_ortho_pipeline" / "scripts" / "14_week6_failure_cases_analysis.py"
+    spec = importlib.util.spec_from_file_location("m1_w6_fail", script_path)
+    mod = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    sys.modules["m1_w6_fail"] = mod
+    spec.loader.exec_module(mod)
+
+    audit = mod.TileFailureAudit(
+        stem="TN19_tile_001",
+        plant_code="TN19",
+        image_path=Path("TN19_tile_001.png"),
+        n_gt=100,
+        n_distorted_gt=5,
+        n_pred=98,
+        tp_total=95,
+        tp_distorted=3,
+        fn_seamline_severe=2,
+        fn_seamline_low_iou=1,
+        fn_boundary_truncation=1,
+        fn_interior_contrast=1,
+        fp_boundary_partial=2,
+        fp_localization_jitter=1,
+        fp_background_mimicry=0,
+        gt_polys=[],
+        gt_flags=[],
+        gt_matched=[],
+        pred_polys=[],
+        pred_matched=[],
+    )
+    row = audit.to_row()
+    assert row["plant_code"] == "TN19"
+    assert row["fn_total"] == 5
+    assert row["fp_total"] == 3
+    assert row["fn_seamline_total"] == 3

@@ -1,0 +1,14 @@
+{
+  "campaign_id": "4a01fc62-5e32-4289-ad02-364f8eadd8b7",
+  "plant_code": "TN19",
+  "campaign_name": "M2 REAL_AI E2E (TN19 stride=1)",
+  "endpoint": "POST /api/campaigns/4a01fc62-5e32-4289-ad02-364f8eadd8b7/report.pdf",
+  "http_status": 200,
+  "pdf_path": "docs/report/module-3/samples/IEC_62446_3_TN19_4a01fc62_sample.pdf",
+  "size_bytes": 189115,
+  "size_kib": 184.68,
+  "sha256": "6e8273b71f1d4baba334852deb70912c0232c3f2eafb5ad92a46e82a9cac8308",
+  "x_report_compile_ms": "189.95",
+  "x_report_fault_count": "118",
+  "content_type": "application/pdf"
+}

@@ -36,54 +36,7 @@ _register_cuda_dlls_if_present()
 import onnxruntime as ort  # noqa: E402
 
 
-def letterbox_bgr(
-    img_bgr: np.ndarray,
-    new_shape: int = 1024,
-    color: Tuple[int, int, int] = (114, 114, 114),
-) -> Tuple[np.ndarray, float, Tuple[float, float]]:
-    """Resize giữ tỷ lệ và pad về kích thước vuông (new_shape, new_shape) giống Ultralytics."""
-    h, w = img_bgr.shape[:2]
-    if h == new_shape and w == new_shape:
-        return img_bgr, 1.0, (0.0, 0.0)
-
-    r = min(new_shape / h, new_shape / w)
-    new_unpad = (int(round(w * r)), int(round(h * r)))
-    dw = (new_shape - new_unpad[0]) / 2.0
-    dh = (new_shape - new_unpad[1]) / 2.0
-
-    if (w, h) != new_unpad:
-        img_bgr = cv2.resize(img_bgr, new_unpad, interpolation=cv2.INTER_LINEAR)
-
-    top, bottom = int(round(dh - 0.1)), int(round(dh + 0.1))
-    left, right = int(round(dw - 0.1)), int(round(dw + 0.1))
-    padded = cv2.copyMakeBorder(img_bgr, top, bottom, left, right, cv2.BORDER_CONSTANT, value=color)
-    return padded, r, (dw, dh)
-
-
-def xywhr_to_xyxyxyxy(xywhr: np.ndarray) -> np.ndarray:
-    """Chuyển (N, 5) [cx, cy, w, h, angle_rad] -> (N, 4, 2) tọa độ 4 đỉnh theo công thức quay Ultralytics."""
-    if len(xywhr) == 0:
-        return np.zeros((0, 4, 2), dtype=np.float32)
-
-    cx = xywhr[:, 0:1]
-    cy = xywhr[:, 1:2]
-    w = xywhr[:, 2:3] * 0.5
-    h = xywhr[:, 3:4] * 0.5
-    angle = xywhr[:, 4:5]
-
-    cos_a = np.cos(angle)
-    sin_a = np.sin(angle)
-
-    vec1_x = w * cos_a
-    vec1_y = w * sin_a
-    vec2_x = -h * sin_a
-    vec2_y = h * cos_a
-
-    p1 = np.concatenate([cx + vec1_x + vec2_x, cy + vec1_y + vec2_y], axis=1)
-    p2 = np.concatenate([cx + vec1_x - vec2_x, cy + vec1_y - vec2_y], axis=1)
-    p3 = np.concatenate([cx - vec1_x - vec2_x, cy - vec1_y - vec2_y], axis=1)
-    p4 = np.concatenate([cx - vec1_x + vec2_x, cy - vec1_y + vec2_y], axis=1)
-    return np.stack([p1, p2, p3, p4], axis=1).astype(np.float32)
+from spatial_grid_index.geometry_utils import letterbox_bgr, xywhr_to_xyxyxyxy
 
 
 class OnnxObbDetector:

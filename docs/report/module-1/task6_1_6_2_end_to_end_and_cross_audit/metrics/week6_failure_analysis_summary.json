@@ -35,6 +35,36 @@
       "fp_total": 149,
       "fp_boundary_partial": 40,
       "fp_interior_total": 109
+    },
+    "BIM2": {
+      "tile_stem": "bim2_r43891_c17485",
+      "plant_code": "BIM2",
+      "gt_boxes": 146,
+      "distorted_gt": 76,
+      "tp_total": 103,
+      "fn_total": 43,
+      "fn_seamline_total": 43,
+      "fp_total": 51
+    },
+    "TN19": {
+      "tile_stem": "tn19_r8773_c13952",
+      "plant_code": "TN19",
+      "gt_boxes": 326,
+      "distorted_gt": 1,
+      "tp_total": 302,
+      "fn_total": 24,
+      "fn_seamline_total": 1,
+      "fp_total": 24
+    },
+    "TNDL": {
+      "tile_stem": "tndl_r10900_c11268",
+      "plant_code": "TNDL",
+      "gt_boxes": 263,
+      "distorted_gt": 0,
+      "tp_total": 263,
+      "fn_total": 0,
+      "fn_seamline_total": 0,
+      "fp_total": 41
     }
   }
 }

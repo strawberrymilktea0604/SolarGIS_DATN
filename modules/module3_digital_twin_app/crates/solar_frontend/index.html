@@ -5,30 +5,11 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>SolarGIS Digital Twin — Thermal Inspection SCADA</title>
 
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link
-    href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&display=swap"
-    rel="stylesheet"
-  />
-
-  <!-- MapLibre GL JS & PMTiles Protocol (Browser WebGL Rendering) -->
-  <link
-    href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css"
-    rel="stylesheet"
-    integrity="sha384-MinO0mNliZ3vwppuPOUnGa+iq619pfMhLVUXfC4LHwSCvF9H+6P/KO4Q7qBOYV5V"
-    crossorigin="anonymous"
-  />
-  <script
-    src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"
-    integrity="sha384-SYKAG6cglRMN0RVvhNeBY0r3FYKNOJtznwA0v7B5Vp9tr31xAHsZC0DqkQ/pZDmj"
-    crossorigin="anonymous"
-  ></script>
-  <script
-    src="https://unpkg.com/pmtiles@3.2.0/dist/pmtiles.js"
-    integrity="sha384-QfbOCebHNw8pQiPAOd2IFee2v2A5VYZxBk0+JGZ5H+3mfzVIp6zsQNkTsfGJot93"
-    crossorigin="anonymous"
-  ></script>
+  <!-- Đóng gói cục bộ MapLibre GL JS & PMTiles cho chế độ Offline Field GCS (100% Zero-Internet) -->
+  <link data-trunk rel="copy-dir" href="public/vendor" />
+  <link href="/vendor/maplibre-gl.css" rel="stylesheet" />
+  <script src="/vendor/maplibre-gl.js"></script>
+  <script src="/vendor/pmtiles.js"></script>
 
   <!-- Flat Tactical Slate Design System -->
   <link data-trunk rel="css" href="styles/design_system.css" />

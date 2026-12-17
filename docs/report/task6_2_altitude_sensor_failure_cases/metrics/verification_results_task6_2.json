@@ -27,7 +27,7 @@
       "iec_5x5_compliant": true,
       "assessment_level": "CELL_LEVEL_COMPLIANT",
       "survey_speed_ha_per_h": 9.14,
-      "single_delta_t_attenuation_pct": -1.51,
+      "single_delta_t_attenuation_pct": -6.22,
       "ai2a_map50_pct": 98.93,
       "ai2b_overall_map50_pct": 63.54,
       "ai2b_single_hotspot_map50_pct": 49.28,
@@ -46,7 +46,7 @@
       "iec_5x5_compliant": false,
       "assessment_level": "MODULE_SUBSTRING_ONLY_SPOT_SIZE_EFFECT",
       "survey_speed_ha_per_h": 10.97,
-      "single_delta_t_attenuation_pct": -1.41,
+      "single_delta_t_attenuation_pct": -6.99,
       "ai2a_map50_pct": 98.98,
       "ai2b_overall_map50_pct": 77.01,
       "ai2b_single_hotspot_map50_pct": 81.79,
@@ -65,7 +65,7 @@
       "iec_5x5_compliant": false,
       "assessment_level": "MODULE_SUBSTRING_ONLY_SPOT_SIZE_EFFECT",
       "survey_speed_ha_per_h": 22.72,
-      "single_delta_t_attenuation_pct": -10.7,
+      "single_delta_t_attenuation_pct": -37.3,
       "ai2a_map50_pct": null,
       "ai2b_overall_map50_pct": null,
       "ai2b_single_hotspot_map50_pct": null,
@@ -73,7 +73,7 @@
       "strip_median_2d_cm": null,
       "strip_p95_2d_cm": null,
       "strip_mean_iou": null,
-      "ai1_ortho_map50_pct": 99.5,
+      "ai1_ortho_map50_pct": 98.63,
       "operational_role": "Lập bản đồ Ortho RGB nền & AI 1 (Không dùng kiểm định nhiệt cell)"
     }
   ],
@@ -84,11 +84,12 @@
       "pixels_per_cell": 5.66,
       "passes_iec_5x5": true,
       "n_single_hotspots": 19,
+      "n_coa3_base_single": 0,
       "single_delta_t_mean_c": 10.64,
       "single_delta_t_median_c": 11.72,
       "single_delta_t_p90_c": 13.93,
       "single_attenuation_vs_31m_pct": 0.0,
-      "single_coa3_retention_pct": 100.0,
+      "single_coa3_retention_pct": null,
       "n_bypass_faults": 28,
       "bypass_delta_t_mean_c": 4.2,
       "bypass_attenuation_vs_31m_pct": 0.0
@@ -99,14 +100,15 @@
       "pixels_per_cell": 5.01,
       "passes_iec_5x5": true,
       "n_single_hotspots": 19,
-      "single_delta_t_mean_c": 10.48,
-      "single_delta_t_median_c": 10.94,
-      "single_delta_t_p90_c": 15.36,
-      "single_attenuation_vs_31m_pct": -1.51,
-      "single_coa3_retention_pct": 100.0,
+      "n_coa3_base_single": 0,
+      "single_delta_t_mean_c": 9.98,
+      "single_delta_t_median_c": 11.59,
+      "single_delta_t_p90_c": 13.54,
+      "single_attenuation_vs_31m_pct": -6.22,
+      "single_coa3_retention_pct": null,
       "n_bypass_faults": 28,
-      "bypass_delta_t_mean_c": 4.16,
-      "bypass_attenuation_vs_31m_pct": -0.94
+      "bypass_delta_t_mean_c": 4.15,
+      "bypass_attenuation_vs_31m_pct": -1.06
     },
     {
       "altitude_m": 42.0,
@@ -114,14 +116,15 @@
       "pixels_per_cell": 4.18,
       "passes_iec_5x5": false,
       "n_single_hotspots": 19,
-      "single_delta_t_mean_c": 10.49,
-      "single_delta_t_median_c": 11.5,
-      "single_delta_t_p90_c": 14.51,
-      "single_attenuation_vs_31m_pct": -1.41,
-      "single_coa3_retention_pct": 100.0,
+      "n_coa3_base_single": 0,
+      "single_delta_t_mean_c": 9.9,
+      "single_delta_t_median_c": 10.48,
+      "single_delta_t_p90_c": 14.1,
+      "single_attenuation_vs_31m_pct": -6.99,
+      "single_coa3_retention_pct": null,
       "n_bypass_faults": 28,
       "bypass_delta_t_mean_c": 4.14,
-      "bypass_attenuation_vs_31m_pct": -1.26
+      "bypass_attenuation_vs_31m_pct": -1.35
     },
     {
       "altitude_m": 87.0,
@@ -129,14 +132,15 @@
       "pixels_per_cell": 2.02,
       "passes_iec_5x5": false,
       "n_single_hotspots": 19,
-      "single_delta_t_mean_c": 9.5,
-      "single_delta_t_median_c": 10.34,
-      "single_delta_t_p90_c": 13.83,
-      "single_attenuation_vs_31m_pct": -10.7,
-      "single_coa3_retention_pct": 100.0,
+      "n_coa3_base_single": 0,
+      "single_delta_t_mean_c": 6.67,
+      "single_delta_t_median_c": 6.68,
+      "single_delta_t_p90_c": 10.01,
+      "single_attenuation_vs_31m_pct": -37.3,
+      "single_coa3_retention_pct": null,
       "n_bypass_faults": 28,
-      "bypass_delta_t_mean_c": 4.1,
-      "bypass_attenuation_vs_31m_pct": -2.36
+      "bypass_delta_t_mean_c": 3.99,
+      "bypass_attenuation_vs_31m_pct": -4.83
     }
   ],
   "cross_sensor_4plants": [
@@ -148,7 +152,7 @@
       "gsd_thermal_cm_px": 2.756,
       "pixels_per_cell": 5.66,
       "iec_5x5_compliant": true,
-      "dual_sensor_match_pct": 79.25,
+      "dual_sensor_match_pct": 75.83,
       "strip_median_2d_cm": 9.67,
       "strip_mean_iou": 0.774,
       "stride1_cf_id_agree_pct": 92.9,
@@ -183,7 +187,7 @@
       "strip_mean_iou": 0.6606,
       "stride1_cf_id_agree_pct": 73.3,
       "stride1_aisle_intr_pct": 11.63,
-      "notes": "ĐMT nổi mặt nước: bão hòa AGC làm tụt AI 2B (6.40% -> cứu 5.61x bằng 16-bit Dynamic Ironbow) & vùng khuyết CAD đẩy PENDING_QC."
+      "notes": "ĐMT nổi mặt nước: bão hòa AGC làm tụt AI 2B xuống 6.40% (conf=0.001); ở ngưỡng vận hành conf=0.25, 16-bit Dynamic Ironbow (p20–p99.7) nâng từ 2.48% -> 13.91% (5.61x) & vùng khuyết CAD đẩy PENDING_QC."
     },
     {
       "plant_code": "BIM2",
@@ -228,7 +232,7 @@
       "strip_mean_iou": null,
       "stride1_cf_id_agree_pct": null,
       "stride1_aisle_intr_pct": null,
-      "notes": "Chỉ có cảm biến RGB full-frame 45MP phục vụ Module 1 (Ortho AI 1 đạt 99.89% Recall & khôi phục vùng méo), không đi qua luồng nhiệt Module 2."
+      "notes": "Chỉ có cảm biến RGB full-frame 45MP phục vụ Module 1 (Ortho AI 1 + Topological Snapping đạt 99.89% độ phủ khớp lưới V3; AI 1 Test Skew-Recall = 93.72%), không đi qua luồng nhiệt Module 2."
     }
   ],
   "failure_cases_taxonomy": [
@@ -236,9 +240,9 @@
       "case_id": "FC-01",
       "category": "Bão hòa AGC trên ĐMT nổi mặt nước (Thermal AGC Saturation)",
       "affected_dataset": "TT12_39M (56 ảnh HardAGC_39M_TT12)",
-      "quantitative_impact": "AI 2B mAP@50 giảm từ 84.33% (31M) xuống 6.40% trên ảnh 8-bit AGC gốc.",
+      "quantitative_impact": "AI 2B mAP@50 giảm từ 84.33% (31M) xuống 6.40% (conf=0.001; hoặc 2.48% tại conf=0.25) trên ảnh 8-bit AGC gốc.",
       "root_cause": "Mặt nước hồ lạnh hơn nhiều so với mặt kính PV kéo giãn thang màu AGC 8-bit, làm chìm hoàn toàn tương phản điểm nóng.",
-      "system_mitigation": "Tái tạo ảnh Ironbow động từ ma trận nhiệt 16-bit libdirp (p15–p99.6) nâng Recall 6.0x–7.7x và mAP@50 5.61x mà không cần train lại; hướng mở: huấn luyện trực tiếp trên tensor Celsius 16-bit."
+      "system_mitigation": "Tái tạo ảnh Ironbow động từ ma trận nhiệt 16-bit libdirp (p20–p99.7, span 14–42°C) nâng Recall 6.0x–7.7x và mAP@50@conf0.25 từ 2.48% -> 13.91% (5.61x) mà không cần train lại; hướng mở: huấn luyện trực tiếp trên tensor Celsius 16-bit."
     },
     {
       "case_id": "FC-02",

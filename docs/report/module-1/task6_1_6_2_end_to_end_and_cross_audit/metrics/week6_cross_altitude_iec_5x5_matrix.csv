@@ -1,11 +1,11 @@
 ﻿tier_role,plant_code,campaign_strip,uav_camera_model,mean_agl_m,gsd_rgb_cm_px,gsd_thermal_cm_px,px_per_cell_thermal,passes_iec_5x5,swath_width_m,survey_rate_ha_per_hr,panel_obb_map50_pct,thermal_ai2b_map50_pct,single_hotspot_map50_pct,delta_t_measured_iec_c,assessment_note
-TIER2_LOW_ALT_THERMAL,BIM2,BIM2_20M,DJI_M2EA,20.14,,2.685,5.81,True,17.19,8.35,,54.26,8.51,14.59,LOW (Đạt chuẩn cấp Cell >= 5x5)
-TIER2_LOW_ALT_THERMAL,BIM2,BIM2_GSD3_T1_30M,DJI_M2EA,29.96,,3.995,3.91,False,25.57,12.43,98.99,54.26,8.51,6.01,HIGH (Vi phạm nặng Spot-Size Effect)
-TIER2_LOW_ALT_THERMAL,TNDL,TNDL_GSD3_T1_30M,DJI_ZH20T,30.96,,2.752,5.67,True,17.61,9.51,98.99,84.33,94.02,14.6,LOW (Đạt chuẩn cấp Cell >= 5x5)
-TIER2_LOW_ALT_THERMAL,TN19,TN19_31M_T1,DJI_ZH20T,30.99,,2.755,5.66,True,17.63,9.52,98.99,84.33,94.02,8.46,LOW (Đạt chuẩn cấp Cell >= 5x5)
-TIER2_LOW_ALT_THERMAL,TNDL,TNDL_GSD3_T2_35M,DJI_ZH20T,34.99,,3.11,5.02,True,19.91,10.75,98.93,63.54,49.28,14.23,LOW (Đạt chuẩn cấp Cell >= 5x5)
-TIER2_LOW_ALT_THERMAL,TN19,TN19_35M_T1,DJI_ZH20T,36.6,,3.253,4.8,False,20.82,11.24,98.93,63.54,49.28,13.11,"MEDIUM (Spot-Size Effect nhẹ, chỉ cấp Module/Sub-string)"
-TIER2_LOW_ALT_THERMAL,TT12,TT12_GSD1_T1,DJI_ZH20T,39.0,,3.467,4.5,False,22.19,11.98,,6.4,2.81,14.27,"MEDIUM (Spot-Size Effect nhẹ, chỉ cấp Module/Sub-string)"
-TIER2_LOW_ALT_THERMAL,TN19,TN19_42M_T1,DJI_ZH20T,43.22,,3.842,4.06,False,24.59,13.28,98.98,77.01,81.79,16.7,"MEDIUM (Spot-Size Effect nhẹ, chỉ cấp Module/Sub-string)"
-TIER1_ORTHO_MAPPING,TN19/TNDL/TT12,ORTHO_87M_ZH20T,DJI_ZH20T,87.0,1.05,7.733,2.02,False,42.59,30.66,98.63,,,,"Tối ưu lập Bản sao số RGB (14.86 px/cell RGB), KHÔNG dùng đo nhiệt (2.02 px/cell << 5x5)"
-TIER1_ORTHO_MAPPING,BIM2,ORTHO_100M_DJI_P1,DJI_P1,100.0,1.25,,,False,102.4,92.16,98.63,,,,"Cảm biến RGB chuyên dụng 45MP (12.48 px/cell RGB, 92.16 ha/giờ), không có kênh nhiệt"
+TIER2_LOW_ALT_THERMAL,BIM2,BIM2_20M,DJI_M2EA,20.14,,2.685,5.81,True,17.19,7.1,,54.26,8.51,14.59,LOW (Đạt chuẩn cấp Cell >= 5x5)
+TIER2_LOW_ALT_THERMAL,BIM2,BIM2_GSD3_T1_30M,DJI_M2EA,29.96,,3.995,3.91,False,25.57,10.56,,,,6.01,HIGH (Vi phạm nặng Spot-Size Effect)
+TIER2_LOW_ALT_THERMAL,TNDL,TNDL_GSD3_T1_30M,DJI_ZH20T,30.96,,2.752,5.67,True,17.61,8.08,98.99,84.33,94.02,14.6,LOW (Đạt chuẩn cấp Cell >= 5x5)
+TIER2_LOW_ALT_THERMAL,TN19,TN19_31M_T1,DJI_ZH20T,30.99,,2.755,5.66,True,17.63,8.09,98.99,84.33,94.02,8.46,LOW (Đạt chuẩn cấp Cell >= 5x5)
+TIER2_LOW_ALT_THERMAL,TNDL,TNDL_GSD3_T2_35M,DJI_ZH20T,34.99,,3.11,5.02,True,19.91,9.14,98.93,63.54,49.28,14.23,LOW (Đạt chuẩn cấp Cell >= 5x5)
+TIER2_LOW_ALT_THERMAL,TN19,TN19_35M_T1,DJI_ZH20T,36.6,,3.253,4.8,False,20.82,9.56,98.93,63.54,49.28,13.11,"MEDIUM (Spot-Size Effect nhẹ, chỉ cấp Module/Sub-string)"
+TIER2_LOW_ALT_THERMAL,TT12,TT12_GSD1_T1,DJI_ZH20T,39.0,,3.467,4.5,False,22.19,10.18,,6.4,2.81,14.27,"MEDIUM (Spot-Size Effect nhẹ, chỉ cấp Module/Sub-string)"
+TIER2_LOW_ALT_THERMAL,TN19,TN19_42M_T1,DJI_ZH20T,43.22,,3.842,4.06,False,24.59,11.29,98.98,77.01,81.79,16.7,"MEDIUM (Spot-Size Effect nhẹ, chỉ cấp Module/Sub-string)"
+TIER1_ORTHO_MAPPING,TN19/TNDL/TT12,ORTHO_87M_ZH20T,DJI_ZH20T,87.0,1.05,7.733,2.02,False,42.59,26.06,98.63,,,,"Tối ưu lập Bản sao số RGB (14.86 px/cell RGB), KHÔNG dùng đo nhiệt (2.02 px/cell << 5x5)"
+TIER1_ORTHO_MAPPING,BIM2,ORTHO_100M_DJI_P1,DJI_P1,100.0,1.25,,,False,102.4,78.34,98.63,,,,"Cảm biến RGB chuyên dụng 45MP (12.48 px/cell RGB, 78.34 ha/giờ), không có kênh nhiệt"

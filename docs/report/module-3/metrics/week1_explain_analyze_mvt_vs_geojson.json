@@ -1,0 +1,16 @@
+{
+  "plant_code": "TN19",
+  "mvt_tile": {
+    "z": 18,
+    "x": 210335,
+    "y": 122697,
+    "bytes": 662258,
+    "execution_time_ms": 63.647,
+    "planning_time_ms": 0.021
+  },
+  "geojson_full_plant": {
+    "execution_time_ms": 8931.473,
+    "planning_time_ms": 0.426
+  },
+  "speedup_ratio": 140.33
+}

@@ -52,6 +52,7 @@ extern "C" {
         coa_class: i16,
         fault_class: &str,
         om_priority: &str,
+        qc_status: &str,
     );
 
     #[wasm_bindgen(js_name = fly_to_lng_lat)]

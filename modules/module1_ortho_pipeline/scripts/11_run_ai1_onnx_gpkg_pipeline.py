@@ -40,6 +40,50 @@ PLANT_DEFAULT_INPUTS: Dict[str, Tuple[Path, Path]] = {
 }
 
 
+def _resolve_pipeline_targets(args: argparse.Namespace) -> List[Tuple[str, Path, Path, Path]]:
+    if args.all:
+        return [
+            (code, tif_p, in_gpkg, DEFAULT_OUT_GPKG_DIR / f"{code.lower()}_onnx_completed.gpkg")
+            for code, (tif_p, in_gpkg) in PLANT_DEFAULT_INPUTS.items()
+        ]
+    code = args.plant.upper()
+    def_tif, def_gpkg = PLANT_DEFAULT_INPUTS[code]
+    tif_p = args.tif or def_tif
+    in_gpkg = args.input_gpkg or def_gpkg
+    out_p = args.output_gpkg or (DEFAULT_OUT_GPKG_DIR / f"{code.lower()}_onnx_completed.gpkg")
+    return [(code, tif_p, in_gpkg, out_p)]
+
+
+def _maybe_sync_postgis(
+    args: argparse.Namespace, code: str, out_p: Path, row_dict: dict
+) -> None:
+    if not args.sync_postgis:
+        return
+    pg_stats = sync_gpkg_to_postgis(
+        gpkg_path=out_p,
+        plant_code=code,
+        dsn=args.dsn,
+        replace_existing=args.replace_existing,
+        dry_run=args.dry_run_postgis,
+    )
+    row_dict.update(
+        {
+            "postgis_synced": True,
+            "postgis_dry_run": pg_stats.dry_run,
+            "postgis_updated_existing": pg_stats.updated_existing,
+            "postgis_inserted_new": pg_stats.inserted_new,
+            "postgis_db_total_after": pg_stats.db_total_after,
+            "postgis_db_recovered_after": pg_stats.db_recovered_after,
+            "postgis_sync_ms": pg_stats.elapsed_ms,
+        }
+    )
+    print(
+        f"  -> [PostGIS dry_run={pg_stats.dry_run}] updated={pg_stats.updated_existing:,} | "
+        f"inserted={pg_stats.inserted_new:,} | DB total={pg_stats.db_total_after:,} "
+        f"(recovered={pg_stats.db_recovered_after:,}) | {pg_stats.elapsed_ms:.1f} ms"
+    )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Bước 3: Pipeline ONNX + SpatialGridIndex hoàn thiện .gpkg tự động.")
     parser.add_argument("--plant", type=str, default="TN19", choices=["TN19", "BIM2", "TNDL", "TT12"])
@@ -65,19 +109,7 @@ def main() -> None:
         device=args.device,
         conf_thres=args.conf,
     )
-
-    targets: List[Tuple[str, Path, Path, Path]] = []
-    if args.all:
-        for code, (tif_p, in_gpkg) in PLANT_DEFAULT_INPUTS.items():
-            out_p = DEFAULT_OUT_GPKG_DIR / f"{code.lower()}_onnx_completed.gpkg"
-            targets.append((code, tif_p, in_gpkg, out_p))
-    else:
-        code = args.plant.upper()
-        def_tif, def_gpkg = PLANT_DEFAULT_INPUTS[code]
-        tif_p = args.tif or def_tif
-        in_gpkg = args.input_gpkg or def_gpkg
-        out_p = args.output_gpkg or (DEFAULT_OUT_GPKG_DIR / f"{code.lower()}_onnx_completed.gpkg")
-        targets.append((code, tif_p, in_gpkg, out_p))
+    targets = _resolve_pipeline_targets(args)
 
     rows = []
     for code, tif_p, in_gpkg, out_p in targets:
@@ -98,30 +130,7 @@ def main() -> None:
             min_conf_for_recovery=args.min_recovery_conf,
         )
         row_dict = stats.to_dict()
-        if args.sync_postgis:
-            pg_stats = sync_gpkg_to_postgis(
-                gpkg_path=out_p,
-                plant_code=code,
-                dsn=args.dsn,
-                replace_existing=args.replace_existing,
-                dry_run=args.dry_run_postgis,
-            )
-            row_dict.update(
-                {
-                    "postgis_synced": True,
-                    "postgis_dry_run": pg_stats.dry_run,
-                    "postgis_updated_existing": pg_stats.updated_existing,
-                    "postgis_inserted_new": pg_stats.inserted_new,
-                    "postgis_db_total_after": pg_stats.db_total_after,
-                    "postgis_db_recovered_after": pg_stats.db_recovered_after,
-                    "postgis_sync_ms": pg_stats.elapsed_ms,
-                }
-            )
-            print(
-                f"  -> [PostGIS dry_run={pg_stats.dry_run}] updated={pg_stats.updated_existing:,} | "
-                f"inserted={pg_stats.inserted_new:,} | DB total={pg_stats.db_total_after:,} "
-                f"(recovered={pg_stats.db_recovered_after:,}) | {pg_stats.elapsed_ms:.1f} ms"
-            )
+        _maybe_sync_postgis(args, code, out_p, row_dict)
         rows.append(row_dict)
         print(
             f"  -> Tiles={stats.valid_tiles} | ONNX inside AOI={stats.inside_aoi:,} | "
@@ -133,8 +142,9 @@ def main() -> None:
 
     if rows:
         args.metrics_dir.mkdir(parents=True, exist_ok=True)
-        csv_path = args.metrics_dir / "ai1_onnx_autocomplete_summary.csv"
-        json_path = args.metrics_dir / "ai1_onnx_autocomplete_summary.json"
+        suffix = "_cached" if args.use_cached_preds else ""
+        csv_path = args.metrics_dir / f"ai1_onnx_autocomplete{suffix}_summary.csv"
+        json_path = args.metrics_dir / f"ai1_onnx_autocomplete{suffix}_summary.json"
         pd.DataFrame(rows).to_csv(csv_path, index=False, encoding="utf-8-sig")
         json_path.write_text(json.dumps(rows, indent=2, ensure_ascii=False), encoding="utf-8")
         print(f"\n[DONE] Đã lưu thống kê tại:\n  - {csv_path}\n  - {json_path}")

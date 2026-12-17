@@ -238,9 +238,9 @@
       "auto_verified_top1_acc_pct": 64.86,
       "pending_qc_count": 3,
       "pending_qc_rate_pct": 7.5,
-      "aliasing_rate_pct": 32.5,
+      "aliasing_rate_pct": 35.14,
       "global_duplicate_conflict_rate_pct": 5.706,
-      "aliasing_rate_auto_pct": 32.5,
+      "aliasing_rate_auto_pct": 35.14,
       "aliasing_rate_all_pct": 32.5,
       "errors_caught_by_qc": 0
     },

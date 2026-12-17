@@ -1,7 +1,16 @@
 {
   "tile_size": 1024,
   "overlap": 0.2,
-  "total_tiles_1024": 1051,
+  "total_tiles_1024": 927,
+  "total_tiles_1024_v1_initial": 1051,
+  "v3_split_summary": {
+    "train_orig": 722,
+    "train_neg_included_in_train_orig": 14,
+    "train_seamaug": 354,
+    "train_total": 1076,
+    "val": 68,
+    "test": 137
+  },
   "total_pmtiles_mb": 77.82,
   "raw_tiles_z14_22_no_exclude_total": 10629,
   "kept_tiles_z15_21_with_exclude_total": 2282,

@@ -19,40 +19,72 @@ pub fn GsdIecBadge(
         let gsd_cm = alt * factor;
         // Chuẩn kích thước tế bào quang điện 15.6 x 15.6 cm (Phụ lục A.1 IEC TS 62446-3:2017)
         let px_per_cell = 15.6 / gsd_cm.max(0.1);
-        let gsd_ok = px_per_cell >= 5.0;
+        let is_rgb_only = cam == "DJI_P1";
+        let gsd_ok = !is_rgb_only && px_per_cell >= 5.0;
         let max_alt_m = match cam.as_str() {
             "DJI_M2EA" => 23,
             _ => 35,
         };
         let irr = irradiance_wm2.get();
         let irr_ok = irr >= 600.0;
-        (gsd_cm, px_per_cell, gsd_ok, irr, irr_ok, max_alt_m)
+        (gsd_cm, px_per_cell, gsd_ok, irr, irr_ok, max_alt_m, is_rgb_only)
     });
 
     view! {
         <div style="display: flex; flex-direction: column; gap: 8px;">
             <div class="kpi-grid-2">
                 <div class="kpi-cell">
-                    <div class="kpi-cell-label">"GSD Ảnh nhiệt (ước tính)"</div>
+                    <div class="kpi-cell-label">
+                        {move || if metrics.get().6 { "GSD Ảnh RGB (Ortho)" } else { "GSD Ảnh nhiệt (ước tính)" }}
+                    </div>
                     <div class="text-mono-lg" style=move || {
-                        if metrics.get().2 { "color: var(--coa-1);" } else { "color: var(--coa-3);" }
+                        let (_, _, gsd_ok, _, _, _, is_rgb_only) = metrics.get();
+                        if is_rgb_only {
+                            "color: var(--accent);"
+                        } else if gsd_ok {
+                            "color: var(--coa-1);"
+                        } else {
+                            "color: var(--coa-3);"
+                        }
                     }>
                         {move || format!("{:.2} cm/px", metrics.get().0)}
                     </div>
                 </div>
                 <div class="kpi-cell">
-                    <div class="kpi-cell-label">"Mật độ Cell pin (15.6cm)"</div>
+                    <div class="kpi-cell-label">
+                        {move || if metrics.get().6 { "Kênh cảm biến nhiệt" } else { "Mật độ Cell pin (15.6cm)" }}
+                    </div>
                     <div class="text-mono-lg" style=move || {
-                        if metrics.get().2 { "color: var(--coa-1);" } else { "color: var(--coa-3);" }
+                        let (_, _, gsd_ok, _, _, _, is_rgb_only) = metrics.get();
+                        if is_rgb_only {
+                            "color: var(--accent);"
+                        } else if gsd_ok {
+                            "color: var(--coa-1);"
+                        } else {
+                            "color: var(--coa-3);"
+                        }
                     }>
-                        {move || format!("{:.1} x {:.1} px", metrics.get().1, metrics.get().1)}
+                        {move || {
+                            let (_, px, _, _, _, _, is_rgb_only) = metrics.get();
+                            if is_rgb_only {
+                                "RGB Only".to_string()
+                            } else {
+                                format!("{:.1} x {:.1} px", px, px)
+                            }
+                        }}
                     </div>
                 </div>
             </div>
 
             {move || {
-                let (_, _, gsd_ok, irr, irr_ok, max_alt_m) = metrics.get();
-                if !gsd_ok {
+                let (_, _, gsd_ok, irr, irr_ok, max_alt_m, is_rgb_only) = metrics.get();
+                if is_rgb_only {
+                    view! {
+                        <div class="alert-banner info">
+                            "DJI_P1 là cảm biến RGB full-frame chuyên dụng lập bản đồ trực giao Orthomosaic (Module 1), không tích hợp cảm biến nhiệt IEC TS 62446-3."
+                        </div>
+                    }.into_view()
+                } else if !gsd_ok {
                     view! {
                         <div class="alert-banner danger">
                             {format!("CẢNH BÁO GSD: Dưới ngưỡng tối thiểu 5x5 px/cell theo IEC TS 62446-3. Khuyến nghị hạ độ cao bay xuống <= {}m.", max_alt_m)}

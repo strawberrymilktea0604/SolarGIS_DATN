@@ -1,9 +1,52 @@
 //! API Client HTTP (gloo-net) giao tiếp trực tiếp với Rust Axum Backend
 
-use gloo_net::http::Request;
+use gloo_net::http::{Request, RequestBuilder};
 use serde::Deserialize;
 use solar_shared::{CampaignFaultStatesResponse, QcReviewRequest};
 use uuid::Uuid;
+
+const API_KEY_STORAGE_KEY: &str = "solargis_api_key";
+
+pub fn get_stored_api_key() -> Option<String> {
+    let storage = web_sys::window()?.session_storage().ok()??;
+    let val = storage.get_item(API_KEY_STORAGE_KEY).ok()??;
+    let trimmed = val.trim().to_string();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed)
+    }
+}
+
+pub fn set_stored_api_key(key: &str) {
+    if let Some(Ok(Some(storage))) = web_sys::window().map(|w| w.session_storage()) {
+        let trimmed = key.trim();
+        if trimmed.is_empty() {
+            let _ = storage.remove_item(API_KEY_STORAGE_KEY);
+        } else {
+            let _ = storage.set_item(API_KEY_STORAGE_KEY, trimmed);
+        }
+    }
+}
+
+fn with_api_key(req: RequestBuilder) -> RequestBuilder {
+    if let Some(key) = get_stored_api_key() {
+        req.header("X-API-Key", &key)
+    } else {
+        req
+    }
+}
+
+fn format_mutating_http_error(action: &str, status: u16) -> String {
+    if status == 401 {
+        format!(
+            "{} bị từ chối (HTTP 401): Chế độ Demo Read-Only — vui lòng bấm nút 'API Key' trên thanh trên cùng để mở khóa quyền ghi.",
+            action
+        )
+    } else {
+        format!("{} thất bại (HTTP {})", action, status)
+    }
+}
 
 use crate::state::{
     BinaryExportResult, BlockSummary, CampaignSummary, CreateCampaignPayload,
@@ -78,14 +121,14 @@ pub async fn fetch_campaigns(plant_code: &str) -> Result<Vec<CampaignSummary>, S
 }
 
 pub async fn create_campaign(payload: &CreateCampaignPayload) -> Result<CreateCampaignResponse, String> {
-    let resp = Request::post("/api/campaigns")
+    let resp = with_api_key(Request::post("/api/campaigns"))
         .json(payload)
         .map_err(|e| e.to_string())?
         .send()
         .await
         .map_err(|e| e.to_string())?;
     if !resp.ok() {
-        return Err(format!("Tạo đợt bay thất bại (HTTP {})", resp.status()));
+        return Err(format_mutating_http_error("Tạo đợt bay", resp.status()));
     }
     resp.json::<CreateCampaignResponse>()
         .await
@@ -170,14 +213,14 @@ pub async fn patch_qc_review(
     payload: &QcReviewRequest,
 ) -> Result<QcPatchResponse, String> {
     let url = format!("/api/inspections/{}/qc", log_id);
-    let resp = Request::patch(&url)
+    let resp = with_api_key(Request::patch(&url))
         .json(payload)
         .map_err(|e| e.to_string())?
         .send()
         .await
         .map_err(|e| e.to_string())?;
     if !resp.ok() {
-        return Err(format!("Cập nhật QC thất bại (HTTP {})", resp.status()));
+        return Err(format_mutating_http_error("Cập nhật QC", resp.status()));
     }
     resp.json::<QcPatchResponse>()
         .await
@@ -196,14 +239,14 @@ pub async fn trigger_mock_run(
         "irradiance_wm2": irradiance_wm2,
         "pair_count": pair_count,
     });
-    let resp = Request::post("/api/campaigns/mock_run_10pairs")
+    let resp = with_api_key(Request::post("/api/campaigns/mock_run_10pairs"))
         .json(&body)
         .map_err(|e| e.to_string())?
         .send()
         .await
         .map_err(|e| e.to_string())?;
     if !resp.ok() {
-        return Err(format!("Không thể đẩy Job Redis (HTTP {})", resp.status()));
+        return Err(format_mutating_http_error("Đẩy Job Redis", resp.status()));
     }
     resp.json::<MockRunResponse>()
         .await
@@ -290,9 +333,12 @@ struct DeleteEmptyWrap {
 
 pub async fn delete_empty_campaigns(plant_code: &str) -> Result<u64, String> {
     let url = format!("/api/plants/{}/campaigns/empty", plant_code);
-    let resp = Request::delete(&url).send().await.map_err(|e| e.to_string())?;
+    let resp = with_api_key(Request::delete(&url))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
     if !resp.ok() {
-        return Err(format!("Không thể dọn đợt bay trống (HTTP {})", resp.status()));
+        return Err(format_mutating_http_error("Dọn đợt bay trống", resp.status()));
     }
     let parsed = resp
         .json::<DeleteEmptyWrap>()
@@ -326,7 +372,7 @@ pub async fn upload_campaign_images_batch(
     }
 
     let url = format!("/api/campaigns/{}/upload", campaign_id);
-    let resp = Request::post(&url)
+    let resp = with_api_key(Request::post(&url))
         .body(form)
         .map_err(|e| e.to_string())?
         .send()
@@ -334,6 +380,9 @@ pub async fn upload_campaign_images_batch(
         .map_err(|e| format!("Upload lỗi: {}", e))?;
     if !resp.ok() {
         let status = resp.status();
+        if status == 401 {
+            return Err(format_mutating_http_error("Upload ảnh", status));
+        }
         let detail = resp
             .json::<serde_json::Value>()
             .await
