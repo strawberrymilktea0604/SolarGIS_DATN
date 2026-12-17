@@ -60,9 +60,9 @@
 #set text(font: ("DejaVu Sans", "Liberation Sans", "Libertinus Serif"), size: 9.5pt, lang: "vi")
 
 #align(center)[
-  #text(size: 14pt, weight: "bold")[BIÊN BẢN CHẨN ĐOÁN KHUYẾT TẬT NHIỆT NHÀ MÁY ĐIỆN MẶT TRỜI] \
+  #text(size: 14pt, weight: "bold")[BIÊN BẢN SÀNG LỌC PHÂN HẠNG KHUYẾT TẬT NHIỆT SƠ BỘ] \
   #v(2pt)
-  #text(size: 10pt, fill: luma(70))[Tham chiếu Tiêu chuẩn Quốc tế IEC TS 62446-3:2017 & IEA PVPS Task 13]
+  #text(size: 9.5pt, fill: luma(70))[Sàng lọc phân hạng CoA sơ bộ tự động (Preliminary CoA Screening — IEC TS 62446-3:2017 & IEA PVPS Task 13) — Cần kỹ sư O&M xác nhận hiện trường]
 ]
 
 #v(0.35cm)
@@ -78,7 +78,7 @@
     [*Mã chiến dịch:* #text(font: ("DejaVu Sans Mono", "DejaVu Sans"), size: 8.5pt)[#camp.campaign_id]],
     [*Tên đợt bay:* #camp.campaign_name],
     [*Ngày bay / Trạng thái:* #camp.flight_date (#camp.status)],
-    [*Camera & Độ cao:* #camp.uav_camera_model · #camp.planned_altitude_m m (GSD #camp.gsd_thermal_cm cm/px)],
+    [*Camera & Độ cao:* #camp.uav_camera_model · #camp.planned_altitude_m m (GSD #camp.gsd_thermal_cm cm/px — #if float(camp.gsd_thermal_cm) <= 3.12 [Cell-Level >= 5x5 px/cell] else [Screening-Level < 5x5 px/cell])],
     [*Bức xạ $G_"POA"$ / Gió:* #camp.irradiance_wm2 W/m² · #camp.wind_speed_ms m/s],
     [*Phát xạ kính ($epsilon.alt$) / Phản xạ:* #camp.emissivity · #camp.reflected_temp_c °C],
     [*Môi trường / Độ ẩm:* #camp.ambient_temp_c °C · #camp.relative_humidity_pct %],
@@ -126,8 +126,9 @@
 #v(4pt)
 
 #if data.faults.len() == 0 [
-  #rect(width: 100%, inset: 10pt, stroke: 0.5pt + luma(180))[
-    Không ghi nhận phát hiện khuyết tật nhiệt nào (`CoA 2/3`) trong chiến dịch này.
+  #rect(width: 100%, inset: 10pt, radius: 4pt, stroke: 0.7pt + rgb("#d97706"), fill: rgb("#fffbeb"))[
+    #text(weight: "bold", fill: rgb("#92400e"))[Không phát hiện / Không đủ dữ liệu đánh giá (`0` bản ghi ghép được trong đợt bay này):]
+    Hệ thống không ghi nhận bản ghi khuyết tật nhiệt (`CoA 2/3`) nào được ghép thành công lên lưới bản sao số trong chiến dịch này. Kết quả `0` bản ghi không đồng nghĩa khẳng định 100% nhà máy không có lỗi — kỹ sư cần kiểm tra chất lượng dải bay, độ cao AGL thực đo và nhật ký QC trước khi nghiệm thu.
   ]
 ] else [
   #table(

@@ -926,7 +926,7 @@ async fn get_sample_fault_mvt_ids(
 
 fn build_mvt_tile_response(
     if_none_match: Option<&str>,
-    mvt_bytes: Vec<u8>,
+    mvt_bytes: std::borrow::Cow<'_, [u8]>,
     etag: &str,
     cache_status: &'static str,
 ) -> axum::response::Response {
@@ -943,7 +943,7 @@ fn build_mvt_tile_response(
     if etag_matches(if_none_match, etag) {
         return (StatusCode::NOT_MODIFIED, base_headers).into_response();
     }
-    (StatusCode::OK, base_headers, mvt_bytes).into_response()
+    (StatusCode::OK, base_headers, mvt_bytes.into_owned()).into_response()
 }
 
 /// GET /api/tiles/{plant_key}/{z}/{x}/{y}.mvt
@@ -975,7 +975,7 @@ async fn get_mvt_tile(
                 state.cache_hits.fetch_add(1, Ordering::Relaxed);
                 return build_mvt_tile_response(
                     if_none_match,
-                    cached.bytes.clone(),
+                    std::borrow::Cow::Borrowed(&cached.bytes),
                     &cached.etag,
                     "HIT",
                 );
@@ -1009,7 +1009,12 @@ async fn get_mvt_tile(
                     );
                 }
             }
-            build_mvt_tile_response(if_none_match, mvt_bytes, &etag, "MISS")
+            build_mvt_tile_response(
+                if_none_match,
+                std::borrow::Cow::Owned(mvt_bytes),
+                &etag,
+                "MISS",
+            )
         }
         Err(e) => AppError::internal("get_mvt_tile", e).into_response(),
     }

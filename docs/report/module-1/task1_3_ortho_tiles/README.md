@@ -13,16 +13,16 @@
 | **`640x640`** | `20%` | `512` | `15,994` | `12.8` | **`39.49%`** | `~4.6 GB` |
 | **`1024x1024`** | `20%` | `819` | `6,478` | `33.1` | **`27.04%`** | `~8.4 GB` |
 
-### 2.2. Thống kê phân chia tập dữ liệu `1024x1024` theo từng nhà máy
-| Mã nhà máy | Train (dương) | Train (nền âm) | Val | Test | Tổng ảnh `1024x1024` |
+### 2.2. Thống kê phân chia tập dữ liệu `1024x1024` chuẩn V3 theo từng nhà máy (`927` mảnh gốc)
+| Mã nhà máy | Train (dương) | Train (nền âm) | Val | Test | Tổng ảnh `1024x1024` (V3) |
 | :---: | :---: | :---: | :---: | :---: | :---: |
-| **TN19** | `135` | `0` | `37` | `29` | **`201`** |
-| **TNDL** | `285` | `12` | `3` | `50` | **`350`** |
-| **TT12** | `119` | `0` | `47` | `66` | **`232`** |
-| **BIM2** | `235` | `0` | `0` | `33` | **`268`** |
-| **Tổng** | **`774`** | **`12`** | **`87`** | **`178`** | **`1051`** |
+| **TN19** | `115` | `0` | `30` | `21` | **`166`** |
+| **TNDL** | `261` | `14` | `2` | `48` | **`325`** |
+| **TT12** | `107` | `0` | `29` | `49` | **`185`** |
+| **BIM2** | `225` | `0` | `7` | `19` | **`251`** |
+| **Tổng** | **`708`** | **`14`** | **`68`** | **`137`** | **`927`** |
 
-> *Ghi chú đồng bộ phiên bản V3 (`commit 7d394eb`):* Sau khi nâng cấp [03_tile_slicer.py](../../../../modules/module1_ortho_pipeline/scripts/03_tile_slicer.py) lên bản V3 (tách thêm nhánh `BIM2` Block 2 theo Bắc–Nam kèm vùng đệm cách ly `±1.5m` để `BIM2` có mặt trong `Val` và siết chặt bộ lọc pixel hợp lệ), bộ dữ liệu đầu vào thực tế dùng để huấn luyện AI 1 tại [task2_1_ai1_ortho_obb/README.md](../task2_1_ai1_ortho_obb/README.md) gồm **`927` mảnh gốc** (`722 train` gốc + `68 val` + `137 test`), cộng thêm `354` ảnh `SeamlineShift + ElasticTransform` thành `1.076` ảnh `train`. Bảng 2.2 ở trên lưu lại thống kê lần cắt sơ bộ trước bản vá V3.
+> *Ghi chú đồng bộ phiên bản V3 (`commit 7d394eb`):* Sau khi nâng cấp [03_tile_slicer.py](../../../../modules/module1_ortho_pipeline/scripts/03_tile_slicer.py) lên bản V3 (tách thêm nhánh `BIM2` Block 2 theo Bắc–Nam kèm vùng đệm cách ly `±1.5m` để `BIM2` có `7` mảnh trong `Val` và siết chặt bộ lọc pixel hợp lệ), bộ dữ liệu đầu vào chính thức gồm **`927` mảnh gốc** (`722 train` gốc = `708` dương + `14` nền âm, `68 val`, `137 test`; bản cắt sơ bộ V1 trước đó là `1.051` mảnh), cộng thêm `354` ảnh `SeamlineShift + ElasticTransform` thành `1.076` ảnh `train` tại [task2_1_ai1_ortho_obb/README.md](../task2_1_ai1_ortho_obb/README.md). Bảng 2.2 và tệp [metrics/tile_slicer_summary.csv](metrics/tile_slicer_summary.csv) đã được đồng bộ 100% theo bản V3 (`927` mảnh).
 
 ### 2.3. Thống kê hiệu quả cờ `--exclude -z 15-21`, Tỷ lệ nén so với GeoTIFF gốc & 04 gói `PMTiles` bàn giao cho Module 3
 | Mã nhà máy | Ảnh Ortho `.tif` gốc | Gói bàn giao `.pmtiles` | Ô thô (`-z 14-22` không lọc) | Ô thực xuất (`--exclude -z 15-21`) | Tỷ lệ giảm ô rỗng/dư | Dung lượng `.pmtiles` (Tỷ lệ nén vs `.tif`) | Tốc độ tải TB |

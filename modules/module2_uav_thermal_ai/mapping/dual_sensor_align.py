@@ -90,6 +90,15 @@ ZH20T_RGB_FOCAL_PX: float = 2950.0  # f_w ≈ 4.5 mm trên cảm biến 1/2.3" (
 ZH20T_OPTICAL_SCALE_PRIOR: float = 2.61  # f_w_px / f_t_px ≈ 2950 / 1125
 
 
+def apply_along_track_shift(h_mat: np.ndarray, dcy_px: float) -> np.ndarray:
+    """Áp dụng phép tịnh tiến dọc đường bay T_shift(0, dcy_px) @ H trong hệ tọa độ đồng nhất."""
+    h_out = np.asarray(h_mat, dtype=np.float64).copy()
+    if abs(dcy_px) <= 1e-12:
+        return h_out
+    t_shift = np.array([[1.0, 0.0, 0.0], [0.0, 1.0, float(dcy_px)], [0.0, 0.0, 1.0]], dtype=np.float64)
+    return t_shift @ h_out
+
+
 @dataclass
 class AltitudeHomographyProfile:
     """Lưu ma trận đồng trục Dual-sensor Homography H_thermal->rgb (3x3) cho 1 tầng độ cao."""
@@ -118,8 +127,7 @@ class AltitudeHomographyProfile:
             alt_m = float(recorded_agl_m) if recorded_agl_m is not None else self.nominal_altitude_m
             gsd_m = estimate_rgb_gsd_cm(alt_m, camera_model=self.camera_model) / 100.0
             dcy_px = self.motion_beta_along * (float(d_along_m) / max(gsd_m, 1e-4))
-            t_shift = np.array([[1.0, 0.0, 0.0], [0.0, 1.0, dcy_px], [0.0, 0.0, 1.0]], dtype=np.float64)
-            h_mat = t_shift @ h_mat
+            h_mat = apply_along_track_shift(h_mat, dcy_px)
         return h_mat
 
 
@@ -422,8 +430,8 @@ def _score_motion_beta(
         r_boxes = np.asarray(rec["rgb_panels_px"], dtype=np.float64)
         if t_boxes.size == 0 or r_boxes.size == 0:
             continue
-        h_c = h_base.copy()
-        h_c[1, 2] += _compute_pair_dcy(rec, beta_cand, nominal_alt, camera_model)
+        dcy_px = _compute_pair_dcy(rec, beta_cand, nominal_alt, camera_model)
+        h_c = apply_along_track_shift(h_base, dcy_px)
         r_centers = r_boxes.mean(axis=1)
         for t_poly in t_boxes:
             proj = project_thermal_corners_to_rgb(t_poly, h_c)
@@ -816,8 +824,7 @@ class DualSensorAligner:
             if abs(beta_interp) > 1e-9 and abs(d_along_m) > 1e-6:
                 gsd_m = estimate_rgb_gsd_cm(h_alt, camera_model=self.camera_model) / 100.0
                 dcy_px = beta_interp * (float(d_along_m) / max(gsd_m, 1e-4))
-                t_shift = np.array([[1.0, 0.0, 0.0], [0.0, 1.0, dcy_px], [0.0, 0.0, 1.0]], dtype=np.float64)
-                h_interp = t_shift @ h_interp
+                h_interp = apply_along_track_shift(h_interp, dcy_px)
             return f"INTERP({p_lo.altitude_band}-{p_hi.altitude_band})", h_interp, h_alt
         return None
 

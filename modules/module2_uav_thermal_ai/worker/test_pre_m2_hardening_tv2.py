@@ -58,11 +58,45 @@ def test_iec_classifier_preserves_valid_contract_behavior() -> None:
     assert res_coa2.om_priority == "MEDIUM"
     assert res_coa2.temp_delta_measured_c == 15.0
     assert res_coa2.temp_delta_norm_1000wm2_c == 15.0
+    assert res_coa2.irradiance_exponent_x == 1.5
+    assert res_coa2.low_delta_t_warning is False
 
-    res_coa3 = classify_iec_coa("SingleHotSpot", temp_max_c=65.0, temp_median_ref_c=40.0, irradiance_wm2=800.0)
-    assert res_coa3.iec_coa_class == 3
-    assert res_coa3.om_priority == "HIGH"
-    assert res_coa3.temp_delta_norm_1000wm2_c == 31.25
+    # Điều 7.4 IEC TS 62446-3: SingleHotSpot cục bộ dùng x=1.5 -> 25 * (1000/800)^1.5 = 34.94°C
+    res_coa3_local = classify_iec_coa("SingleHotSpot", temp_max_c=65.0, temp_median_ref_c=40.0, irradiance_wm2=800.0)
+    assert res_coa3_local.iec_coa_class == 3
+    assert res_coa3_local.om_priority == "HIGH"
+    assert res_coa3_local.irradiance_exponent_x == 1.5
+    assert res_coa3_local.temp_delta_norm_1000wm2_c == 34.94
+
+    # Bất thường diện rộng (Bypass / MultiHotSpot / ModuleOpenCircuit) dùng x=1.0 -> 25 * (1000/800)^1.0 = 31.25°C
+    res_coa3_wide = classify_iec_coa("Bypass", temp_max_c=65.0, temp_median_ref_c=40.0, irradiance_wm2=800.0)
+    assert res_coa3_wide.iec_coa_class == 3
+    assert res_coa3_wide.om_priority == "HIGH"
+    assert res_coa3_wide.irradiance_exponent_x == 1.0
+    assert res_coa3_wide.temp_delta_norm_1000wm2_c == 31.25
+
+    # Ngưỡng sàn ΔT < 2.0°C gắn cờ low_delta_t_warning để chuyển PENDING_QC
+    res_low_dt = classify_iec_coa("SingleHotSpot", temp_max_c=41.5, temp_median_ref_c=40.0, irradiance_wm2=850.0)
+    assert res_low_dt.low_delta_t_warning is True
+
+    # Phân tách mức kiểm định theo AGL thực đo (Cell-Level >= 5x5 vs Screening-Level < 5x5)
+    gsd_cell = evaluate_thermal_gsd("DJI_ZH20T", 31.0)
+    assert gsd_cell.passes_iec_5x5_cell_level is True
+    assert gsd_cell.inspection_tier == "CELL_LEVEL"
+    gsd_screen = evaluate_thermal_gsd("DJI_ZH20T", 39.0)
+    assert gsd_screen.passes_iec_5x5_cell_level is False
+    assert gsd_screen.inspection_tier == "SCREENING_LEVEL"
+
+
+def test_apply_along_track_shift_preserves_projective_composition() -> None:
+    h_base = np.array(
+        [[2.6, 0.02, 120.0], [-0.01, 2.6, 95.0], [1.5e-5, -2.0e-5, 1.0]],
+        dtype=np.float64,
+    )
+    dcy_px = 18.5
+    h_shifted = dual_sensor_align.apply_along_track_shift(h_base, dcy_px)
+    t_shift = np.array([[1.0, 0.0, 0.0], [0.0, 1.0, dcy_px], [0.0, 0.0, 1.0]], dtype=np.float64)
+    np.testing.assert_allclose(h_shifted, t_shift @ h_base, rtol=1e-12, atol=1e-12)
 
 
 # ---------------------------------------------------------------------------

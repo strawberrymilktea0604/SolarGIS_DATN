@@ -262,18 +262,20 @@ def test_multiview_aggregation_nadir_selection_max_delta_t_and_conflict_detectio
 
     rec_by_mid = {r.module_id: r for r in summary.records}
 
-    # Kiểm tra Kịch bản A: Nadir-best = pair-3, MAX(ΔT) = 22.5°C, ΔT_norm = 22.5 * (1000/800) = 28.12°C, CoA 3 HIGH
+    # Kiểm tra Kịch bản A: Nadir-best = pair-3, MAX(ΔT) = 22.5°C,
+    # SingleHotSpot dùng hệ số mũ x = 1.5 theo Điều 7.4 IEC TS 62446-3 -> ΔT_norm = 22.5 * (1000/800)^1.5 = 31.44°C, CoA 3 HIGH
     rec_a = rec_by_mid["tn19_block1_string1_00010"]
     assert rec_a.best_image_pair_id == "pair-3"
     assert rec_a.observation_count == 4
     assert abs(rec_a.temp_delta_measured_c - 22.5) < 1e-6
-    assert abs(rec_a.temp_delta_norm_1000wm2_c - 28.12) < 0.05
+    assert abs(rec_a.temp_delta_norm_1000wm2_c - 31.44) < 0.05
     assert rec_a.iec_coa_class == 3
     assert rec_a.om_priority == "HIGH"
     assert rec_a.qc_status == "AUTO_VERIFIED"
     assert not rec_a.cross_frame_conflict
 
     # Kiểm tra Kịch bản B: đa số 2/3 thắng về _00050, không sinh bản ghi ma _00051, gắn cờ PENDING_QC!
+    # Bypass diện rộng dùng x = 1.0 -> ΔT_norm = 26.0 * (1000/800)^1.0 = 32.50°C
     rec_b = rec_by_mid["tn19_block1_string2_00050"]
     assert "tn19_block1_string2_00051" not in rec_by_mid
     assert rec_b.observation_count == 3
@@ -281,6 +283,7 @@ def test_multiview_aggregation_nadir_selection_max_delta_t_and_conflict_detectio
     assert rec_b.qc_status == "PENDING_QC"
     assert any("CROSS_FRAME_ID_CONFLICT" in r for r in rec_b.qc_reasons)
     assert abs(rec_b.temp_delta_measured_c - 26.0) < 1e-6
+    assert abs(rec_b.temp_delta_norm_1000wm2_c - 32.50) < 0.05
 
 
 def test_dynamic_ironbow_and_radiometric_fault_temperature_extraction():

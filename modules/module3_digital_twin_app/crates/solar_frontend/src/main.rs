@@ -203,25 +203,86 @@ fn handle_sse_campaign_event(ev: web_sys::MessageEvent, signals: AppSignals) {
     }
 }
 
-fn setup_sse_stream(
-    signals: AppSignals,
-    sse_source: StoredValue<Option<web_sys::EventSource>>,
-    sse_cb: StoredValue<Option<Closure<dyn FnMut(web_sys::MessageEvent)>>>,
-) {
-    if sse_source.get_value().is_some() {
+#[derive(Clone, Copy)]
+struct SseHandles {
+    source: StoredValue<Option<web_sys::EventSource>>,
+    message_cb: StoredValue<Option<Closure<dyn FnMut(web_sys::MessageEvent)>>>,
+    open_cb: StoredValue<Option<Closure<dyn FnMut(web_sys::Event)>>>,
+    error_cb: StoredValue<Option<Closure<dyn FnMut(web_sys::Event)>>>,
+}
+
+impl SseHandles {
+    fn new() -> Self {
+        Self {
+            source: store_value(None),
+            message_cb: store_value(None),
+            open_cb: store_value(None),
+            error_cb: store_value(None),
+        }
+    }
+
+    fn close_and_clear(&self) {
+        if let Some(es) = self.source.get_value() {
+            es.set_onopen(None);
+            es.set_onerror(None);
+            es.close();
+        }
+        self.message_cb.set_value(None);
+        self.open_cb.set_value(None);
+        self.error_cb.set_value(None);
+        self.source.set_value(None);
+    }
+}
+
+fn setup_sse_stream(signals: AppSignals, handles: &SseHandles) {
+    if handles.source.get_value().is_some() {
         return;
     }
     let Ok(es) = web_sys::EventSource::new("/api/events/stream") else {
+        signals.sse_connected.set(false);
         return;
     };
-    signals.sse_connected.set(true);
-    let cb = Closure::wrap(Box::new(move |ev: web_sys::MessageEvent| {
+    let had_disconnect = std::rc::Rc::new(std::cell::Cell::new(false));
+    let had_disconnect_open = std::rc::Rc::clone(&had_disconnect);
+    let open_cb = Closure::wrap(Box::new(move |_ev: web_sys::Event| {
+        signals.sse_connected.set(true);
+        if had_disconnect_open.replace(false) {
+            sync_selected_campaign_faults(signals, signals.selected_campaign_id.get_untracked());
+        }
+    }) as Box<dyn FnMut(web_sys::Event)>);
+
+    let had_disconnect_err = std::rc::Rc::clone(&had_disconnect);
+    let error_cb = Closure::wrap(Box::new(move |_ev: web_sys::Event| {
+        signals.sse_connected.set(false);
+        had_disconnect_err.set(true);
+    }) as Box<dyn FnMut(web_sys::Event)>);
+
+    let msg_cb = Closure::wrap(Box::new(move |ev: web_sys::MessageEvent| {
         handle_sse_campaign_event(ev, signals);
     }) as Box<dyn FnMut(web_sys::MessageEvent)>);
 
-    let _ = es.add_event_listener_with_callback("campaign_event", cb.as_ref().unchecked_ref());
-    sse_cb.set_value(Some(cb));
-    sse_source.set_value(Some(es));
+    es.set_onopen(Some(open_cb.as_ref().unchecked_ref()));
+    es.set_onerror(Some(error_cb.as_ref().unchecked_ref()));
+    let _ = es.add_event_listener_with_callback("campaign_event", msg_cb.as_ref().unchecked_ref());
+    handles.open_cb.set_value(Some(open_cb));
+    handles.error_cb.set_value(Some(error_cb));
+    handles.message_cb.set_value(Some(msg_cb));
+    handles.source.set_value(Some(es));
+}
+
+fn apply_campaign_fault_states_response(
+    signals: AppSignals,
+    is_latest: bool,
+    resp: solar_shared::CampaignFaultStatesResponse,
+) {
+    apply_faults_to_webgl_and_cache(signals, is_latest, resp.faults);
+    signals
+        .unmatched_observations_count
+        .set(resp.unmatched_observations_count);
+    signals
+        .aisle_intrusion_warning
+        .set(resp.aisle_intrusion_warning);
+    signals.strip_qc_warning.set(resp.strip_qc_warning);
 }
 
 fn fetch_initial_health_and_plants(signals: AppSignals) {
@@ -306,14 +367,7 @@ fn fetch_plant_campaigns_and_blocks(signals: AppSignals, p_code_async: String) {
                             {
                                 return;
                             }
-                            apply_faults_to_webgl_and_cache(signals, true, resp.faults);
-                            signals
-                                .unmatched_observations_count
-                                .set(resp.unmatched_observations_count);
-                            signals
-                                .aisle_intrusion_warning
-                                .set(resp.aisle_intrusion_warning);
-                            signals.strip_qc_warning.set(resp.strip_qc_warning);
+                            apply_campaign_fault_states_response(signals, true, resp);
                         }
                     } else {
                         signals.qc_queue.set(Vec::new());
@@ -361,14 +415,7 @@ fn sync_selected_campaign_faults(signals: AppSignals, camp_opt: Option<uuid::Uui
                     if signals.campaign_request_epoch.get_untracked() != camp_epoch {
                         return;
                     }
-                    apply_faults_to_webgl_and_cache(signals, true, resp.faults);
-                    signals
-                        .unmatched_observations_count
-                        .set(resp.unmatched_observations_count);
-                    signals
-                        .aisle_intrusion_warning
-                        .set(resp.aisle_intrusion_warning);
-                    signals.strip_qc_warning.set(resp.strip_qc_warning);
+                    apply_campaign_fault_states_response(signals, true, resp);
                 }
             });
         } else {
@@ -386,14 +433,7 @@ fn sync_selected_campaign_faults(signals: AppSignals, camp_opt: Option<uuid::Uui
                 if signals.campaign_request_epoch.get_untracked() != camp_epoch {
                     return;
                 }
-                apply_faults_to_webgl_and_cache(signals, resp.is_latest, resp.faults);
-                signals
-                    .unmatched_observations_count
-                    .set(resp.unmatched_observations_count);
-                signals
-                    .aisle_intrusion_warning
-                    .set(resp.aisle_intrusion_warning);
-                signals.strip_qc_warning.set(resp.strip_qc_warning);
+                apply_campaign_fault_states_response(signals, resp.is_latest, resp);
             }
             Err(e) => {
                 if signals.campaign_request_epoch.get_untracked() != camp_epoch {
@@ -416,15 +456,12 @@ fn SolarDigitalTwinApp() -> impl IntoView {
     let map_click_cb: StoredValue<Option<Closure<dyn FnMut(wasm_bindgen::JsValue)>>> =
         store_value(None);
     let cursor_cb: StoredValue<Option<Closure<dyn FnMut(f64, f64, f64)>>> = store_value(None);
-    let sse_source: StoredValue<Option<web_sys::EventSource>> = store_value(None);
-    let sse_cb: StoredValue<Option<Closure<dyn FnMut(web_sys::MessageEvent)>>> = store_value(None);
+    let sse_handles = SseHandles::new();
     let keydown_cb: StoredValue<Option<Closure<dyn FnMut(web_sys::KeyboardEvent)>>> =
         store_value(None);
 
     on_cleanup(move || {
-        if let Some(es) = sse_source.get_value() {
-            es.close();
-        }
+        sse_handles.close_and_clear();
         keydown_cb.update_value(|opt| {
             if let Some(cb) = opt.take() {
                 if let Some(w) = web_sys::window() {
@@ -435,15 +472,13 @@ fn SolarDigitalTwinApp() -> impl IntoView {
         });
         map_click_cb.set_value(None);
         cursor_cb.set_value(None);
-        sse_cb.set_value(None);
-        sse_source.set_value(None);
     });
 
     // 1. Nạp /api/health, /api/plants, đăng ký bàn phím & khởi tạo SSE 1 lần khi mount
     create_effect(move |_| {
         fetch_initial_health_and_plants(signals);
         setup_global_keydown(signals, keydown_cb);
-        setup_sse_stream(signals, sse_source, sse_cb);
+        setup_sse_stream(signals, &sse_handles);
     });
 
     // 2. Khi đổi nhà máy: khởi tạo lại MapLibre WebGL, nạp danh sách campaigns & blocks_summary
