@@ -1,0 +1,169 @@
+{
+  "generated_at": "2026-12-17T16:56:59.357380+00:00",
+  "target_url": "http://127.0.0.1:8080",
+  "r2_base_url": "https://cdn.solargis.id.vn",
+  "core_passed": false,
+  "r2_public_ready": true,
+  "checks": [
+    {
+      "check_id": "7.0-01",
+      "name": "NGINX Single-Origin / Health / Dynamic pmtiles_url / SSE Headers",
+      "passed": true,
+      "health_status": 200,
+      "health_ms": 8.33,
+      "plants_status": 200,
+      "plants_ms": 58.25,
+      "plants_count": 4,
+      "pmtiles_urls": {
+        "TN19": "https://cdn.solargis.id.vn/tn19_ortho.pmtiles",
+        "BIM2": "https://cdn.solargis.id.vn/bim2_ortho.pmtiles",
+        "TNDL": "https://cdn.solargis.id.vn/tndl_ortho.pmtiles",
+        "TT12": "https://cdn.solargis.id.vn/tt12_ortho.pmtiles"
+      },
+      "wasm_gzip_probe": {
+        "tested": false
+      },
+      "sse_probe": {
+        "ok": true,
+        "status": 200,
+        "content_type": "text/event-stream",
+        "cache_control": "no-cache",
+        "x_accel_buffering": "",
+        "connect_ms": 1.88
+      }
+    },
+    {
+      "check_id": "7.0-02",
+      "name": "PMTiles HTTP 206 Range Requests (Local NGINX/Backend)",
+      "passed": true,
+      "details": {
+        "source": "local",
+        "base_url": "http://127.0.0.1:8080",
+        "repeats_per_plant": 5,
+        "all_206_ok": true,
+        "header_16kb_avg_ms": 7.9,
+        "header_16kb_p50_ms": 5.81,
+        "header_16kb_p95_ms": 18.23,
+        "chunk_32kb_avg_ms": 8.6,
+        "chunk_32kb_p50_ms": 5.8,
+        "chunk_32kb_p95_ms": 27.39,
+        "per_plant": {
+          "TN19": {
+            "path": "/tiles/tn19_ortho.pmtiles",
+            "status_header": 206,
+            "status_chunk": 206,
+            "content_range": "bytes 0-16383/12716707",
+            "cors_allow_origin": "*",
+            "header_p50_ms": 5.72,
+            "chunk_p50_ms": 6.17,
+            "error": null
+          },
+          "BIM2": {
+            "path": "/tiles/bim2_ortho.pmtiles",
+            "status_header": 206,
+            "status_chunk": 206,
+            "content_range": "bytes 0-16383/24847586",
+            "cors_allow_origin": "*",
+            "header_p50_ms": 5.67,
+            "chunk_p50_ms": 5.95,
+            "error": null
+          },
+          "TNDL": {
+            "path": "/tiles/tndl_ortho.pmtiles",
+            "status_header": 206,
+            "status_chunk": 206,
+            "content_range": "bytes 0-16383/19036758",
+            "cors_allow_origin": "*",
+            "header_p50_ms": 6.28,
+            "chunk_p50_ms": 4.99,
+            "error": null
+          },
+          "TT12": {
+            "path": "/tiles/tt12_ortho.pmtiles",
+            "status_header": 206,
+            "status_chunk": 206,
+            "content_range": "bytes 0-16383/21209527",
+            "cors_allow_origin": "*",
+            "header_p50_ms": 5.36,
+            "chunk_p50_ms": 5.8,
+            "error": null
+          }
+        }
+      }
+    },
+    {
+      "check_id": "7.0-03",
+      "name": "PMTiles HTTP 206 Probe (Cloudflare R2 Public)",
+      "passed": true,
+      "advisory": true,
+      "details": {
+        "source": "cloudflare_r2",
+        "base_url": "https://cdn.solargis.id.vn",
+        "repeats_per_plant": 2,
+        "all_206_ok": true,
+        "header_16kb_avg_ms": 1606.9,
+        "header_16kb_p50_ms": 314.11,
+        "header_16kb_p95_ms": 10485.96,
+        "chunk_32kb_avg_ms": 400.41,
+        "chunk_32kb_p50_ms": 345.11,
+        "chunk_32kb_p95_ms": 807.51,
+        "per_plant": {
+          "TN19": {
+            "path": "/tn19_ortho.pmtiles",
+            "status_header": 206,
+            "status_chunk": 206,
+            "content_range": "bytes 0-16383/12716707",
+            "cors_allow_origin": "http://localhost",
+            "header_p50_ms": 278.85,
+            "chunk_p50_ms": 469.02,
+            "error": null
+          },
+          "BIM2": {
+            "path": "/bim2_ortho.pmtiles",
+            "status_header": 206,
+            "status_chunk": 206,
+            "content_range": "bytes 0-16383/24847586",
+            "cors_allow_origin": "http://localhost",
+            "header_p50_ms": 287.6,
+            "chunk_p50_ms": 302.87,
+            "error": null
+          },
+          "TNDL": {
+            "path": "/tndl_ortho.pmtiles",
+            "status_header": 206,
+            "status_chunk": 206,
+            "content_range": "bytes 0-16383/19036758",
+            "cors_allow_origin": "http://localhost",
+            "header_p50_ms": 536.76,
+            "chunk_p50_ms": 291.02,
+            "error": null
+          },
+          "TT12": {
+            "path": "/tt12_ortho.pmtiles",
+            "status_header": 206,
+            "status_chunk": 206,
+            "content_range": "bytes 0-16383/21209527",
+            "cors_allow_origin": "http://localhost",
+            "header_p50_ms": 314.11,
+            "chunk_p50_ms": 290.24,
+            "error": null
+          }
+        }
+      }
+    },
+    {
+      "check_id": "7.0B-01",
+      "name": "GET /api/campaigns/:id/al_dataset_export (JSON & YOLO)",
+      "passed": false,
+      "create_campaign_ms": 82.67,
+      "json_status": 404,
+      "json_ms": 26.08,
+      "yolo_status": 404,
+      "yolo_ms": 15.2,
+      "yolo_content_type": "",
+      "total_samples": null,
+      "human_confirmed_count": null,
+      "human_corrected_count": null
+    }
+  ]
+}
