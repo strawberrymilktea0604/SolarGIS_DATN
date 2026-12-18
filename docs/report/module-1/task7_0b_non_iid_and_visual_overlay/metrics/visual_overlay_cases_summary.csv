@@ -1,0 +1,9 @@
+﻿plant_code,image_name,altitude_m,pitch_deg,yaw_deg,target_module_id,n_panels_in_crop,ecc_cc,shift_px,shift_cm,output_figure
+TN19,DJI_20260411083008_0068_W.JPG,31.01,-88.7,-91.0,tn19_block2_string1_04706,395,0.4157,76.15,557.4,docs/report/module-1/task7_0b_non_iid_and_visual_overlay/figures/overlay_cases/TN19_DJI_20260411083008_0068_W.png
+TN19,DJI_20260411083012_0070_W.JPG,31.01,-88.7,-91.0,tn19_block2_string1_04701,415,0.1943,119.16,872.2,docs/report/module-1/task7_0b_non_iid_and_visual_overlay/figures/overlay_cases/TN19_DJI_20260411083012_0070_W.png
+BIM2,DJI_0047_W.JPG,29.89,-90.0,-69.1,bim2_block1_string23_18915,353,0.2403,83.37,610.2,docs/report/module-1/task7_0b_non_iid_and_visual_overlay/figures/overlay_cases/BIM2_DJI_0047_W.png
+BIM2,DJI_0049_W.JPG,29.9,-90.0,-69.1,bim2_block1_string23_18700,324,0.3015,47.52,347.8,docs/report/module-1/task7_0b_non_iid_and_visual_overlay/figures/overlay_cases/BIM2_DJI_0049_W.png
+TNDL,DJI_20260411145705_0001_W.JPG,34.06,-90.5,-42.2,tndl_block4_string1_21101,184,0.3723,56.9,416.5,docs/report/module-1/task7_0b_non_iid_and_visual_overlay/figures/overlay_cases/TNDL_DJI_20260411145705_0001_W.png
+TNDL,DJI_20260411145721_0009_W.JPG,29.98,-90.5,89.7,tndl_block4_string1_21124,288,0.3554,58.15,425.7,docs/report/module-1/task7_0b_non_iid_and_visual_overlay/figures/overlay_cases/TNDL_DJI_20260411145721_0009_W.png
+TT12,DJI_20260412085447_0002_W.JPG,38.95,-90.1,89.2,tt12_block4_string1_10612,498,0.3263,49.06,359.1,docs/report/module-1/task7_0b_non_iid_and_visual_overlay/figures/overlay_cases/TT12_DJI_20260412085447_0002_W.png
+TT12,DJI_20260412085449_0003_W.JPG,38.97,-90.1,89.2,tt12_block4_string1_10612,462,0.3404,50.08,366.6,docs/report/module-1/task7_0b_non_iid_and_visual_overlay/figures/overlay_cases/TT12_DJI_20260412085449_0003_W.png
