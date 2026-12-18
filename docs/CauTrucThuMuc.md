@@ -62,6 +62,8 @@ solargis-digital-twin-rust/
 
 │       │   └── task6_1_6_2_end_to_end_and_cross_audit/   # Minh chứng TV1: Toàn trình 4 trạm M2, Quang học IEC 5x5 & Failure Cases
 
+│       │   └── task7_0b_non_iid_and_visual_overlay/      # Minh chứng TV1 (7.0B-Geo): Non-IID 4 nhà máy, Kiểm toán TT12 & Warped UAV over Ortho Z21
+
 │       ├── task1_4_rgb_split_dewarp/              # Minh chứng TV2: Spatial Split 15m & Khử méo DewarpData (P=K)
 
 │       ├── task1_5_thermal_sdk_iec/               # Minh chứng TV2: DJI Thermal SDK & Chuẩn hóa 4 lớp IEC
@@ -183,6 +185,12 @@ solargis-digital-twin-rust/
 │   │   │   ├── 15\_week6\_e2e\_4plants\_m2\_benchmark.py  # Đo End-to-End Throughput & SLA toàn trình 4 nhà máy (Mốc M2)
 
 │   │   │   ├── 16\_generate\_week6\_report.py            # Tổng hợp báo cáo nghiệm thu Đầu việc 6.1 & 6.2
+
+│   │   │   ├── 17\_audit\_tt12\_pca\_vs\_onnx\_sample.py      # Kiểm toán phân tầng độc lập 80 mẫu PCA V3 vs 20 mẫu ONNX-only TT12
+
+│   │   │   ├── 18\_week7\_non\_iid\_4plants\_profile.py       # Tổng hợp hồ sơ Non-IID 4 nhà máy cho 4 Client PFL & đồng bộ TT12
+
+│   │   │   ├── 19\_week7\_warped\_uav\_over\_ortho\_z21.py     # Xuất bộ ảnh đối chiếu Warped UAV RGB trên nền Ortho Z21 (Alpha 50% & Checkerboard)
 
 │   │   │   └── QGIS/                                  # Tập lệnh tiện ích PyQGIS tạo lưới, mã module\_id & aoi\_boundary
 
