@@ -48,7 +48,7 @@ import time
 import uuid
 from collections import Counter, defaultdict
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple
 
 import cv2
 import matplotlib
@@ -58,7 +58,9 @@ import matplotlib.pyplot as plt
 import numpy as np
 from pyproj import Transformer
 from scipy.spatial import cKDTree
-from ultralytics import YOLO
+
+if TYPE_CHECKING:
+    from ultralytics import YOLO
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 if str(REPO_ROOT) not in sys.path:
@@ -1436,6 +1438,7 @@ def _ensure_onnx_exports(tag: str, pt_path: Path, imgsz: int) -> Tuple[Path, Pat
     import onnx
     import torch
     from onnxruntime.quantization import QuantType, quantize_dynamic
+    from ultralytics import YOLO
 
     onnx_fp32_path = pt_path.with_suffix(ONNX_SUFFIX)
     onnx_int8_path = pt_path.with_name(pt_path.stem + f"_int8{ONNX_SUFFIX}")
@@ -1487,6 +1490,8 @@ def _ensure_onnx_exports(tag: str, pt_path: Path, imgsz: int) -> Tuple[Path, Pat
 
 
 def _benchmark_onnx_models() -> List[Dict[str, Any]]:
+    from ultralytics import YOLO
+
     onnx_results: List[Dict[str, Any]] = []
     model_specs = [
         ("AI_2A_RGB_Panel", WEIGHTS_AI2A, 1024, RGB_VAL_IMAGES, RGB_VAL_LABELS, 1, 12, 0.35),
@@ -2017,6 +2022,8 @@ def write_csv(path: Path, rows: Sequence[Dict[str, Any]]) -> None:
 
 
 def main() -> None:
+    from ultralytics import YOLO
+
     t_all = time.perf_counter()
     METRICS_DIR.mkdir(parents=True, exist_ok=True)
     FIGURES_DIR.mkdir(parents=True, exist_ok=True)
