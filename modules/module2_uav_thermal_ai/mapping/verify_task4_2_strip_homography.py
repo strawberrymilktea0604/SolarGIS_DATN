@@ -35,7 +35,7 @@ import sys
 import time
 from dataclasses import asdict
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple
 
 import cv2
 import matplotlib
@@ -46,7 +46,9 @@ from matplotlib.patches import Polygon as MplPolygon
 import numpy as np
 from pyproj import Transformer
 from scipy.spatial import cKDTree
-from ultralytics import YOLO
+
+if TYPE_CHECKING:
+    from ultralytics import YOLO
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 if str(REPO_ROOT) not in sys.path:
@@ -263,6 +265,8 @@ def load_or_extract_strip_frames(
         return frames, model
 
     if model is None:
+        from ultralytics import YOLO
+
         print(f"[INFO] Nạp trọng số AI 2A: {WEIGHTS_AI2A.name} ...")
         model = YOLO(str(WEIGHTS_AI2A))
 
