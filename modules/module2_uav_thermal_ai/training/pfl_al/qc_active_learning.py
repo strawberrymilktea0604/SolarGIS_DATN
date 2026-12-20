@@ -182,6 +182,35 @@ def load_manifest_index(manifest_csv: Path | None) -> Dict[str, Dict[str, float]
     return index
 
 
+def _compute_export_qc_gates(export_sig: AlExportSignal) -> Tuple[float, float, float]:
+    """Compute (margin, conflict, aisle) QC gates from explicit AL export signals."""
+    g_margin = 1.0 if export_sig.hungarian_margin < HUNGARIAN_MARGIN_THRESHOLD else 0.0
+    g_conflict = 1.0 if export_sig.has_id_conflict else 0.0
+    g_aisle = 1.0 if export_sig.aisle_intrusion_rate > AISLE_INTRUSION_THRESHOLD else 0.0
+    if export_sig.qc_status in HUMAN_VERIFIED_STATUSES:
+        g_margin = max(g_margin, 0.75)
+    return g_margin, g_conflict, g_aisle
+
+
+def _compute_prior_qc_gates(
+    plant_prior: Mapping[str, float],
+    rtk_flag: float,
+    low_conf_density: float,
+) -> Tuple[float, float, float]:
+    """Compute fallback (margin, conflict, aisle) QC gates from plant-level priors."""
+    prior_pending = float(plant_prior.get("pending_qc_rate", 0.0))
+    prior_conflict = float(plant_prior.get("conflict_rate", 0.0))
+    prior_aisle = float(plant_prior.get(KEY_AISLE_INTRUSION_RATE, 0.0))
+    g_margin = float(np.clip(0.5 * prior_pending + 0.5 * low_conf_density, 0.0, 1.0))
+    g_conflict = float(np.clip(prior_conflict + (0.25 if rtk_flag < 50.0 else 0.0), 0.0, 1.0))
+    g_aisle = (
+        1.0
+        if prior_aisle > AISLE_INTRUSION_THRESHOLD
+        else float(np.clip(prior_aisle / AISLE_INTRUSION_THRESHOLD, 0.0, 0.5))
+    )
+    return g_margin, g_conflict, g_aisle
+
+
 def _compute_five_qc_gates(
     image_path: Path,
     plant_code: str,
@@ -196,18 +225,9 @@ def _compute_five_qc_gates(
     px_per_cell = float(manifest_meta.get(KEY_PIXELS_PER_CELL, 5.66))
 
     if export_sig is not None:
-        g_margin = 1.0 if export_sig.hungarian_margin < HUNGARIAN_MARGIN_THRESHOLD else 0.0
-        g_conflict = 1.0 if export_sig.has_id_conflict else 0.0
-        g_aisle = 1.0 if export_sig.aisle_intrusion_rate > AISLE_INTRUSION_THRESHOLD else 0.0
-        if export_sig.qc_status in HUMAN_VERIFIED_STATUSES:
-            g_margin = max(g_margin, 0.75)
+        g_margin, g_conflict, g_aisle = _compute_export_qc_gates(export_sig)
     else:
-        prior_pending = float(plant_prior.get("pending_qc_rate", 0.0))
-        prior_conflict = float(plant_prior.get("conflict_rate", 0.0))
-        prior_aisle = float(plant_prior.get(KEY_AISLE_INTRUSION_RATE, 0.0))
-        g_margin = float(np.clip(0.5 * prior_pending + 0.5 * low_conf_density, 0.0, 1.0))
-        g_conflict = float(np.clip(prior_conflict + (0.25 if rtk_flag < 50.0 else 0.0), 0.0, 1.0))
-        g_aisle = 1.0 if prior_aisle > AISLE_INTRUSION_THRESHOLD else float(np.clip(prior_aisle / AISLE_INTRUSION_THRESHOLD, 0.0, 0.5))
+        g_margin, g_conflict, g_aisle = _compute_prior_qc_gates(plant_prior, rtk_flag, low_conf_density)
 
     g_hard_agc = estimate_hard_agc_score(image_path, plant_code, agl_m)
     g_non_rtk_spot = 1.0 if (rtk_flag < 50.0 or px_per_cell < IEC_CELL_PIXELS_THRESHOLD) else 0.0

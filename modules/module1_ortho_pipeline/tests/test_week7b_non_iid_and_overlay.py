@@ -13,7 +13,8 @@ SCRIPT_19 = REPO_ROOT / "modules" / "module1_ortho_pipeline" / "scripts" / "19_w
 def test_non_iid_4plants_profile_integrity():
     csv_path = REPORT_DIR / "metrics" / "non_iid_4plants_profile.csv"
     json_path = REPORT_DIR / "metrics" / "non_iid_and_tt12_summary.json"
-    assert csv_path.exists() and json_path.exists()
+    assert csv_path.exists()
+    assert json_path.exists()
 
     df = pd.read_csv(csv_path)
     assert set(df["plant_code"]) == {"TN19", "BIM2", "TNDL", "TT12"}

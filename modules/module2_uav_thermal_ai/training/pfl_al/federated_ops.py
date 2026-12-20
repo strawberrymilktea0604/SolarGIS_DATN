@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import copy
 from pathlib import Path
-from typing import Dict, List, Mapping, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, Sequence, Tuple
 
 import torch
 
@@ -83,7 +83,7 @@ def normalize_client_weights(
     total = sum(raw_weights.values())
     if total <= 0.0:
         uniform = 1.0 / max(len(raw_weights), 1)
-        return {client: uniform for client in raw_weights}
+        return dict.fromkeys(raw_weights, uniform)
     return {client: val / total for client, val in raw_weights.items()}
 
 
@@ -183,13 +183,21 @@ def compute_communication_summary(
     )
 
 
+def _load_ultralytics_checkpoint(ckpt_path: Path) -> Dict[str, Any]:
+    """Load an Ultralytics .pt checkpoint dict on CPU via Ultralytics' official loader."""
+    from ultralytics.nn.tasks import torch_safe_load
+
+    ckpt, _ = torch_safe_load(str(ckpt_path))
+    return ckpt
+
+
 def save_ultralytics_checkpoint_with_state(
     template_ckpt_path: Path,
     new_state_dict: Mapping[str, torch.Tensor],
     dst_ckpt_path: Path,
 ) -> Path:
     """Write a clean Ultralytics-compatible .pt checkpoint with updated model weights."""
-    ckpt = torch.load(str(template_ckpt_path), map_location="cpu", weights_only=False)
+    ckpt = _load_ultralytics_checkpoint(template_ckpt_path)
     model_obj = copy.deepcopy(ckpt[CKPT_MODEL_KEY]).float()
     model_obj.load_state_dict(new_state_dict, strict=True)
     ckpt[CKPT_MODEL_KEY] = model_obj.half()
@@ -203,7 +211,7 @@ def save_ultralytics_checkpoint_with_state(
 
 def load_model_state_dict(ckpt_path: Path) -> Dict[str, torch.Tensor]:
     """Load floating-point CPU state_dict from an Ultralytics .pt checkpoint."""
-    ckpt = torch.load(str(ckpt_path), map_location="cpu", weights_only=False)
+    ckpt = _load_ultralytics_checkpoint(ckpt_path)
     model_obj = ckpt.get("ema") or ckpt[CKPT_MODEL_KEY]
     return {k: v.detach().cpu().float() if v.is_floating_point() else v.detach().cpu() for k, v in model_obj.state_dict().items()}
 
