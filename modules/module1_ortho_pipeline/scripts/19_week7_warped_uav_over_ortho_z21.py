@@ -118,6 +118,157 @@ def build_checkerboard(img_a: np.ndarray, img_b: np.ndarray, block_px: int = 64)
     return out
 
 
+def _geom_to_crop_pts(
+    geom,
+    h_utm_to_patch: np.ndarray,
+    x1: int,
+    y1: int,
+) -> np.ndarray:
+    coords = np.array(list(geom.exterior.coords), dtype=np.float64)
+    hom = np.hstack([coords, np.ones((len(coords), 1))]) @ h_utm_to_patch.T
+    pxs = hom[:, :2] / hom[:, 2:3]
+    pxs[:, 0] -= x1
+    pxs[:, 1] -= y1
+    return pxs
+
+
+def _refine_uav_alignment_ecc(
+    uav_bgr: np.ndarray,
+    uav_pre: np.ndarray,
+    mask_pre: np.ndarray,
+    mask_eroded: np.ndarray,
+    xs_p: np.ndarray,
+    ys_p: np.ndarray,
+    canvas_bgr: np.ndarray,
+    h_exif_uav_to_patch: np.ndarray,
+    mpp_utm: float,
+    side: int,
+) -> tuple[np.ndarray, np.ndarray, float, float]:
+    # Tinh chỉnh 2 tầng chống góc đen & chống loại nhầm hàng pin tuần hoàn:
+    # (1) Masked NCC tìm dịch chuyển thô ±6.5m -> (2) ECC Euclidean (khóa góc yaw) -> (3) ECC Affine
+    f_uav = _build_ortho_struct_feature(uav_pre)
+    f_can = _build_ortho_struct_feature(canvas_bgr)
+
+    # Cắt patch trung tâm nằm trọn trong ảnh UAV (tránh 4 góc đen khi ảnh xoay -42 độ như TNDL 0001)
+    cy_u, cx_u = int(np.mean(ys_p)), int(np.mean(xs_p))
+    half_box = max(90, int(min(xs_p.max() - xs_p.min(), ys_p.max() - ys_p.min()) * 0.24))
+    tx1, tx2 = max(0, cx_u - half_box), min(side, cx_u + half_box)
+    ty1, ty2 = max(0, cy_u - half_box), min(side, cy_u + half_box)
+    max_shift_px = int(math.ceil(6.5 / max(mpp_utm, 1e-4)))
+    rx1, ry1 = max(0, tx1 - max_shift_px), max(0, ty1 - max_shift_px)
+    rx2, ry2 = min(side, tx2 + max_shift_px), min(side, ty2 + max_shift_px)
+
+    dx0, dy0 = 0.0, 0.0
+    tmpl = f_uav[ty1:ty2, tx1:tx2]
+    roi = f_can[ry1:ry2, rx1:rx2]
+    if roi.shape[0] > tmpl.shape[0] and roi.shape[1] > tmpl.shape[1]:
+        res_map = cv2.matchTemplate(roi, tmpl, cv2.TM_CCOEFF_NORMED)
+        _, _, _, max_loc = cv2.minMaxLoc(res_map)
+        dx0 = float((rx1 + max_loc[0]) - tx1)
+        dy0 = float((ry1 + max_loc[1]) - ty1)
+
+    warp_mat = np.array([[1.0, 0.0, dx0], [0.0, 1.0, dy0]], dtype=np.float32)
+    ecc_cc = 0.0
+    crit = (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 80, 1e-4)
+    for motion in (cv2.MOTION_EUCLIDEAN, cv2.MOTION_AFFINE):
+        try:
+            cc_val, warp_mat = cv2.findTransformECC(
+                f_uav, f_can, warp_mat, motion, crit, inputMask=mask_eroded, gaussFiltSize=5
+            )
+            ecc_cc = float(cc_val)
+        except cv2.error:
+            pass
+
+    if ecc_cc >= 0.15:
+        h_delta = np.vstack([warp_mat.astype(np.float64), [0.0, 0.0, 1.0]])
+        h_final_uav_to_patch = h_delta @ h_exif_uav_to_patch
+        h_final_uav_to_patch /= h_final_uav_to_patch[2, 2]
+        shift_px = float(math.hypot(float(warp_mat[0, 2]), float(warp_mat[1, 2])))
+        warped_uav = cv2.warpPerspective(uav_bgr, h_final_uav_to_patch, (side, side), flags=cv2.INTER_AREA)
+        warped_mask = cv2.warpPerspective(
+            np.full(uav_bgr.shape[:2], 255, dtype=np.uint8),
+            h_final_uav_to_patch,
+            (side, side),
+            flags=cv2.INTER_NEAREST,
+        ) > 128
+    else:
+        shift_px = 0.0
+        warped_uav = uav_pre
+        warped_mask = mask_pre > 128
+
+    return warped_uav, warped_mask, ecc_cc, shift_px
+
+
+def _extract_target_and_context_polygons(
+    gdf_modules: gpd.GeoDataFrame,
+    x_utm_c: float,
+    y_utm_c: float,
+    h_utm_to_patch: np.ndarray,
+    x1: int,
+    y1: int,
+) -> tuple[str, np.ndarray | None, list[np.ndarray], int]:
+    # Tìm đa giác module_id đích gần tâm ảnh UAV nhất trong .gpkg chuẩn V3
+    sub = gdf_modules.cx[x_utm_c - 22.0 : x_utm_c + 22.0, y_utm_c - 22.0 : y_utm_c + 22.0].copy()
+    if len(sub) == 0:
+        return "N/A", None, [], 0
+
+    cents = sub.geometry.centroid
+    sub["dist_c"] = np.hypot(cents.x - x_utm_c, cents.y - y_utm_c)
+    sub = sub.sort_values("dist_c")
+    target_row = sub.iloc[0]
+    target_module_id = str(target_row.get("module_id", "UNKNOWN"))
+    target_poly_px = _geom_to_crop_pts(target_row.geometry, h_utm_to_patch, x1, y1)
+    context_polys_px = [
+        _geom_to_crop_pts(r.geometry, h_utm_to_patch, x1, y1)
+        for _, r in sub.iloc[1:25].iterrows()
+    ]
+    return target_module_id, target_poly_px, context_polys_px, int(len(sub))
+
+
+def _save_overlay_triptych(
+    out_fig: Path,
+    zoom: int,
+    plant_code: str,
+    img_path: Path,
+    meta: dict[str, float],
+    crop_ortho: np.ndarray,
+    alpha_50: np.ndarray,
+    checker: np.ndarray,
+    target_module_id: str,
+    target_poly_px: np.ndarray | None,
+    context_polys_px: list[np.ndarray],
+    ecc_cc: float,
+    shift_px: float,
+    mpp_utm: float,
+) -> None:
+    fig, axes = plt.subplots(1, 3, figsize=(15.0, 5.1), dpi=260)
+    panels = [
+        (cv2.cvtColor(crop_ortho, cv2.COLOR_BGR2RGB), f"(1) Nền Ortho Z{zoom} (.pmtiles) + Target"),
+        (cv2.cvtColor(alpha_50, cv2.COLOR_BGR2RGB), "(2) Phủ Warped UAV RGB (Alpha 50%)"),
+        (cv2.cvtColor(checker, cv2.COLOR_BGR2RGB), "(3) Đối chiếu Bàn cờ Checkerboard (64×64 px)"),
+    ]
+    for idx_ax, (ax, (rgb_img, title)) in enumerate(zip(axes, panels)):
+        ax.imshow(rgb_img)
+        if idx_ax == 0:
+            for cp in context_polys_px:
+                ax.plot(cp[:, 0], cp[:, 1], color="#38BDF8", linewidth=0.75, alpha=0.65)
+        if target_poly_px is not None:
+            ax.plot(target_poly_px[:, 0], target_poly_px[:, 1], color="#F43F5E", linewidth=2.2)
+        ax.set_title(title, fontsize=10, fontweight="bold")
+        ax.axis("off")
+
+    fig.suptitle(
+        f"{plant_code} ({meta['alt_m']:.1f}m) | {img_path.name} | Target: {target_module_id} | "
+        f"ECC={ecc_cc:.3f}, Δshift={shift_px:.1f} px (~{shift_px * mpp_utm * 100:.0f} cm)",
+        fontsize=10.5,
+        fontweight="bold",
+        y=0.97,
+    )
+    plt.tight_layout(rect=[0, 0, 1, 0.92])
+    fig.savefig(out_fig, dpi=260)
+    plt.close(fig)
+
+
 def register_and_render_case(
     plant_code: str,
     img_path: Path,
@@ -127,7 +278,7 @@ def register_and_render_case(
     radius_tiles: int = 3,
 ) -> dict[str, object] | None:
     meta = parse_xmp_metadata(img_path)
-    if meta["lat"] == 0.0 or meta["lon"] == 0.0:
+    if math.isclose(meta["lat"], 0.0, abs_tol=1e-9) or math.isclose(meta["lon"], 0.0, abs_tol=1e-9):
         return None
 
     x_utm_c, y_utm_c = TF_WGS_TO_UTM.transform(meta["lon"], meta["lat"])
@@ -186,57 +337,9 @@ def register_and_render_case(
     if len(xs_p) < 1000:
         return None
 
-    # Tinh chỉnh 2 tầng chống góc đen & chống loại nhầm hàng pin tuần hoàn:
-    # (1) Masked NCC tìm dịch chuyển thô ±6.5m -> (2) ECC Euclidean (khóa góc yaw) -> (3) ECC Affine
-    f_uav = _build_ortho_struct_feature(uav_pre)
-    f_can = _build_ortho_struct_feature(canvas_bgr)
-
-    # Cắt patch trung tâm nằm trọn trong ảnh UAV (tránh 4 góc đen khi ảnh xoay -42 độ như TNDL 0001)
-    cy_u, cx_u = int(np.mean(ys_p)), int(np.mean(xs_p))
-    half_box = max(90, int(min(xs_p.max() - xs_p.min(), ys_p.max() - ys_p.min()) * 0.24))
-    tx1, tx2 = max(0, cx_u - half_box), min(side, cx_u + half_box)
-    ty1, ty2 = max(0, cy_u - half_box), min(side, cy_u + half_box)
-    max_shift_px = int(math.ceil(6.5 / max(mpp_utm, 1e-4)))
-    rx1, ry1 = max(0, tx1 - max_shift_px), max(0, ty1 - max_shift_px)
-    rx2, ry2 = min(side, tx2 + max_shift_px), min(side, ty2 + max_shift_px)
-
-    dx0, dy0 = 0.0, 0.0
-    tmpl = f_uav[ty1:ty2, tx1:tx2]
-    roi = f_can[ry1:ry2, rx1:rx2]
-    if roi.shape[0] > tmpl.shape[0] and roi.shape[1] > tmpl.shape[1]:
-        res_map = cv2.matchTemplate(roi, tmpl, cv2.TM_CCOEFF_NORMED)
-        _, _, _, max_loc = cv2.minMaxLoc(res_map)
-        dx0 = float((rx1 + max_loc[0]) - tx1)
-        dy0 = float((ry1 + max_loc[1]) - ty1)
-
-    warp_mat = np.array([[1.0, 0.0, dx0], [0.0, 1.0, dy0]], dtype=np.float32)
-    ecc_cc = 0.0
-    crit = (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 80, 1e-4)
-    for motion in (cv2.MOTION_EUCLIDEAN, cv2.MOTION_AFFINE):
-        try:
-            cc_val, warp_mat = cv2.findTransformECC(
-                f_uav, f_can, warp_mat, motion, crit, inputMask=mask_eroded, gaussFiltSize=5
-            )
-            ecc_cc = float(cc_val)
-        except cv2.error:
-            pass
-
-    if ecc_cc >= 0.15:
-        h_delta = np.vstack([warp_mat.astype(np.float64), [0.0, 0.0, 1.0]])
-        h_final_uav_to_patch = h_delta @ h_exif_uav_to_patch
-        h_final_uav_to_patch /= h_final_uav_to_patch[2, 2]
-        shift_px = float(math.hypot(float(warp_mat[0, 2]), float(warp_mat[1, 2])))
-        warped_uav = cv2.warpPerspective(uav_bgr, h_final_uav_to_patch, (side, side), flags=cv2.INTER_AREA)
-        warped_mask = cv2.warpPerspective(
-            np.full(uav_bgr.shape[:2], 255, dtype=np.uint8),
-            h_final_uav_to_patch,
-            (side, side),
-            flags=cv2.INTER_NEAREST,
-        ) > 128
-    else:
-        shift_px = 0.0
-        warped_uav = uav_pre
-        warped_mask = mask_pre > 128
+    warped_uav, warped_mask, ecc_cc, shift_px = _refine_uav_alignment_ecc(
+        uav_bgr, uav_pre, mask_pre, mask_eroded, xs_p, ys_p, canvas_bgr, h_exif_uav_to_patch, mpp_utm, side
+    )
 
     ys, xs = np.nonzero(warped_mask)
     if len(xs) == 0:
@@ -256,60 +359,28 @@ def register_and_render_case(
     checker = crop_ortho.copy()
     checker[crop_mask] = checker_raw[crop_mask]
 
-    # Tìm đa giác module_id đích gần tâm ảnh UAV nhất trong .gpkg chuẩn V3
-    sub = gdf_modules.cx[x_utm_c - 22.0 : x_utm_c + 22.0, y_utm_c - 22.0 : y_utm_c + 22.0].copy()
-    target_module_id = "N/A"
-    target_poly_px = None
-    context_polys_px = []
-
-    if len(sub) > 0:
-        cents = sub.geometry.centroid
-        sub["dist_c"] = np.hypot(cents.x - x_utm_c, cents.y - y_utm_c)
-        sub = sub.sort_values("dist_c")
-        target_row = sub.iloc[0]
-        target_module_id = str(target_row.get("module_id", "UNKNOWN"))
-
-        def geom_to_crop_pts(geom):
-            coords = np.array(list(geom.exterior.coords), dtype=np.float64)
-            hom = np.hstack([coords, np.ones((len(coords), 1))]) @ h_utm_to_patch.T
-            pxs = hom[:, :2] / hom[:, 2:3]
-            pxs[:, 0] -= x1
-            pxs[:, 1] -= y1
-            return pxs
-
-        target_poly_px = geom_to_crop_pts(target_row.geometry)
-        for _, r in sub.iloc[1:25].iterrows():
-            context_polys_px.append(geom_to_crop_pts(r.geometry))
+    target_module_id, target_poly_px, context_polys_px, n_panels_in_crop = (
+        _extract_target_and_context_polygons(gdf_modules, x_utm_c, y_utm_c, h_utm_to_patch, x1, y1)
+    )
 
     case_stem = f"{plant_code}_{img_path.stem}"
     out_fig = CASES_DIR / f"{case_stem}.png"
-
-    fig, axes = plt.subplots(1, 3, figsize=(15.0, 5.1), dpi=260)
-    panels = [
-        (cv2.cvtColor(crop_ortho, cv2.COLOR_BGR2RGB), f"(1) Nền Ortho Z{zoom} (.pmtiles) + Target"),
-        (cv2.cvtColor(alpha_50, cv2.COLOR_BGR2RGB), "(2) Phủ Warped UAV RGB (Alpha 50%)"),
-        (cv2.cvtColor(checker, cv2.COLOR_BGR2RGB), "(3) Đối chiếu Bàn cờ Checkerboard (64×64 px)"),
-    ]
-    for idx_ax, (ax, (rgb_img, title)) in enumerate(zip(axes, panels)):
-        ax.imshow(rgb_img)
-        if idx_ax == 0:
-            for cp in context_polys_px:
-                ax.plot(cp[:, 0], cp[:, 1], color="#38BDF8", linewidth=0.75, alpha=0.65)
-        if target_poly_px is not None:
-            ax.plot(target_poly_px[:, 0], target_poly_px[:, 1], color="#F43F5E", linewidth=2.2)
-        ax.set_title(title, fontsize=10, fontweight="bold")
-        ax.axis("off")
-
-    fig.suptitle(
-        f"{plant_code} ({meta['alt_m']:.1f}m) | {img_path.name} | Target: {target_module_id} | "
-        f"ECC={ecc_cc:.3f}, Δshift={shift_px:.1f} px (~{shift_px * mpp_utm * 100:.0f} cm)",
-        fontsize=10.5,
-        fontweight="bold",
-        y=0.97,
+    _save_overlay_triptych(
+        out_fig,
+        zoom,
+        plant_code,
+        img_path,
+        meta,
+        crop_ortho,
+        alpha_50,
+        checker,
+        target_module_id,
+        target_poly_px,
+        context_polys_px,
+        ecc_cc,
+        shift_px,
+        mpp_utm,
     )
-    plt.tight_layout(rect=[0, 0, 1, 0.92])
-    fig.savefig(out_fig, dpi=260)
-    plt.close(fig)
 
     return {
         "plant_code": plant_code,
@@ -318,7 +389,7 @@ def register_and_render_case(
         "pitch_deg": round(meta["pitch_deg"], 2),
         "yaw_deg": round(meta["yaw_deg"], 2),
         "target_module_id": target_module_id,
-        "n_panels_in_crop": int(len(sub)),
+        "n_panels_in_crop": n_panels_in_crop,
         "ecc_cc": round(ecc_cc, 4),
         "shift_px": round(shift_px, 2),
         "shift_cm": round(shift_px * mpp_utm * 100.0, 1),

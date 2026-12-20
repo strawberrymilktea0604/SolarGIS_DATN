@@ -41,6 +41,11 @@ PLANT_FILES: Dict[str, str] = {
     "TT12": "tt12_ortho.pmtiles",
 }
 
+SAFE_CLI_TOKEN_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
+WASM_PATH_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_./-")
+CHECK_ID_AL_EXPORT = "7.0B-01"
+CHECK_NAME_AL_EXPORT = "GET /api/campaigns/:id/al_dataset_export (JSON & YOLO)"
+
 
 def http_req(
     base_url: str,
@@ -100,9 +105,33 @@ def percentile(values: List[float], pct: float) -> float:
     return round(ordered[idx], 2)
 
 
+def _validate_cli_token(value: str, label: str) -> str:
+    if not SAFE_CLI_TOKEN_RE.fullmatch(value):
+        raise ValueError(f"Invalid {label}: {value!r}")
+    return value
+
+
 def run_psql(sql: str, container: str, db_user: str, db_name: str) -> str:
+    safe_container = _validate_cli_token(container, "container name")
+    safe_db_user = _validate_cli_token(db_user, "db_user")
+    safe_db_name = _validate_cli_token(db_name, "db_name")
     proc = subprocess.run(
-        ["docker", "exec", "-i", container, "psql", "-q", "-t", "-A", "-U", db_user, "-d", db_name, "-c", sql],
+        [
+            "docker",
+            "exec",
+            "-i",
+            safe_container,
+            "psql",
+            "-q",
+            "-t",
+            "-A",
+            "-U",
+            safe_db_user,
+            "-d",
+            safe_db_name,
+            "-c",
+            sql,
+        ],
         capture_output=True,
         text=True,
         timeout=30,
@@ -110,6 +139,82 @@ def run_psql(sql: str, container: str, db_user: str, db_name: str) -> str:
     if proc.returncode != 0:
         raise RuntimeError(f"psql error: {proc.stderr.strip()}")
     return proc.stdout.strip()
+
+
+def _extract_wasm_path(html: str) -> Optional[str]:
+    search_from = 0
+    suffix = ".wasm"
+    while True:
+        idx = html.find(suffix, search_from)
+        if idx == -1:
+            return None
+        start = idx
+        while start > 0 and html[start - 1] in WASM_PATH_CHARS:
+            start -= 1
+        if start < idx:
+            return "/" + html[start : idx + len(suffix)].lstrip("/")
+        search_from = idx + len(suffix)
+
+
+def _probe_wasm_gzip(base_url: str) -> Dict[str, Any]:
+    # Kiểm tra nén gzip trên gói WASM nếu truy cập qua NGINX cổng 80 (có index.html)
+    try:
+        st_idx, _, idx_raw, ms_idx = http_req(base_url, "GET", "/")
+        if st_idx != 200:
+            return {"tested": False}
+        html = idx_raw.decode("utf-8", errors="replace")
+        wasm_path = _extract_wasm_path(html)
+        if not wasm_path:
+            return {"tested": False}
+        st_raw, _, body_raw, ms_raw = http_req(
+            base_url, "GET", wasm_path, headers={"Accept-Encoding": "identity"}
+        )
+        st_gz, hdr_gz, body_gz, ms_gz = http_req(
+            base_url, "GET", wasm_path, headers={"Accept-Encoding": "gzip"}
+        )
+        return {
+            "tested": True,
+            "index_ms": ms_idx,
+            "wasm_path": wasm_path,
+            "status_raw": st_raw,
+            "raw_bytes": len(body_raw),
+            "raw_ms": ms_raw,
+            "status_gzip": st_gz,
+            "content_encoding": hdr_gz.get("content-encoding", ""),
+            "gzip_bytes": len(body_gz),
+            "gzip_ms": ms_gz,
+            "compression_ratio_pct": round(
+                (1.0 - (len(body_gz) / len(body_raw))) * 100.0, 2
+            )
+            if body_raw
+            else 0.0,
+        }
+    except Exception as e:
+        return {"tested": False, "error": str(e)}
+
+
+def _probe_sse_headers(base_url: str) -> Dict[str, Any]:
+    # Kiểm tra header SSE (đóng ngay sau khi nhận response headers)
+    try:
+        parsed = urllib.parse.urlparse(base_url)
+        conn = http.client.HTTPConnection(parsed.hostname, parsed.port or 80, timeout=5)
+        t0 = time.perf_counter()
+        conn.request("GET", "/api/events/stream", headers={"Accept": "text/event-stream"})
+        resp = conn.getresponse()
+        sse_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        hdrs = {k.lower(): v for k, v in resp.getheaders()}
+        sse_probe = {
+            "ok": resp.status == 200 and "text/event-stream" in hdrs.get("content-type", ""),
+            "status": resp.status,
+            "content_type": hdrs.get("content-type", ""),
+            "cache_control": hdrs.get("cache-control", ""),
+            "x_accel_buffering": hdrs.get("x-accel-buffering", ""),
+            "connect_ms": sse_ms,
+        }
+        conn.close()
+        return sse_probe
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
 
 
 def check_single_origin_and_wasm(base_url: str) -> Dict[str, Any]:
@@ -128,62 +233,8 @@ def check_single_origin_and_wasm(base_url: str) -> Dict[str, Any]:
         if isinstance(p, dict) and p.get("plant_code")
     }
 
-    # Kiểm tra nén gzip trên gói WASM nếu truy cập qua NGINX cổng 80 (có index.html)
-    wasm_probe: Dict[str, Any] = {"tested": False}
-    try:
-        st_idx, _, idx_raw, ms_idx = http_req(base_url, "GET", "/")
-        if st_idx == 200:
-            html = idx_raw.decode("utf-8", errors="replace")
-            m = re.search(r'([A-Za-z0-9_./-]+\.wasm)', html)
-            if m:
-                wasm_path = "/" + m.group(1).lstrip("/")
-                st_raw, hdr_raw, body_raw, ms_raw = http_req(
-                    base_url, "GET", wasm_path, headers={"Accept-Encoding": "identity"}
-                )
-                st_gz, hdr_gz, body_gz, ms_gz = http_req(
-                    base_url, "GET", wasm_path, headers={"Accept-Encoding": "gzip"}
-                )
-                wasm_probe = {
-                    "tested": True,
-                    "index_ms": ms_idx,
-                    "wasm_path": wasm_path,
-                    "status_raw": st_raw,
-                    "raw_bytes": len(body_raw),
-                    "raw_ms": ms_raw,
-                    "status_gzip": st_gz,
-                    "content_encoding": hdr_gz.get("content-encoding", ""),
-                    "gzip_bytes": len(body_gz),
-                    "gzip_ms": ms_gz,
-                    "compression_ratio_pct": round(
-                        (1.0 - (len(body_gz) / len(body_raw))) * 100.0, 2
-                    )
-                    if body_raw
-                    else 0.0,
-                }
-    except Exception as e:
-        wasm_probe = {"tested": False, "error": str(e)}
-
-    # Kiểm tra header SSE (đóng ngay sau khi nhận response headers)
-    sse_probe: Dict[str, Any] = {"ok": False}
-    try:
-        parsed = urllib.parse.urlparse(base_url)
-        conn = http.client.HTTPConnection(parsed.hostname, parsed.port or 80, timeout=5)
-        t0 = time.perf_counter()
-        conn.request("GET", "/api/events/stream", headers={"Accept": "text/event-stream"})
-        resp = conn.getresponse()
-        sse_ms = round((time.perf_counter() - t0) * 1000.0, 2)
-        hdrs = {k.lower(): v for k, v in resp.getheaders()}
-        sse_probe = {
-            "ok": resp.status == 200 and "text/event-stream" in hdrs.get("content-type", ""),
-            "status": resp.status,
-            "content_type": hdrs.get("content-type", ""),
-            "cache_control": hdrs.get("cache-control", ""),
-            "x_accel_buffering": hdrs.get("x-accel-buffering", ""),
-            "connect_ms": sse_ms,
-        }
-        conn.close()
-    except Exception as e:
-        sse_probe = {"ok": False, "error": str(e)}
+    wasm_probe = _probe_wasm_gzip(base_url)
+    sse_probe = _probe_sse_headers(base_url)
 
     ok = (
         st_health == 200
@@ -208,6 +259,64 @@ def check_single_origin_and_wasm(base_url: str) -> Dict[str, Any]:
     }
 
 
+def _benchmark_single_plant_pmtiles(
+    source_name: str,
+    base_url: str,
+    fname: str,
+    repeats: int,
+    origin_header: Optional[str],
+) -> Tuple[Dict[str, Any], List[float], List[float], bool]:
+    path = f"/tiles/{fname}" if source_name == "local" else f"/{fname}"
+    req_headers = {"Range": "bytes=0-16383"}
+    if origin_header:
+        req_headers["Origin"] = origin_header
+    chk_headers = dict(req_headers)
+    chk_headers["Range"] = "bytes=16384-49151"
+
+    plant_hdr_ms: List[float] = []
+    plant_chk_ms: List[float] = []
+    last_st_hdr = 0
+    last_st_chk = 0
+    content_range = ""
+    cors_acao = ""
+    error_msg = None
+    plant_all_206 = True
+
+    for _ in range(repeats):
+        try:
+            st_h, hdr_h, _, ms_h = http_req(base_url, "GET", path, headers=req_headers, timeout=10)
+            last_st_hdr = st_h
+            content_range = hdr_h.get("content-range", "")
+            cors_acao = hdr_h.get("access-control-allow-origin", "")
+            if st_h == 206:
+                plant_hdr_ms.append(ms_h)
+            else:
+                plant_all_206 = False
+
+            st_c, _, _, ms_c = http_req(base_url, "GET", path, headers=chk_headers, timeout=10)
+            last_st_chk = st_c
+            if st_c == 206:
+                plant_chk_ms.append(ms_c)
+            else:
+                plant_all_206 = False
+        except Exception as e:
+            plant_all_206 = False
+            error_msg = str(e)
+            break
+
+    plant_summary = {
+        "path": path,
+        "status_header": last_st_hdr,
+        "status_chunk": last_st_chk,
+        "content_range": content_range,
+        "cors_allow_origin": cors_acao,
+        "header_p50_ms": percentile(plant_hdr_ms, 50),
+        "chunk_p50_ms": percentile(plant_chk_ms, 50),
+        "error": error_msg,
+    }
+    return plant_summary, plant_hdr_ms, plant_chk_ms, plant_all_206
+
+
 def benchmark_pmtiles_range_source(
     source_name: str,
     base_url: str,
@@ -220,56 +329,13 @@ def benchmark_pmtiles_range_source(
     all_206 = True
 
     for code, fname in PLANT_FILES.items():
-        path = f"/tiles/{fname}" if source_name == "local" else f"/{fname}"
-        req_headers = {"Range": "bytes=0-16383"}
-        if origin_header:
-            req_headers["Origin"] = origin_header
-
-        plant_hdr_ms: List[float] = []
-        plant_chk_ms: List[float] = []
-        last_st_hdr = 0
-        last_st_chk = 0
-        content_range = ""
-        cors_acao = ""
-        error_msg = None
-
-        for _ in range(repeats):
-            try:
-                st_h, hdr_h, raw_h, ms_h = http_req(base_url, "GET", path, headers=req_headers, timeout=10)
-                last_st_hdr = st_h
-                content_range = hdr_h.get("content-range", "")
-                cors_acao = hdr_h.get("access-control-allow-origin", "")
-                if st_h == 206:
-                    plant_hdr_ms.append(ms_h)
-                    latencies_header.append(ms_h)
-                else:
-                    all_206 = False
-
-                chk_headers = {"Range": "bytes=16384-49151"}
-                if origin_header:
-                    chk_headers["Origin"] = origin_header
-                st_c, _, raw_c, ms_c = http_req(base_url, "GET", path, headers=chk_headers, timeout=10)
-                last_st_chk = st_c
-                if st_c == 206:
-                    plant_chk_ms.append(ms_c)
-                    latencies_chunk.append(ms_c)
-                else:
-                    all_206 = False
-            except Exception as e:
-                all_206 = False
-                error_msg = str(e)
-                break
-
-        per_plant[code] = {
-            "path": path,
-            "status_header": last_st_hdr,
-            "status_chunk": last_st_chk,
-            "content_range": content_range,
-            "cors_allow_origin": cors_acao,
-            "header_p50_ms": percentile(plant_hdr_ms, 50),
-            "chunk_p50_ms": percentile(plant_chk_ms, 50),
-            "error": error_msg,
-        }
+        plant_summary, plant_hdr_ms, plant_chk_ms, plant_ok = _benchmark_single_plant_pmtiles(
+            source_name, base_url, fname, repeats, origin_header
+        )
+        per_plant[code] = plant_summary
+        latencies_header.extend(plant_hdr_ms)
+        latencies_chunk.extend(plant_chk_ms)
+        all_206 = all_206 and plant_ok
 
     return {
         "source": source_name,
@@ -296,8 +362,8 @@ def check_al_dataset_export(
 ) -> Dict[str, Any]:
     if skip_db_seed:
         return {
-            "check_id": "7.0B-01",
-            "name": "GET /api/campaigns/:id/al_dataset_export (JSON & YOLO)",
+            "check_id": CHECK_ID_AL_EXPORT,
+            "name": CHECK_NAME_AL_EXPORT,
             "passed": True,
             "skipped": True,
             "reason": "skip_db_seed enabled",
@@ -326,8 +392,8 @@ def check_al_dataset_export(
     campaign_id = res_c.get("campaign_id") or res_c.get("id") if isinstance(res_c, dict) else None
     if st_c not in (200, 201) or not campaign_id:
         return {
-            "check_id": "7.0B-01",
-            "name": "GET /api/campaigns/:id/al_dataset_export (JSON & YOLO)",
+            "check_id": CHECK_ID_AL_EXPORT,
+            "name": CHECK_NAME_AL_EXPORT,
             "passed": False,
             "error": f"create_campaign failed: status={st_c} body={res_c}",
         }
@@ -392,8 +458,8 @@ def check_al_dataset_export(
             and "PENDING_QC" not in yolo_txt
         )
         return {
-            "check_id": "7.0B-01",
-            "name": "GET /api/campaigns/:id/al_dataset_export (JSON & YOLO)",
+            "check_id": CHECK_ID_AL_EXPORT,
+            "name": CHECK_NAME_AL_EXPORT,
             "passed": ok,
             "create_campaign_ms": ms_c,
             "json_status": st_json,
@@ -415,6 +481,14 @@ def check_al_dataset_export(
             )
         except Exception:
             pass
+
+
+def _format_check_status(check: Dict[str, Any]) -> str:
+    if check.get("passed"):
+        return "PASS"
+    if check.get("advisory"):
+        return "UNPUBLISHED/SKIPPED"
+    return "FAIL"
 
 
 def main() -> int:
@@ -477,7 +551,7 @@ def main() -> int:
         writer = csv.writer(f)
         writer.writerow(["check_id", "name", "status", "advisory", "key_metric"])
         for c in checks:
-            status = "PASS" if c.get("passed") else ("UNPUBLISHED/SKIPPED" if c.get("advisory") else "FAIL")
+            status = _format_check_status(c)
             if c["check_id"] == "7.0-01":
                 gz = c.get("wasm_gzip_probe", {})
                 metric = f"plants={c.get('plants_count')} sse_ms={c.get('sse_probe',{}).get('connect_ms')} wasm_gzip={gz.get('gzip_bytes','-')}"

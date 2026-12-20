@@ -53,7 +53,7 @@ def _list_image_files(img_dir: Path) -> List[Path]:
 
 
 def _count_label_classes(lbl_path: Path) -> Dict[int, int]:
-    counts: Dict[int, int] = {cid: 0 for cid in CLASS_NAMES}
+    counts: Dict[int, int] = dict.fromkeys(CLASS_NAMES, 0)
     if not lbl_path.exists():
         return counts
     for line in lbl_path.read_text(encoding=UTF8_ENCODING).splitlines():
@@ -129,7 +129,7 @@ def _compute_plant_stats(
     test_imgs = _list_image_files(plant_root / SPLIT_TEST / DIR_IMAGES)
     strict_imgs = _list_image_files(plant_root / SPLIT_STRICT_TEST / DIR_IMAGES)
 
-    class_counts: Dict[int, int] = {cid: 0 for cid in CLASS_NAMES}
+    class_counts: Dict[int, int] = dict.fromkeys(CLASS_NAMES, 0)
     for img_p in train_imgs:
         lbl_p = plant_root / SPLIT_TRAIN / DIR_LABELS / f"{img_p.stem}.txt"
         for cid, cnt in _count_label_classes(lbl_p).items():
