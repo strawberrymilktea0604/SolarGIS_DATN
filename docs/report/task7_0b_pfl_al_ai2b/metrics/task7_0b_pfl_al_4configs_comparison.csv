@@ -1,0 +1,7 @@
+name,display_name,aggregation,sampler,selected_images,pool_images,label_savings_pct,comm_per_round_mb_fp16,comm_total_mb_fp16,macro_4plants_mAP50_pct,strict_test_mAP50_pct,full_test_mAP50_pct,elapsed_s,TN19_mAP50_pct,BIM2_mAP50_pct,TNDL_mAP50_pct,TT12_mAP50_pct
+global_baseline,1. Global Baseline (theta_0),global_baseline,none,0,0,100.0,0.0,0.0,61.17,76.84,69.6,24.99,71.73,66.56,100.0,6.4
+local_only_ft,2. Local-Only Fine-tune,local_only,all,1388,1388,0.0,0.0,0.0,60.97,76.93,59.2,102.42,61.21,68.33,100.0,14.33
+fedavg_random,3. Standard FedAvg + Random AL,fedavg,random,710,1388,48.85,155.936,779.678,62.93,74.03,59.3,349.5,61.6,80.93,100.0,9.17
+fedbn_qc_al,4a. SolarGIS PFL (FedBN) + QC-Driven AL,fedbn,qc_driven_al,710,1388,48.85,154.962,774.812,56.67,76.62,63.46,338.29,65.52,49.34,100.0,11.83
+fedper_qc_al,4b. SolarGIS PFL (FedPer) + QC-Driven AL,fedper,qc_driven_al,710,1388,48.85,138.137,690.685,63.14,75.1,66.81,337.57,68.89,72.85,100.0,10.83
+fedper_bn_qc_al,4c. SolarGIS PFL (FedPer+FedBN) + QC-Driven AL,fedper_bn,qc_driven_al,710,1388,48.85,137.332,686.661,64.14,74.39,64.93,337.26,67.46,73.87,100.0,15.25
