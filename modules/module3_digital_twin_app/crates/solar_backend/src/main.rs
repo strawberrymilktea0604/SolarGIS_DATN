@@ -428,6 +428,7 @@ async fn async_main() -> anyhow::Result<()> {
         .route("/api/tiles/:plant_key/:z/:x/:y_mvt", get(get_mvt_tile))
         .route("/api/campaigns/:campaign_id/fault_states", get(get_campaign_fault_states))
         .route("/api/campaigns/:campaign_id/qc_queue", get(get_campaign_qc_queue))
+        .route("/api/campaigns/:campaign_id/al_dataset_export", get(export_campaign_al_dataset))
         .route("/api/modules/search", get(search_modules))
         .route("/api/modules/:module_id/detail", get(get_module_detail))
         .route("/api/events/stream", get(sse_campaign_events))
@@ -3211,6 +3212,322 @@ async fn export_campaign_report_csv(
         .into_response()
 }
 
+#[derive(Debug, Deserialize)]
+struct AlDatasetExportQuery {
+    format: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct AlDatasetExportSample {
+    pub log_id: Uuid,
+    pub module_id: String,
+    pub mvt_id: i64,
+    pub fault_class: String,
+    pub yolo_class_id: Option<u8>,
+    pub iec_coa_class: i16,
+    pub qc_status: String,
+    pub confidence: f64,
+    pub temp_delta_measured_c: f64,
+    pub temp_delta_norm_1000wm2_c: f64,
+    pub hungarian_margin: Option<f64>,
+    pub anchoring_mode: String,
+    pub crop_rgb_url: Option<String>,
+    pub crop_thermal_url: Option<String>,
+    pub raw_rgb_path: Option<String>,
+    pub raw_thermal_path: Option<String>,
+    pub bbox_thermal_px: serde_json::Value,
+    pub yolo_label_line: Option<String>,
+    pub reviewer_note: Option<String>,
+    pub updated_at: chrono::DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct AlDatasetExportResponse {
+    pub schema_version: &'static str,
+    pub campaign_id: Uuid,
+    pub campaign_name: String,
+    pub plant_code: String,
+    pub uav_camera_model: String,
+    pub flight_date: chrono::DateTime<Utc>,
+    pub irradiance_wm2: f64,
+    pub export_format: String,
+    pub included_qc_statuses: [&'static str; 2],
+    pub class_map: [&'static str; 4],
+    pub total_samples: usize,
+    pub human_confirmed_count: usize,
+    pub human_corrected_count: usize,
+    pub samples: Vec<AlDatasetExportSample>,
+}
+
+/// Chuẩn hóa hộp bao `bbox_thermal_px` (JSONB) sang dòng nhãn YOLO: `<class_id> <cx> <cy> <w> <h>`.
+pub(crate) fn format_yolo_label_from_bbox_json(
+    yolo_class_id: u8,
+    bbox: &serde_json::Value,
+) -> Option<String> {
+    let obj = bbox.as_object()?;
+    let read_num = |keys: &[&str]| -> Option<f64> {
+        for key in keys {
+            if let Some(val) = obj.get(*key).and_then(|v| v.as_f64()) {
+                if val.is_finite() {
+                    return Some(val);
+                }
+            }
+        }
+        None
+    };
+
+    let w_raw = read_num(&["w", "width"])?;
+    let h_raw = read_num(&["h", "height"])?;
+    if w_raw <= 0.0 || h_raw <= 0.0 {
+        return None;
+    }
+
+    let is_norm = obj.get("normalized").and_then(|v| v.as_bool()).unwrap_or(false);
+    let is_norm_pct = obj
+        .get("normalized_pct")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+
+    let (scale_x, scale_y) = if is_norm {
+        (1.0_f64, 1.0_f64)
+    } else if is_norm_pct {
+        if w_raw <= 1.0 && h_raw <= 1.0 {
+            (1.0_f64, 1.0_f64)
+        } else {
+            (100.0_f64, 100.0_f64)
+        }
+    } else {
+        let img_w = read_num(&["image_width", "img_w"]).filter(|&v| v > 0.0).unwrap_or(640.0);
+        let img_h = read_num(&["image_height", "img_h"]).filter(|&v| v > 0.0).unwrap_or(512.0);
+        (img_w, img_h)
+    };
+
+    let (cx_raw, cy_raw) = match (read_num(&["cx"]), read_num(&["cy"])) {
+        (Some(cx), Some(cy)) => (cx, cy),
+        _ => {
+            let x = read_num(&["x", "left"])?;
+            let y = read_num(&["y", "top"])?;
+            (x + w_raw * 0.5, y + h_raw * 0.5)
+        }
+    };
+
+    let cx = (cx_raw / scale_x).clamp(0.0, 1.0);
+    let cy = (cy_raw / scale_y).clamp(0.0, 1.0);
+    let nw = (w_raw / scale_x).clamp(0.0, 1.0);
+    let nh = (h_raw / scale_y).clamp(0.0, 1.0);
+    if nw <= 0.0 || nh <= 0.0 {
+        return None;
+    }
+
+    Some(format!(
+        "{} {:.6} {:.6} {:.6} {:.6}",
+        yolo_class_id, cx, cy, nw, nh
+    ))
+}
+
+/// Kết xuất gói Active Learning thành định dạng văn bản YOLO chú thích nguồn theo từng mẫu.
+pub(crate) fn build_al_yolo_txt_export(resp: &AlDatasetExportResponse) -> String {
+    let mut out = String::new();
+    out.push_str("# SolarGIS Active Learning Export (solargis.al_export.v1)\n");
+    out.push_str(&format!(
+        "# campaign_id={} plant_code={} camera={} total_samples={}\n",
+        resp.campaign_id, resp.plant_code, resp.uav_camera_model, resp.total_samples
+    ));
+    out.push_str("# class_map: 0=SingleHotSpot 1=MultiHotSpot 2=Bypass 3=ModuleOpenCircuit\n");
+    for sample in &resp.samples {
+        let crop_ref = sample
+            .crop_thermal_url
+            .as_deref()
+            .or(sample.raw_thermal_path.as_deref())
+            .unwrap_or("-");
+        out.push_str(&format!(
+            "# module_id={} qc_status={} fault_class={} crop_thermal={}\n",
+            sample.module_id, sample.qc_status, sample.fault_class, crop_ref
+        ));
+        if let Some(line) = &sample.yolo_label_line {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// GET /api/campaigns/{campaign_id}/al_dataset_export — Điểm nối read-only cho nhánh 7.0B Active Learning
+/// Xuất các bản ghi đã được kỹ sư thẩm định (HUMAN_CONFIRMED, HUMAN_CORRECTED) mà không sửa ERD 7 bảng.
+async fn export_campaign_al_dataset(
+    State(state): State<AppState>,
+    Path(campaign_id): Path<Uuid>,
+    Query(query): Query<AlDatasetExportQuery>,
+) -> impl IntoResponse {
+    let fmt = query
+        .format
+        .as_deref()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "json".to_string());
+
+    let camp_row = sqlx::query(
+        r#"
+        SELECT
+            fc.campaign_name,
+            fc.uav_camera_model,
+            fc.flight_date,
+            fc.irradiance_wm2,
+            p.plant_code
+        FROM flight_campaigns fc
+        JOIN solar_plants p ON p.id = fc.plant_id
+        WHERE fc.id = $1
+        "#,
+    )
+    .bind(campaign_id)
+    .fetch_optional(&state.db_pool)
+    .await;
+
+    let camp = match camp_row {
+        Ok(Some(r)) => r,
+        Ok(None) => {
+            return AppError::NotFound("Campaign not found".to_string()).into_response();
+        }
+        Err(e) => {
+            return AppError::internal("export_campaign_al_dataset campaign", e).into_response();
+        }
+    };
+
+    let rows = sqlx::query(
+        r#"
+        SELECT
+            l.id AS log_id,
+            l.module_id,
+            m.mvt_id,
+            l.fault_class,
+            l.iec_coa_class,
+            l.qc_status,
+            l.confidence,
+            l.temp_delta_measured_c,
+            l.temp_delta_norm_1000wm2_c,
+            l.hungarian_margin,
+            l.anchoring_mode,
+            l.crop_rgb_url,
+            l.crop_thermal_url,
+            rp.rgb_path AS raw_rgb_path,
+            rp.thermal_path AS raw_thermal_path,
+            l.bbox_thermal_px,
+            l.reviewer_note,
+            l.updated_at
+        FROM module_inspection_logs l
+        JOIN solar_modules m ON m.module_id = l.module_id
+        LEFT JOIN raw_image_pairs rp ON rp.id = l.best_image_pair_id
+        WHERE l.campaign_id = $1
+          AND l.qc_status IN ('HUMAN_CONFIRMED', 'HUMAN_CORRECTED')
+        ORDER BY l.updated_at DESC, l.id ASC
+        "#,
+    )
+    .bind(campaign_id)
+    .fetch_all(&state.db_pool)
+    .await;
+
+    let recs = match rows {
+        Ok(v) => v,
+        Err(e) => {
+            return AppError::internal("export_campaign_al_dataset logs", e).into_response();
+        }
+    };
+
+    let mut human_confirmed_count = 0usize;
+    let mut human_corrected_count = 0usize;
+    let mut samples = Vec::with_capacity(recs.len());
+
+    for r in recs {
+        let fault_class: String = r.get("fault_class");
+        let qc_status: String = r.get("qc_status");
+        match qc_status.as_str() {
+            "HUMAN_CONFIRMED" => human_confirmed_count += 1,
+            "HUMAN_CORRECTED" => human_corrected_count += 1,
+            _ => {}
+        }
+        let yolo_class_id = ThermalFaultClass::from_db_str(&fault_class).map(|c| c.yolo_class_id());
+        let bbox_thermal_px: serde_json::Value = r.get("bbox_thermal_px");
+        let yolo_label_line =
+            yolo_class_id.and_then(|cid| format_yolo_label_from_bbox_json(cid, &bbox_thermal_px));
+
+        samples.push(AlDatasetExportSample {
+            log_id: r.get("log_id"),
+            module_id: r.get("module_id"),
+            mvt_id: r.get("mvt_id"),
+            fault_class,
+            yolo_class_id,
+            iec_coa_class: r.get("iec_coa_class"),
+            qc_status,
+            confidence: r.get("confidence"),
+            temp_delta_measured_c: r.get("temp_delta_measured_c"),
+            temp_delta_norm_1000wm2_c: r.get("temp_delta_norm_1000wm2_c"),
+            hungarian_margin: r.get("hungarian_margin"),
+            anchoring_mode: r.get("anchoring_mode"),
+            crop_rgb_url: r.get("crop_rgb_url"),
+            crop_thermal_url: r.get("crop_thermal_url"),
+            raw_rgb_path: r.get("raw_rgb_path"),
+            raw_thermal_path: r.get("raw_thermal_path"),
+            bbox_thermal_px,
+            yolo_label_line,
+            reviewer_note: r.get("reviewer_note"),
+            updated_at: r.get("updated_at"),
+        });
+    }
+
+    let plant_code: String = camp.get("plant_code");
+    let export_format = if fmt == "yolo" || fmt == "yolo_txt" {
+        "yolo_txt".to_string()
+    } else {
+        "json".to_string()
+    };
+
+    let resp = AlDatasetExportResponse {
+        schema_version: "solargis.al_export.v1",
+        campaign_id,
+        campaign_name: camp.get("campaign_name"),
+        plant_code: plant_code.clone(),
+        uav_camera_model: camp.get("uav_camera_model"),
+        flight_date: camp.get("flight_date"),
+        irradiance_wm2: camp.get("irradiance_wm2"),
+        export_format: export_format.clone(),
+        included_qc_statuses: ["HUMAN_CONFIRMED", "HUMAN_CORRECTED"],
+        class_map: [
+            "SingleHotSpot",
+            "MultiHotSpot",
+            "Bypass",
+            "ModuleOpenCircuit",
+        ],
+        total_samples: samples.len(),
+        human_confirmed_count,
+        human_corrected_count,
+        samples,
+    };
+
+    if export_format == "yolo_txt" {
+        let short_id = campaign_id.to_string()[..8].to_string();
+        let filename = format!("AL_YOLO_Labels_{}_{}.txt", plant_code, short_id);
+        let body = build_al_yolo_txt_export(&resp);
+        return (
+            StatusCode::OK,
+            [
+                (header::CONTENT_TYPE, "text/plain; charset=utf-8".to_string()),
+                (
+                    header::CONTENT_DISPOSITION,
+                    format!("attachment; filename=\"{}\"", filename),
+                ),
+                (
+                    header::ACCESS_CONTROL_EXPOSE_HEADERS,
+                    "Content-Disposition".to_string(),
+                ),
+            ],
+            body,
+        )
+            .into_response();
+    }
+
+    (StatusCode::OK, Json(resp)).into_response()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3356,5 +3673,74 @@ mod tests {
         assert_eq!(tt12.unmatched_observations_count, 1);
         assert!(tt12.aisle_intrusion_warning);
         assert!(tt12.strip_qc_warning.as_deref().unwrap().contains("11.6%"));
+    }
+
+    #[test]
+    fn al_export_formats_yolo_bbox_from_pixels_and_normalized_pct() {
+        let px_bbox = serde_json::json!({ "x": 160.0, "y": 128.0, "w": 64.0, "h": 128.0 });
+        let line_px = format_yolo_label_from_bbox_json(2, &px_bbox).expect("pixel bbox");
+        assert_eq!(line_px, "2 0.300000 0.375000 0.100000 0.250000");
+
+        let pct_bbox = serde_json::json!({
+            "x": 20.6,
+            "y": 20.6,
+            "w": 58.8,
+            "h": 58.8,
+            "normalized_pct": true
+        });
+        let line_pct = format_yolo_label_from_bbox_json(0, &pct_bbox).expect("pct bbox");
+        assert_eq!(line_pct, "0 0.500000 0.500000 0.588000 0.588000");
+
+        let invalid_bbox = serde_json::json!({ "x": 10.0, "y": 10.0, "w": 0.0, "h": 12.0 });
+        assert!(format_yolo_label_from_bbox_json(1, &invalid_bbox).is_none());
+    }
+
+    #[test]
+    fn al_export_yolo_txt_contains_header_and_confirmed_samples() {
+        let cid = Uuid::parse_str("9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d").unwrap();
+        let sample = AlDatasetExportSample {
+            log_id: Uuid::parse_str("019330a4-7c90-7b21-8812-9a1b2c3d4e5f").unwrap(),
+            module_id: "tn19_block1_string4_00458".to_string(),
+            mvt_id: 458,
+            fault_class: "Bypass".to_string(),
+            yolo_class_id: Some(2),
+            iec_coa_class: 3,
+            qc_status: "HUMAN_CORRECTED".to_string(),
+            confidence: 0.78,
+            temp_delta_measured_c: 24.5,
+            temp_delta_norm_1000wm2_c: 28.99,
+            hungarian_margin: Some(0.11),
+            anchoring_mode: "BIDIRECTIONAL".to_string(),
+            crop_rgb_url: Some("/data/crops/demo/rgb.jpg".to_string()),
+            crop_thermal_url: Some("/data/crops/demo/th.jpg".to_string()),
+            raw_rgb_path: None,
+            raw_thermal_path: None,
+            bbox_thermal_px: serde_json::json!({ "x": 160.0, "y": 128.0, "w": 64.0, "h": 128.0 }),
+            yolo_label_line: Some("2 0.300000 0.375000 0.100000 0.250000".to_string()),
+            reviewer_note: Some("Dịch 1 cột sang phải".to_string()),
+            updated_at: Utc::now(),
+        };
+        let resp = AlDatasetExportResponse {
+            schema_version: "solargis.al_export.v1",
+            campaign_id: cid,
+            campaign_name: "TN19_REAL_31M".to_string(),
+            plant_code: "TN19".to_string(),
+            uav_camera_model: "DJI_ZH20T".to_string(),
+            flight_date: Utc::now(),
+            irradiance_wm2: 845.0,
+            export_format: "yolo_txt".to_string(),
+            included_qc_statuses: ["HUMAN_CONFIRMED", "HUMAN_CORRECTED"],
+            class_map: ["SingleHotSpot", "MultiHotSpot", "Bypass", "ModuleOpenCircuit"],
+            total_samples: 1,
+            human_confirmed_count: 0,
+            human_corrected_count: 1,
+            samples: vec![sample],
+        };
+
+        let txt = build_al_yolo_txt_export(&resp);
+        assert!(txt.contains("solargis.al_export.v1"));
+        assert!(txt.contains("class_map: 0=SingleHotSpot 1=MultiHotSpot 2=Bypass 3=ModuleOpenCircuit"));
+        assert!(txt.contains("module_id=tn19_block1_string4_00458 qc_status=HUMAN_CORRECTED"));
+        assert!(txt.contains("2 0.300000 0.375000 0.100000 0.250000"));
     }
 }
