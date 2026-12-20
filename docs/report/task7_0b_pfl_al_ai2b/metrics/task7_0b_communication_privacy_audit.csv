@@ -1,0 +1,5 @@
+strategy,total_keys,shared_keys,personalized_keys,total_params,shared_params,personalized_params,shared_mb_fp32_one_way,shared_mb_fp16_one_way,per_round_4clients_mb_fp16,total_rounds_mb_fp16,raw_uav_dataset_mb,bandwidth_reduction_pct
+fedavg,541,541,0,9745974,9745974,0,38.984,19.492,155.936,779.678,15527.2,94.98
+fedper,541,378,163,9745974,8633567,1112407,34.534,17.267,138.137,690.685,15527.2,95.55
+fedbn,541,106,435,9745974,9685151,60823,38.741,19.37,154.962,774.812,15527.2,95.01
+fedper_bn,541,63,478,9745974,8583264,1162710,34.333,17.167,137.332,686.661,15527.2,95.58

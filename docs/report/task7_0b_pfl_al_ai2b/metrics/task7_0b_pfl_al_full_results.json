@@ -1,0 +1,336 @@
+[
+  {
+    "name": "global_baseline",
+    "display_name": "1. Global Baseline (theta_0)",
+    "aggregation": "global_baseline",
+    "sampler": "none",
+    "selected_images_total": 0,
+    "pool_images_total": 0,
+    "label_savings_pct": 100.0,
+    "comm_total_mb_fp16": 0.0,
+    "comm_per_round_mb_fp16": 0.0,
+    "elapsed_s": 24.99,
+    "eval": {
+      "per_plant": {
+        "TN19": {
+          "precision_pct": 71.42,
+          "recall_pct": 78.17,
+          "mAP50_pct": 71.73,
+          "mAP50_95_pct": 67.52
+        },
+        "BIM2": {
+          "precision_pct": 57.92,
+          "recall_pct": 86.25,
+          "mAP50_pct": 66.56,
+          "mAP50_95_pct": 59.33
+        },
+        "TNDL": {
+          "precision_pct": 100.0,
+          "recall_pct": 100.0,
+          "mAP50_pct": 100.0,
+          "mAP50_95_pct": 78.14
+        },
+        "TT12": {
+          "precision_pct": 18.22,
+          "recall_pct": 21.05,
+          "mAP50_pct": 6.4,
+          "mAP50_95_pct": 5.47
+        }
+      },
+      "macro_4plants_mAP50_pct": 61.17,
+      "macro_4plants_mAP50_95_pct": 52.62,
+      "strict_test": {
+        "precision_pct": 81.71,
+        "recall_pct": 74.21,
+        "mAP50_pct": 76.84,
+        "mAP50_95_pct": 72.44
+      },
+      "full_test": {
+        "precision_pct": 69.83,
+        "recall_pct": 76.88,
+        "mAP50_pct": 69.6,
+        "mAP50_95_pct": 65.24
+      }
+    }
+  },
+  {
+    "name": "local_only_ft",
+    "display_name": "2. Local-Only Fine-tune",
+    "aggregation": "local_only",
+    "sampler": "all",
+    "rounds": 1,
+    "local_epochs": 4,
+    "selected_images_total": 1388,
+    "pool_images_total": 1388,
+    "label_savings_pct": 0.0,
+    "comm_per_round_mb_fp16": 0.0,
+    "comm_total_mb_fp16": 0.0,
+    "elapsed_s": 102.42,
+    "eval": {
+      "per_plant": {
+        "TN19": {
+          "precision_pct": 82.86,
+          "recall_pct": 59.79,
+          "mAP50_pct": 61.21,
+          "mAP50_95_pct": 57.8
+        },
+        "BIM2": {
+          "precision_pct": 65.12,
+          "recall_pct": 82.46,
+          "mAP50_pct": 68.33,
+          "mAP50_95_pct": 60.61
+        },
+        "TNDL": {
+          "precision_pct": 100.0,
+          "recall_pct": 100.0,
+          "mAP50_pct": 100.0,
+          "mAP50_95_pct": 77.64
+        },
+        "TT12": {
+          "precision_pct": 31.66,
+          "recall_pct": 30.41,
+          "mAP50_pct": 14.33,
+          "mAP50_95_pct": 12.85
+        }
+      },
+      "macro_4plants_mAP50_pct": 60.97,
+      "macro_4plants_mAP50_95_pct": 52.23,
+      "strict_test": {
+        "precision_pct": 79.09,
+        "recall_pct": 71.42,
+        "mAP50_pct": 76.93,
+        "mAP50_95_pct": 71.84
+      },
+      "full_test": {
+        "precision_pct": 80.19,
+        "recall_pct": 58.32,
+        "mAP50_pct": 59.2,
+        "mAP50_95_pct": 55.47
+      }
+    }
+  },
+  {
+    "name": "fedavg_random",
+    "display_name": "3. Standard FedAvg + Random AL",
+    "aggregation": "fedavg",
+    "sampler": "random",
+    "rounds": 5,
+    "local_epochs": 4,
+    "selected_images_total": 710,
+    "pool_images_total": 1388,
+    "label_savings_pct": 48.85,
+    "comm_per_round_mb_fp16": 155.936,
+    "comm_total_mb_fp16": 779.678,
+    "elapsed_s": 349.5,
+    "eval": {
+      "per_plant": {
+        "TN19": {
+          "precision_pct": 79.42,
+          "recall_pct": 63.34,
+          "mAP50_pct": 61.6,
+          "mAP50_95_pct": 58.4
+        },
+        "BIM2": {
+          "precision_pct": 84.04,
+          "recall_pct": 81.09,
+          "mAP50_pct": 80.93,
+          "mAP50_95_pct": 65.7
+        },
+        "TNDL": {
+          "precision_pct": 100.0,
+          "recall_pct": 100.0,
+          "mAP50_pct": 100.0,
+          "mAP50_95_pct": 66.7
+        },
+        "TT12": {
+          "precision_pct": 16.23,
+          "recall_pct": 29.55,
+          "mAP50_pct": 9.17,
+          "mAP50_95_pct": 8.14
+        }
+      },
+      "macro_4plants_mAP50_pct": 62.93,
+      "macro_4plants_mAP50_95_pct": 49.73,
+      "strict_test": {
+        "precision_pct": 73.56,
+        "recall_pct": 76.03,
+        "mAP50_pct": 74.03,
+        "mAP50_95_pct": 69.67
+      },
+      "full_test": {
+        "precision_pct": 77.12,
+        "recall_pct": 62.2,
+        "mAP50_pct": 59.3,
+        "mAP50_95_pct": 55.76
+      }
+    }
+  },
+  {
+    "name": "fedbn_qc_al",
+    "display_name": "4a. SolarGIS PFL (FedBN) + QC-Driven AL",
+    "aggregation": "fedbn",
+    "sampler": "qc_driven_al",
+    "rounds": 5,
+    "local_epochs": 4,
+    "selected_images_total": 710,
+    "pool_images_total": 1388,
+    "label_savings_pct": 48.85,
+    "comm_per_round_mb_fp16": 154.962,
+    "comm_total_mb_fp16": 774.812,
+    "elapsed_s": 338.29,
+    "eval": {
+      "per_plant": {
+        "TN19": {
+          "precision_pct": 68.51,
+          "recall_pct": 72.4,
+          "mAP50_pct": 65.52,
+          "mAP50_95_pct": 61.7
+        },
+        "BIM2": {
+          "precision_pct": 49.87,
+          "recall_pct": 57.02,
+          "mAP50_pct": 49.34,
+          "mAP50_95_pct": 39.57
+        },
+        "TNDL": {
+          "precision_pct": 100.0,
+          "recall_pct": 100.0,
+          "mAP50_pct": 100.0,
+          "mAP50_95_pct": 73.76
+        },
+        "TT12": {
+          "precision_pct": 15.24,
+          "recall_pct": 28.36,
+          "mAP50_pct": 11.83,
+          "mAP50_95_pct": 9.34
+        }
+      },
+      "macro_4plants_mAP50_pct": 56.67,
+      "macro_4plants_mAP50_95_pct": 46.09,
+      "strict_test": {
+        "precision_pct": 77.84,
+        "recall_pct": 76.13,
+        "mAP50_pct": 76.62,
+        "mAP50_95_pct": 71.34
+      },
+      "full_test": {
+        "precision_pct": 65.98,
+        "recall_pct": 71.41,
+        "mAP50_pct": 63.46,
+        "mAP50_95_pct": 59.34
+      }
+    }
+  },
+  {
+    "name": "fedper_qc_al",
+    "display_name": "4b. SolarGIS PFL (FedPer) + QC-Driven AL",
+    "aggregation": "fedper",
+    "sampler": "qc_driven_al",
+    "rounds": 5,
+    "local_epochs": 4,
+    "selected_images_total": 710,
+    "pool_images_total": 1388,
+    "label_savings_pct": 48.85,
+    "comm_per_round_mb_fp16": 138.137,
+    "comm_total_mb_fp16": 690.685,
+    "elapsed_s": 337.57,
+    "eval": {
+      "per_plant": {
+        "TN19": {
+          "precision_pct": 77.89,
+          "recall_pct": 68.65,
+          "mAP50_pct": 68.89,
+          "mAP50_95_pct": 64.66
+        },
+        "BIM2": {
+          "precision_pct": 73.53,
+          "recall_pct": 74.97,
+          "mAP50_pct": 72.85,
+          "mAP50_95_pct": 59.84
+        },
+        "TNDL": {
+          "precision_pct": 100.0,
+          "recall_pct": 100.0,
+          "mAP50_pct": 100.0,
+          "mAP50_95_pct": 72.22
+        },
+        "TT12": {
+          "precision_pct": 19.45,
+          "recall_pct": 28.36,
+          "mAP50_pct": 10.83,
+          "mAP50_95_pct": 9.3
+        }
+      },
+      "macro_4plants_mAP50_pct": 63.14,
+      "macro_4plants_mAP50_95_pct": 51.51,
+      "strict_test": {
+        "precision_pct": 75.23,
+        "recall_pct": 74.95,
+        "mAP50_pct": 75.1,
+        "mAP50_95_pct": 70.06
+      },
+      "full_test": {
+        "precision_pct": 75.74,
+        "recall_pct": 67.42,
+        "mAP50_pct": 66.81,
+        "mAP50_95_pct": 62.2
+      }
+    }
+  },
+  {
+    "name": "fedper_bn_qc_al",
+    "display_name": "4c. SolarGIS PFL (FedPer+FedBN) + QC-Driven AL",
+    "aggregation": "fedper_bn",
+    "sampler": "qc_driven_al",
+    "rounds": 5,
+    "local_epochs": 4,
+    "selected_images_total": 710,
+    "pool_images_total": 1388,
+    "label_savings_pct": 48.85,
+    "comm_per_round_mb_fp16": 137.332,
+    "comm_total_mb_fp16": 686.661,
+    "elapsed_s": 337.26,
+    "eval": {
+      "per_plant": {
+        "TN19": {
+          "precision_pct": 63.39,
+          "recall_pct": 77.03,
+          "mAP50_pct": 67.46,
+          "mAP50_95_pct": 63.26
+        },
+        "BIM2": {
+          "precision_pct": 64.84,
+          "recall_pct": 68.84,
+          "mAP50_pct": 73.87,
+          "mAP50_95_pct": 59.81
+        },
+        "TNDL": {
+          "precision_pct": 100.0,
+          "recall_pct": 100.0,
+          "mAP50_pct": 100.0,
+          "mAP50_95_pct": 76.82
+        },
+        "TT12": {
+          "precision_pct": 18.4,
+          "recall_pct": 42.98,
+          "mAP50_pct": 15.25,
+          "mAP50_95_pct": 13.08
+        }
+      },
+      "macro_4plants_mAP50_pct": 64.14,
+      "macro_4plants_mAP50_95_pct": 53.24,
+      "strict_test": {
+        "precision_pct": 75.62,
+        "recall_pct": 75.75,
+        "mAP50_pct": 74.39,
+        "mAP50_95_pct": 69.38
+      },
+      "full_test": {
+        "precision_pct": 62.1,
+        "recall_pct": 75.89,
+        "mAP50_pct": 64.93,
+        "mAP50_95_pct": 60.44
+      }
+    }
+  }
+]
