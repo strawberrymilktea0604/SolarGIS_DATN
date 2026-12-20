@@ -1,0 +1,192 @@
+{
+  "device": "cpu",
+  "init_weights": "C:\\Users\\minhk\\Downloads\\SolarGIS_DATN\\data\\artifacts\\weights\\module2\\ai2b_thermal_4class_yolo11s_obb_best.pt",
+  "zero_leakage_overlaps": {
+    "TN19": 0,
+    "BIM2": 0,
+    "TNDL": 0,
+    "TT12": 0
+  },
+  "non_iid_clients": {
+    "TN19": {
+      "plant_code": "TN19",
+      "camera_model": "DJI_ZH20T",
+      "mean_agl_m": 34.16,
+      "rtk_fix_rate": 1.0,
+      "mean_px_per_cell": 5.2,
+      "iec_5x5_pass_rate": 0.8342,
+      "train_pool_images": 1191,
+      "valid_images": 394,
+      "test_images": 393,
+      "strict_test_images": 271,
+      "train_boxes_total": 6077,
+      "class_counts": {
+        "0": 4435,
+        "1": 1143,
+        "2": 479,
+        "3": 20
+      }
+    },
+    "BIM2": {
+      "plant_code": "BIM2",
+      "camera_model": "DJI_M2EA",
+      "mean_agl_m": 28.63,
+      "rtk_fix_rate": 0.0,
+      "mean_px_per_cell": 4.17,
+      "iec_5x5_pass_rate": 0.141,
+      "train_pool_images": 45,
+      "valid_images": 11,
+      "test_images": 22,
+      "strict_test_images": 16,
+      "train_boxes_total": 65,
+      "class_counts": {
+        "0": 32,
+        "1": 26,
+        "2": 7,
+        "3": 0
+      }
+    },
+    "TNDL": {
+      "plant_code": "TNDL",
+      "camera_model": "DJI_ZH20T",
+      "mean_agl_m": 33.62,
+      "rtk_fix_rate": 1.0,
+      "mean_px_per_cell": 5.25,
+      "iec_5x5_pass_rate": 1.0,
+      "train_pool_images": 11,
+      "valid_images": 2,
+      "test_images": 5,
+      "strict_test_images": 3,
+      "train_boxes_total": 14,
+      "class_counts": {
+        "0": 0,
+        "1": 8,
+        "2": 6,
+        "3": 0
+      }
+    },
+    "TT12": {
+      "plant_code": "TT12",
+      "camera_model": "DJI_ZH20T",
+      "mean_agl_m": 39.04,
+      "rtk_fix_rate": 1.0,
+      "mean_px_per_cell": 4.5,
+      "iec_5x5_pass_rate": 0.0,
+      "train_pool_images": 141,
+      "valid_images": 35,
+      "test_images": 56,
+      "strict_test_images": 39,
+      "train_boxes_total": 248,
+      "class_counts": {
+        "0": 120,
+        "1": 81,
+        "2": 47,
+        "3": 0
+      }
+    }
+  },
+  "communication_audit": [
+    {
+      "strategy": "fedavg",
+      "total_keys": 541,
+      "shared_keys": 541,
+      "personalized_keys": 0,
+      "total_params": 9745974,
+      "shared_params": 9745974,
+      "personalized_params": 0,
+      "shared_mb_fp32_one_way": 38.984,
+      "shared_mb_fp16_one_way": 19.492,
+      "per_round_4clients_mb_fp16": 155.936,
+      "total_rounds_mb_fp16": 779.678,
+      "raw_uav_dataset_mb": 15527.2,
+      "bandwidth_reduction_pct": 94.98
+    },
+    {
+      "strategy": "fedper",
+      "total_keys": 541,
+      "shared_keys": 378,
+      "personalized_keys": 163,
+      "total_params": 9745974,
+      "shared_params": 8633567,
+      "personalized_params": 1112407,
+      "shared_mb_fp32_one_way": 34.534,
+      "shared_mb_fp16_one_way": 17.267,
+      "per_round_4clients_mb_fp16": 138.137,
+      "total_rounds_mb_fp16": 690.685,
+      "raw_uav_dataset_mb": 15527.2,
+      "bandwidth_reduction_pct": 95.55
+    },
+    {
+      "strategy": "fedbn",
+      "total_keys": 541,
+      "shared_keys": 106,
+      "personalized_keys": 435,
+      "total_params": 9745974,
+      "shared_params": 9685151,
+      "personalized_params": 60823,
+      "shared_mb_fp32_one_way": 38.741,
+      "shared_mb_fp16_one_way": 19.37,
+      "per_round_4clients_mb_fp16": 154.962,
+      "total_rounds_mb_fp16": 774.812,
+      "raw_uav_dataset_mb": 15527.2,
+      "bandwidth_reduction_pct": 95.01
+    },
+    {
+      "strategy": "fedper_bn",
+      "total_keys": 541,
+      "shared_keys": 63,
+      "personalized_keys": 478,
+      "total_params": 9745974,
+      "shared_params": 8583264,
+      "personalized_params": 1162710,
+      "shared_mb_fp32_one_way": 34.333,
+      "shared_mb_fp16_one_way": 17.167,
+      "per_round_4clients_mb_fp16": 137.332,
+      "total_rounds_mb_fp16": 686.661,
+      "raw_uav_dataset_mb": 15527.2,
+      "bandwidth_reduction_pct": 95.58
+    }
+  ],
+  "baseline_theta0_eval": {
+    "per_plant": {
+      "TN19": {
+        "precision_pct": 71.42,
+        "recall_pct": 78.17,
+        "mAP50_pct": 74.18,
+        "mAP50_95_pct": 73.93
+      },
+      "BIM2": {
+        "precision_pct": 57.92,
+        "recall_pct": 86.24,
+        "mAP50_pct": 66.67,
+        "mAP50_95_pct": 65.97
+      },
+      "TNDL": {
+        "precision_pct": 100.0,
+        "recall_pct": 100.0,
+        "mAP50_pct": 99.5,
+        "mAP50_95_pct": 88.11
+      },
+      "TT12": {
+        "precision_pct": 18.23,
+        "recall_pct": 21.05,
+        "mAP50_pct": 12.16,
+        "mAP50_95_pct": 11.51
+      }
+    },
+    "macro_4plants_mAP50_pct": 63.13,
+    "macro_4plants_mAP50_95_pct": 59.88,
+    "strict_test": {
+      "precision_pct": 81.72,
+      "recall_pct": 74.22,
+      "mAP50_pct": 79.15,
+      "mAP50_95_pct": 78.75
+    },
+    "full_test": {
+      "precision_pct": 69.83,
+      "recall_pct": 76.88,
+      "mAP50_pct": 72.43,
+      "mAP50_95_pct": 72.02
+    }
+  }
+}
