@@ -930,8 +930,10 @@ if __name__ == "__main__":
         if "\x00" in raw_path:
             raise ValueError(f"Đường dẫn CLI chứa ký tự không hợp lệ: {raw_path!r}")
         resolved = os.path.realpath(raw_path)
-        if os.path.commonpath([repo_root_real, resolved]) != repo_root_real:
+        if not resolved.startswith(repo_root_real):
             raise ValueError(f"Đường dẫn CLI nằm ngoài thư mục dự án: {resolved}")
+        if os.path.commonpath([repo_root_real, resolved]) != repo_root_real:
+            raise ValueError(f"Đường dẫn CLI vượt ranh giới thư mục dự án: {resolved}")
         return resolved
 
     run_pipeline(

@@ -46,6 +46,10 @@ DJI_XMP_TEMPLATE = (
 from spatial_grid_index.geometry_utils import http_json_request
 
 
+ALLOWED_LOCAL_SCHEMES = {
+    "http": "http",
+    "https": "https",
+}
 ALLOWED_LOCAL_HOSTS = {
     "127.0.0.1": "127.0.0.1",
     "localhost": "localhost",
@@ -53,22 +57,24 @@ ALLOWED_LOCAL_HOSTS = {
 }
 
 
-def _parse_local_http_target(base_url: str) -> Tuple[str, int]:
+def _parse_local_http_target(base_url: str) -> Tuple[str, str, int]:
     parsed = urllib.parse.urlparse(base_url)
-    if parsed.scheme not in ("http", "https"):
+    safe_scheme = ALLOWED_LOCAL_SCHEMES.get(parsed.scheme.lower())
+    if safe_scheme is None:
         raise ValueError(f"Unsupported benchmark URL scheme: {parsed.scheme!r}")
     safe_host = ALLOWED_LOCAL_HOSTS.get((parsed.hostname or "").lower())
     if safe_host is None:
         raise ValueError(f"Benchmark URL host must be loopback/localhost, got: {parsed.hostname!r}")
-    safe_port = int(parsed.port or (443 if parsed.scheme == "https" else 80))
+    safe_port = int(parsed.port or (443 if safe_scheme == "https" else 80))
     if not (1 <= safe_port <= 65535):
         raise ValueError(f"Invalid benchmark URL port: {safe_port}")
-    return safe_host, safe_port
+    return safe_scheme, safe_host, safe_port
 
 
 def http_json(base_url: str, method: str, path: str, body: Dict[str, Any] = None) -> Tuple[int, Dict[str, Any]]:
-    safe_host, safe_port = _parse_local_http_target(base_url)
-    return http_json_request(f"http://{safe_host}:{safe_port}", method, path, body=body, timeout=120)
+    safe_scheme, safe_host, safe_port = _parse_local_http_target(base_url)
+    safe_base_url = urllib.parse.urlunparse((safe_scheme, f"{safe_host}:{safe_port}", "", "", "", ""))
+    return http_json_request(safe_base_url, method, path, body=body, timeout=120)
 
 
 def upload_multipart(
@@ -101,7 +107,7 @@ def upload_multipart(
     chunks.append(f"--{boundary}--\r\n".encode())
     body = b"".join(chunks)
 
-    safe_host, safe_port = _parse_local_http_target(base_url)
+    _, safe_host, safe_port = _parse_local_http_target(base_url)
     conn = http.client.HTTPConnection(safe_host, safe_port, timeout=180)
     t0 = time.perf_counter()
     conn.request(

@@ -15,6 +15,7 @@ from __future__ import annotations
 import math
 import re
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 import cv2
@@ -225,41 +226,51 @@ def _extract_target_and_context_polygons(
     return target_module_id, target_poly_px, context_polys_px, int(len(sub))
 
 
+@dataclass(frozen=True)
+class _OverlayVisuals:
+    crop_ortho: np.ndarray
+    alpha_50: np.ndarray
+    checker: np.ndarray
+    target_module_id: str
+    target_poly_px: np.ndarray | None
+    context_polys_px: list[np.ndarray]
+
+
+@dataclass(frozen=True)
+class _OverlayMetadata:
+    zoom: int
+    plant_code: str
+    img_path: Path
+    alt_m: float
+    ecc_cc: float
+    shift_px: float
+    mpp_utm: float
+
+
 def _save_overlay_triptych(
     out_fig: Path,
-    zoom: int,
-    plant_code: str,
-    img_path: Path,
-    meta: dict[str, float],
-    crop_ortho: np.ndarray,
-    alpha_50: np.ndarray,
-    checker: np.ndarray,
-    target_module_id: str,
-    target_poly_px: np.ndarray | None,
-    context_polys_px: list[np.ndarray],
-    ecc_cc: float,
-    shift_px: float,
-    mpp_utm: float,
+    visuals: _OverlayVisuals,
+    info: _OverlayMetadata,
 ) -> None:
     fig, axes = plt.subplots(1, 3, figsize=(15.0, 5.1), dpi=260)
     panels = [
-        (cv2.cvtColor(crop_ortho, cv2.COLOR_BGR2RGB), f"(1) Nền Ortho Z{zoom} (.pmtiles) + Target"),
-        (cv2.cvtColor(alpha_50, cv2.COLOR_BGR2RGB), "(2) Phủ Warped UAV RGB (Alpha 50%)"),
-        (cv2.cvtColor(checker, cv2.COLOR_BGR2RGB), "(3) Đối chiếu Bàn cờ Checkerboard (64×64 px)"),
+        (cv2.cvtColor(visuals.crop_ortho, cv2.COLOR_BGR2RGB), f"(1) Nền Ortho Z{info.zoom} (.pmtiles) + Target"),
+        (cv2.cvtColor(visuals.alpha_50, cv2.COLOR_BGR2RGB), "(2) Phủ Warped UAV RGB (Alpha 50%)"),
+        (cv2.cvtColor(visuals.checker, cv2.COLOR_BGR2RGB), "(3) Đối chiếu Bàn cờ Checkerboard (64×64 px)"),
     ]
     for idx_ax, (ax, (rgb_img, title)) in enumerate(zip(axes, panels)):
         ax.imshow(rgb_img)
         if idx_ax == 0:
-            for cp in context_polys_px:
+            for cp in visuals.context_polys_px:
                 ax.plot(cp[:, 0], cp[:, 1], color="#38BDF8", linewidth=0.75, alpha=0.65)
-        if target_poly_px is not None:
-            ax.plot(target_poly_px[:, 0], target_poly_px[:, 1], color="#F43F5E", linewidth=2.2)
+        if visuals.target_poly_px is not None:
+            ax.plot(visuals.target_poly_px[:, 0], visuals.target_poly_px[:, 1], color="#F43F5E", linewidth=2.2)
         ax.set_title(title, fontsize=10, fontweight="bold")
         ax.axis("off")
 
     fig.suptitle(
-        f"{plant_code} ({meta['alt_m']:.1f}m) | {img_path.name} | Target: {target_module_id} | "
-        f"ECC={ecc_cc:.3f}, Δshift={shift_px:.1f} px (~{shift_px * mpp_utm * 100:.0f} cm)",
+        f"{info.plant_code} ({info.alt_m:.1f}m) | {info.img_path.name} | Target: {visuals.target_module_id} | "
+        f"ECC={info.ecc_cc:.3f}, Δshift={info.shift_px:.1f} px (~{info.shift_px * info.mpp_utm * 100:.0f} cm)",
         fontsize=10.5,
         fontweight="bold",
         y=0.97,
@@ -367,19 +378,23 @@ def register_and_render_case(
     out_fig = CASES_DIR / f"{case_stem}.png"
     _save_overlay_triptych(
         out_fig,
-        zoom,
-        plant_code,
-        img_path,
-        meta,
-        crop_ortho,
-        alpha_50,
-        checker,
-        target_module_id,
-        target_poly_px,
-        context_polys_px,
-        ecc_cc,
-        shift_px,
-        mpp_utm,
+        _OverlayVisuals(
+            crop_ortho=crop_ortho,
+            alpha_50=alpha_50,
+            checker=checker,
+            target_module_id=target_module_id,
+            target_poly_px=target_poly_px,
+            context_polys_px=context_polys_px,
+        ),
+        _OverlayMetadata(
+            zoom=zoom,
+            plant_code=plant_code,
+            img_path=img_path,
+            alt_m=meta["alt_m"],
+            ecc_cc=ecc_cc,
+            shift_px=shift_px,
+            mpp_utm=mpp_utm,
+        ),
     )
 
     return {

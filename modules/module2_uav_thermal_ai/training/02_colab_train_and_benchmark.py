@@ -64,8 +64,9 @@ from ultralytics import RTDETR, YOLO
 from ultralytics.models.yolo.obb import OBBTrainer
 from ultralytics.utils.loss import v8OBBLoss
 
-DEFAULT_DRIVE_DIR = Path("/content/drive/MyDrive/SolarGIS_Colab")
-DEFAULT_WORK_DIR = Path("/content")
+COLAB_CONTENT_ROOT = "/content"
+DEFAULT_DRIVE_DIR = Path(f"{COLAB_CONTENT_ROOT}/drive/MyDrive/SolarGIS_Colab")
+DEFAULT_WORK_DIR = Path(COLAB_CONTENT_ROOT)
 
 THERMAL_CLASSES = ["SingleHotSpot", "MultiHotSpot", "Bypass", "ModuleOpenCircuit"]
 
@@ -2563,7 +2564,8 @@ def _resolve_colab_safe_path(raw_path: Path, label: str) -> Path:
     resolved = raw_path.resolve()
     repo_root = Path(__file__).resolve().parents[3]
     cwd_root = Path.cwd().resolve()
-    colab_root = Path("/content").resolve() if Path("/content").exists() else repo_root
+    colab_content_path = Path(COLAB_CONTENT_ROOT)
+    colab_root = colab_content_path.resolve() if colab_content_path.exists() else repo_root
     if not (
         resolved.is_relative_to(repo_root)
         or resolved.is_relative_to(cwd_root)
