@@ -1,6 +1,7 @@
 import importlib.util
 import json
 from pathlib import Path
+import sys
 
 import numpy as np
 import pandas as pd
@@ -42,6 +43,7 @@ def test_visual_overlay_cases_and_checkerboard_helper():
     # Kiểm thử trực tiếp hàm build_checkerboard của script 19
     spec = importlib.util.spec_from_file_location("s19_test", SCRIPT_19)
     mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
     spec.loader.exec_module(mod)
 
     a = np.full((128, 128, 3), 200, dtype=np.uint8)
