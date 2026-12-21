@@ -117,14 +117,35 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+def _resolve_required_path(raw_path: Path, label: str) -> Path:
+    if "\x00" in str(raw_path):
+        raise ValueError(f"Invalid null byte in {label} path: {raw_path!r}")
+    resolved = raw_path.resolve()
+    cwd_root = Path.cwd().resolve()
+    colab_root = Path("/content").resolve() if Path("/content").exists() else REPO_ROOT
+    if not (
+        resolved.is_relative_to(REPO_ROOT)
+        or resolved.is_relative_to(cwd_root)
+        or resolved.is_relative_to(colab_root)
+    ):
+        raise ValueError(f"Path for {label} escapes allowed workspace roots: {resolved}")
+    return resolved
+
+
+def _resolve_optional_path(raw_path: Path | None, label: str) -> Path | None:
+    if raw_path is None:
+        return None
+    return _resolve_required_path(raw_path, label)
+
+
 def _build_config(args: argparse.Namespace) -> PflAlConfig:
     return PflAlConfig(
         repo_root=REPO_ROOT,
-        init_weights=args.init_weights,
-        thermal_split_dir=args.thermal_split_dir,
-        subset30_test_dir=args.subset30_test_dir,
-        work_dir=args.work_dir,
-        report_dir=args.report_dir,
+        init_weights=_resolve_required_path(args.init_weights, "init-weights"),
+        thermal_split_dir=_resolve_required_path(args.thermal_split_dir, "thermal-split-dir"),
+        subset30_test_dir=_resolve_required_path(args.subset30_test_dir, "subset30-test-dir"),
+        work_dir=_resolve_required_path(args.work_dir, "work-dir"),
+        report_dir=_resolve_required_path(args.report_dir, "report-dir"),
         rounds=args.rounds,
         local_epochs=args.local_epochs,
         imgsz=args.imgsz,
@@ -135,7 +156,7 @@ def _build_config(args: argparse.Namespace) -> PflAlConfig:
         device=args.device,
         workers=args.workers,
         max_train_per_client=args.max_train_per_client,
-        al_export_json=args.al_export_json,
+        al_export_json=_resolve_optional_path(args.al_export_json, "al-export-json"),
     )
 
 

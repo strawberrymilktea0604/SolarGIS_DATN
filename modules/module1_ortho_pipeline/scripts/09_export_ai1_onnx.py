@@ -53,11 +53,18 @@ def export_variant(
         )
     )
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    if exported_raw.resolve() != out_path.resolve():
-        if out_path.exists():
-            out_path.unlink()
-        shutil.move(str(exported_raw), str(out_path))
-    return out_path
+    base_dir = Path.cwd().resolve()
+    exported_resolved = exported_raw.resolve()
+    out_resolved = out_path.resolve()
+    if not exported_resolved.is_relative_to(base_dir):
+        raise ValueError(f"Đường dẫn ONNX xuất ra nằm ngoài thư mục làm việc: {exported_resolved}")
+    if not out_resolved.is_relative_to(base_dir):
+        raise ValueError(f"Đường dẫn ONNX đích nằm ngoài thư mục làm việc: {out_resolved}")
+    if exported_resolved != out_resolved:
+        if out_resolved.exists():
+            out_resolved.unlink()
+        shutil.move(str(exported_resolved), str(out_resolved))
+    return out_resolved
 
 
 def quantize_int8_dynamic(
@@ -177,6 +184,13 @@ def verify_onnx_against_pytorch(
     }
 
 
+def _resolve_within_base(raw_path: Path, base_dir: Path, label: str) -> Path:
+    resolved = (base_dir / raw_path).resolve() if not raw_path.is_absolute() else raw_path.resolve()
+    if not resolved.is_relative_to(base_dir):
+        raise ValueError(f"Đường dẫn {label} không hợp lệ (nằm ngoài thư mục làm việc): {raw_path}")
+    return resolved
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Export AI 1 Ortho-OBB (.pt) sang ONNX và verify.")
     parser.add_argument("--weights", type=Path, default=DEFAULT_WEIGHTS)
@@ -188,30 +202,35 @@ def main() -> None:
     parser.add_argument("--manifest", type=Path, default=DEFAULT_MANIFEST)
     args = parser.parse_args()
 
-    if not args.weights.exists():
-        raise FileNotFoundError(f"Không tìm thấy trọng số gốc: {args.weights}")
+    base_dir = Path.cwd().resolve()
+    weights_path = _resolve_within_base(args.weights, base_dir, "weights")
+    out_dir = _resolve_within_base(args.out_dir, base_dir, "out-dir")
+    manifest_path = _resolve_within_base(args.manifest, base_dir, "manifest")
 
-    pt_size_mb = round(args.weights.stat().st_size / (1024 * 1024), 3)
+    if not weights_path.exists():
+        raise FileNotFoundError(f"Không tìm thấy trọng số gốc: {weights_path}")
+
+    pt_size_mb = round(weights_path.stat().st_size / (1024 * 1024), 3)
     has_cuda = torch.cuda.is_available()
-    print(f"[INFO] Weights gốc: {args.weights} ({pt_size_mb} MB) | CUDA available: {has_cuda}")
+    print(f"[INFO] Weights gốc: {weights_path} ({pt_size_mb} MB) | CUDA available: {has_cuda}")
 
     results = []
 
     # 1. Xuất ONNX FP32 (luôn chạy trên CPU để ổn định số học)
-    fp32_path = args.out_dir / "ai1_ortho_obb_fp32.onnx"
+    fp32_path = out_dir / "ai1_ortho_obb_fp32.onnx"
     print("\n[1/3] Đang xuất ONNX FP32...")
-    export_variant(args.weights, fp32_path, args.imgsz, args.opset, half=False, device="cpu")
-    res_fp32 = verify_onnx_against_pytorch(args.weights, fp32_path, args.imgsz, prefer_cuda=has_cuda)
+    export_variant(weights_path, fp32_path, args.imgsz, args.opset, half=False, device="cpu")
+    res_fp32 = verify_onnx_against_pytorch(weights_path, fp32_path, args.imgsz, prefer_cuda=has_cuda)
     results.append({"variant": "onnx_fp32", **res_fp32})
     print(f"  -> OK: {fp32_path.name} | {res_fp32['size_mb']} MB | max_diff={res_fp32['max_abs_diff_vs_pt_fp32']:.6f}")
 
     # 2. Xuất ONNX FP16 (cần GPU CUDA)
     if not args.skip_fp16:
         if has_cuda:
-            fp16_path = args.out_dir / "ai1_ortho_obb_fp16.onnx"
+            fp16_path = out_dir / "ai1_ortho_obb_fp16.onnx"
             print("\n[2/3] Đang xuất ONNX FP16 trên CUDA...")
-            export_variant(args.weights, fp16_path, args.imgsz, args.opset, half=True, device="0")
-            res_fp16 = verify_onnx_against_pytorch(args.weights, fp16_path, args.imgsz, prefer_cuda=True)
+            export_variant(weights_path, fp16_path, args.imgsz, args.opset, half=True, device="0")
+            res_fp16 = verify_onnx_against_pytorch(weights_path, fp16_path, args.imgsz, prefer_cuda=True)
             results.append({"variant": "onnx_fp16", **res_fp16})
             print(f"  -> OK: {fp16_path.name} | {res_fp16['size_mb']} MB | max_diff={res_fp16['max_abs_diff_vs_pt_fp32']:.6f}")
         else:
@@ -219,24 +238,20 @@ def main() -> None:
 
     # 3. Tùy chọn xuất INT8 Dynamic Quantization cho CPU
     if args.int8:
-        int8_path = args.out_dir / "ai1_ortho_obb_int8.onnx"
+        int8_path = out_dir / "ai1_ortho_obb_int8.onnx"
         print("\n[3/3] Đang lượng tử hóa động ONNX INT8 cho CPU...")
         quantize_int8_dynamic(fp32_path, int8_path)
-        res_int8 = verify_onnx_against_pytorch(args.weights, int8_path, args.imgsz, prefer_cuda=False)
+        res_int8 = verify_onnx_against_pytorch(weights_path, int8_path, args.imgsz, prefer_cuda=False)
         results.append({"variant": "onnx_int8_qdq_static", **res_int8})
         print(f"  -> OK: {int8_path.name} | {res_int8['size_mb']} MB | max_diff={res_int8['max_abs_diff_vs_pt_fp32']:.6f}")
 
     manifest_data = {
-        "source_weights": str(args.weights),
+        "source_weights": str(weights_path),
         "source_size_mb": pt_size_mb,
         "imgsz": args.imgsz,
         "opset": args.opset,
         "exports": results,
     }
-    base_dir = Path.cwd().resolve()
-    manifest_path = (base_dir / args.manifest).resolve() if not args.manifest.is_absolute() else args.manifest.resolve()
-    if not manifest_path.is_relative_to(base_dir):
-        raise ValueError(f"Đường dẫn manifest không hợp lệ (nằm ngoài thư mục làm việc): {args.manifest}")
     manifest_path.parent.mkdir(parents=True, exist_ok=True)
     manifest_path.write_text(json.dumps(manifest_data, indent=2, ensure_ascii=False), encoding="utf-8")
     print(f"\n[DONE] Đã lưu export manifest tại: {manifest_path}")

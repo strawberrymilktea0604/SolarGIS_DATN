@@ -11,8 +11,9 @@ Khử méo ống kính (Lens Undistortion) chuẩn theo DATA_CONTRACT.md (V6.1) 
   để giữ tọa độ ở miền pixel trước khi chuẩn hóa về [0, 1].
 """
 
-from typing import Dict, Optional, Tuple
-import xml.etree.ElementTree as ET
+from pathlib import Path
+import re
+from typing import Dict, Optional, Sequence, Tuple
 import cv2
 import numpy as np
 
@@ -46,6 +47,32 @@ def parse_dewarp_data(
     }
 
 
+def _extract_calibration_xml_block(xml_text: str) -> str:
+    """Trích xuất nội dung bên trong thẻ <calibration>...</calibration> nếu có."""
+    lower = xml_text.lower()
+    if "<!doctype" in lower or "<!entity" in lower:
+        raise ValueError("File XML hiệu chuẩn không được phép chứa DTD hoặc thực thể ngoài (XXE).")
+    start_idx = lower.find("<calibration")
+    if start_idx == -1:
+        return xml_text
+    open_end = xml_text.find(">", start_idx)
+    close_idx = lower.find("</calibration>", open_end + 1) if open_end != -1 else -1
+    if open_end == -1 or close_idx == -1:
+        return xml_text
+    return xml_text[open_end + 1 : close_idx]
+
+
+def _extract_xml_tag_float(xml_block: str, tag_names: Sequence[str], default: float = 0.0) -> float:
+    for name in tag_names:
+        pattern = rf"<{re.escape(name)}(?:\s[^>]*)?>([^<]+)</{re.escape(name)}>"
+        match = re.search(pattern, xml_block)
+        if match is not None:
+            val_str = match.group(1).strip()
+            if val_str:
+                return float(val_str)
+    return float(default)
+
+
 def parse_calibration_xml(
     xml_path: str,
     orig_w: Optional[int] = None,
@@ -55,34 +82,22 @@ def parse_calibration_xml(
     Nguồn dự phòng: Đọc thông số hiệu chuẩn ống kính từ file XML (ví dụ SonarPanel.xml
     xuất từ Agisoft Metashape / DJI Terra) khi ảnh gốc không có chuỗi DewarpData trong XMP.
     """
-    tree = ET.parse(xml_path)
-    root = tree.getroot()
+    xml_text = Path(xml_path).read_text(encoding="utf-8")
+    calib_block = _extract_calibration_xml_block(xml_text)
 
-    # Tìm thẻ <calibration> (hỗ trợ cả file XML có root <calibration> hoặc lồng trong <sensor>)
-    calib = root if root.tag.lower().endswith("calibration") else root.find(".//calibration")
-    if calib is None:
-        calib = root
+    w = orig_w if orig_w is not None else int(_extract_xml_tag_float(calib_block, ["width", "ImageWidth"], 4056))
+    h = orig_h if orig_h is not None else int(_extract_xml_tag_float(calib_block, ["height", "ImageHeight"], 3040))
 
-    def _get_float(tag_names, default=0.0) -> float:
-        for name in tag_names:
-            el = calib.find(name)
-            if el is not None and el.text is not None:
-                return float(el.text.strip())
-        return float(default)
-
-    w = orig_w if orig_w is not None else int(_get_float(["width", "ImageWidth"], 4056))
-    h = orig_h if orig_h is not None else int(_get_float(["height", "ImageHeight"], 3040))
-
-    f = _get_float(["f", "fx"], 2912.0)
-    fx = _get_float(["fx"], f)
-    fy = _get_float(["fy"], f)
-    cx_dji = _get_float(["cx"], 0.0)
-    cy_dji = _get_float(["cy"], 0.0)
-    k1 = _get_float(["k1"], 0.0)
-    k2 = _get_float(["k2"], 0.0)
-    p1 = _get_float(["p1"], 0.0)
-    p2 = _get_float(["p2"], 0.0)
-    k3 = _get_float(["k3"], 0.0)
+    f = _extract_xml_tag_float(calib_block, ["f", "fx"], 2912.0)
+    fx = _extract_xml_tag_float(calib_block, ["fx"], f)
+    fy = _extract_xml_tag_float(calib_block, ["fy"], f)
+    cx_dji = _extract_xml_tag_float(calib_block, ["cx"], 0.0)
+    cy_dji = _extract_xml_tag_float(calib_block, ["cy"], 0.0)
+    k1 = _extract_xml_tag_float(calib_block, ["k1"], 0.0)
+    k2 = _extract_xml_tag_float(calib_block, ["k2"], 0.0)
+    p1 = _extract_xml_tag_float(calib_block, ["p1"], 0.0)
+    p2 = _extract_xml_tag_float(calib_block, ["p2"], 0.0)
+    k3 = _extract_xml_tag_float(calib_block, ["k3"], 0.0)
 
     return {
         "fx": fx,

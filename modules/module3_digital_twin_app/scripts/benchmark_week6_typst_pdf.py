@@ -17,15 +17,36 @@ import re
 import subprocess
 import time
 import urllib.parse
+import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+
+
+ALLOWED_LOCAL_HOSTS = {
+    "127.0.0.1": "127.0.0.1",
+    "localhost": "localhost",
+    "::1": "::1",
+}
+
+
+def _parse_local_http_target(base_url: str) -> Tuple[str, int]:
+    parsed = urllib.parse.urlparse(base_url)
+    if parsed.scheme not in ("http", "https"):
+        raise ValueError(f"Unsupported benchmark URL scheme: {parsed.scheme!r}")
+    safe_host = ALLOWED_LOCAL_HOSTS.get((parsed.hostname or "").lower())
+    if safe_host is None:
+        raise ValueError(f"Benchmark URL host must be loopback/localhost, got: {parsed.hostname!r}")
+    safe_port = int(parsed.port or (443 if parsed.scheme == "https" else 80))
+    if not (1 <= safe_port <= 65535):
+        raise ValueError(f"Invalid benchmark URL port: {safe_port}")
+    return safe_host, safe_port
 
 
 def http_req(
     base_url: str, method: str, path: str, body: Dict[str, Any] = None
 ) -> Tuple[int, Dict[str, str], bytes, float]:
-    parsed = urllib.parse.urlparse(base_url)
-    conn = http.client.HTTPConnection(parsed.hostname, parsed.port or 80, timeout=60)
+    safe_host, safe_port = _parse_local_http_target(base_url)
+    conn = http.client.HTTPConnection(safe_host, safe_port, timeout=60)
     headers = {}
     payload = None
     if body is not None:
@@ -42,24 +63,26 @@ def http_req(
     return status, resp_headers, raw, elapsed_ms
 
 
-def run_psql(sql: str) -> str:
-    return subprocess.check_output(
-        [
-            "docker",
-            "exec",
-            "solargis_postgis",
-            "psql",
-            "-U",
-            "solargis",
-            "-d",
-            "solargis_db",
-            "-t",
-            "-A",
-            "-c",
-            sql,
-        ],
-        text=True,
-    ).strip()
+def run_psql(sql: str, variables: Optional[Dict[str, str]] = None) -> str:
+    cmd = [
+        "docker",
+        "exec",
+        "-i",
+        "solargis_postgis",
+        "psql",
+        "-U",
+        "solargis",
+        "-d",
+        "solargis_db",
+        "-v",
+        "ON_ERROR_STOP=1",
+        "-t",
+        "-A",
+    ]
+    if variables:
+        for key, val in variables.items():
+            cmd.extend(["-v", f"{key}={val}"])
+    return subprocess.check_output(cmd, input=sql, text=True).strip()
 
 
 def parse_mem_mib(raw: str) -> Optional[float]:
@@ -148,11 +171,11 @@ def main() -> None:
             },
         )
         assert st == 201, f"Create campaign failed: {st} {raw.decode(errors='replace')}"
-        cid = json.loads(raw)["campaign_id"]
+        cid = str(uuid.UUID(json.loads(raw)["campaign_id"]))
 
         try:
             run_psql(
-                f"""
+                """
                 INSERT INTO module_inspection_logs (
                     campaign_id, module_id, fault_class, iec_coa_class, om_priority,
                     confidence, temp_max_c, temp_median_ref_c, temp_delta_measured_c,
@@ -160,7 +183,7 @@ def main() -> None:
                     hungarian_margin, qc_status, bbox_thermal_px
                 )
                 SELECT
-                    '{cid}',
+                    :'cid'::uuid,
                     m.module_id,
                     CASE WHEN row_number() OVER (ORDER BY m.mvt_id) % 4 = 0 THEN 'Bypass'
                          WHEN row_number() OVER (ORDER BY m.mvt_id) % 4 = 1 THEN 'SingleHotSpot'
@@ -181,8 +204,9 @@ def main() -> None:
                 FROM solar_modules m
                 WHERE m.plant_id = 1
                 ORDER BY m.mvt_id ASC
-                LIMIT {fault_count};
-                """
+                LIMIT :fault_count;
+                """,
+                variables={"cid": cid, "fault_count": str(int(fault_count))},
             )
 
             # Kiểm tra QC Queue API
@@ -227,8 +251,14 @@ def main() -> None:
                 }
             )
         finally:
-            run_psql(f"DELETE FROM module_inspection_logs WHERE campaign_id = '{cid}';")
-            run_psql(f"DELETE FROM flight_campaigns WHERE id = '{cid}';")
+            run_psql(
+                "DELETE FROM module_inspection_logs WHERE campaign_id = :'cid'::uuid;",
+                variables={"cid": cid},
+            )
+            run_psql(
+                "DELETE FROM flight_campaigns WHERE id = :'cid'::uuid;",
+                variables={"cid": cid},
+            )
 
     out_path = Path("docs/report/module-3/metrics/week6_typst_pdf_benchmark.json")
     out_path.parent.mkdir(parents=True, exist_ok=True)

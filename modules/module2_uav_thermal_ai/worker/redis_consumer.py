@@ -605,17 +605,31 @@ class RealAIStripPipeline:
         self.ai2b_model = _build_obb_runner(ai2b_weights_path, imgsz=self.ai2b_imgsz, conf=self.ai2b_conf)
         self.dirp_decoder = DJIDirpDecoder()
 
+        safe_zh20t_json = self._validate_config_path(zh20t_aligner_json, "zh20t_aligner_json")
         self.aligners: Dict[str, DualSensorAligner] = {
-            "DJI_ZH20T": DualSensorAligner.from_json(zh20t_aligner_json),
+            "DJI_ZH20T": DualSensorAligner.from_json(safe_zh20t_json),
         }
-        if m2ea_aligner_json and Path(m2ea_aligner_json).exists():
-            self.aligners["DJI_M2EA"] = DualSensorAligner.from_json(m2ea_aligner_json)
+        if m2ea_aligner_json:
+            safe_m2ea_json = self._validate_config_path(m2ea_aligner_json, "m2ea_aligner_json")
+            if safe_m2ea_json.exists():
+                self.aligners["DJI_M2EA"] = DualSensorAligner.from_json(safe_m2ea_json)
 
         self.strip_projector = BidirectionalStripHomographyProjector(grid_index=self.grid_index)
         self.hungarian_matcher = DualThresholdHungarianMatcher(grid_index=self.grid_index)
         self.multiview_agg = MultiViewObservationAggregator(
             min_observations_for_auto_verify=int(max(1, cfg.min_observations_for_auto_verify)),
         )
+
+    def _validate_config_path(self, raw_path: str | Path, label: str) -> Path:
+        raw_str = str(raw_path)
+        if "\x00" in raw_str:
+            raise ValueError(f"Đường dẫn cấu hình {label} không hợp lệ: {raw_path!r}")
+        resolved = Path(raw_path).resolve()
+        repo_root = _REPO_ROOT.resolve()
+        app_root = Path("/app").resolve() if Path("/app").exists() else repo_root
+        if not (resolved.is_relative_to(repo_root) or resolved.is_relative_to(app_root)):
+            raise ValueError(f"Đường dẫn cấu hình {label} nằm ngoài thư mục cho phép: {resolved}")
+        return resolved
 
     def _decode_thermal_temp_map(
         self,
@@ -1113,10 +1127,16 @@ def _get_or_init_real_ai_pipeline() -> RealAIStripPipeline:
     align_dir = _REPO_ROOT / "data" / "artifacts" / "task3_2_dual_sensor_align"
     align_fallback_dir = _REPO_ROOT / "docs" / "report" / "task3_2_dual_sensor_align" / "metrics"
 
+    repo_root = _REPO_ROOT.resolve()
+    app_root = Path("/app").resolve() if Path("/app").exists() else repo_root
+
     def _resolve_align_json(env_var: str, filename: str) -> Path:
         env_val = os.environ.get(env_var)
         if env_val:
-            return Path(env_val)
+            resolved = Path(env_val).resolve()
+            if not (resolved.is_relative_to(repo_root) or resolved.is_relative_to(app_root)):
+                raise ValueError(f"Biến môi trường {env_var} trỏ ra ngoài phạm vi cho phép: {resolved}")
+            return resolved
         primary = align_dir / filename
         if primary.exists():
             return primary
