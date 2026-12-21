@@ -22,6 +22,7 @@ import os
 import re
 import shutil
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 import numpy as np
@@ -130,20 +131,28 @@ def build_raw_thermal_index(raw_uav_root: str) -> Tuple[Dict[str, str], Dict[Tup
       - idx_long : {'DJI_20260411082753_0001_T': path}
       - idx_short: {('BIM2\\20M', 'DJI_0161_T'): path, ('BIM2\\GSD3 T1', ...), ('BIM2\\GSD3 T2', ...)}
     """
+    repo_root = Path(__file__).resolve().parents[3]
+    safe_path = Path(raw_uav_root).resolve()
+    if not safe_path.is_relative_to(repo_root):
+        raise ValueError(f"Thư mục UAV gốc nằm ngoài dự án: {safe_path}")
     idx_long: Dict[str, str] = {}
     idx_short: Dict[Tuple[str, str], str] = {}
-    for r, _, fs in os.walk(raw_uav_root):
-        rel = os.path.relpath(r, raw_uav_root).replace("/", "\\").upper()
-        for f in fs:
-            if not f.upper().endswith("_T.JPG"):
-                continue
-            m = PAT_LONG_T.search(f)
-            if m:
-                idx_long[m.group(1).upper()] = os.path.join(r, f)
-            else:
-                ms = PAT_SHORT_T.search(f)
-                if ms:
-                    idx_short[(rel, ms.group(1).upper())] = os.path.join(r, f)
+    safe_root = str(safe_path)
+    for fp in sorted(safe_path.rglob("*")):
+        if not fp.is_file():
+            continue
+        f = fp.name
+        if not f.upper().endswith("_T.JPG"):
+            continue
+        r = str(fp.parent)
+        rel = os.path.relpath(r, safe_root).replace("/", "\\").upper()
+        m = PAT_LONG_T.search(f)
+        if m:
+            idx_long[m.group(1).upper()] = os.path.join(r, f)
+        else:
+            ms = PAT_SHORT_T.search(f)
+            if ms:
+                idx_short[(rel, ms.group(1).upper())] = os.path.join(r, f)
     print(
         f"[OK] Đã lập chỉ mục {len(idx_long) + len(idx_short)} ảnh R-JPEG _T.JPG gốc "
         f"(H20T: {len(idx_long)}, M2EA BIM2: {len(idx_short)})"
@@ -676,7 +685,7 @@ if __name__ == "__main__":
         if "\x00" in raw_path:
             raise ValueError(f"Đường dẫn CLI chứa ký tự không hợp lệ: {raw_path!r}")
         resolved = os.path.realpath(raw_path)
-        if not resolved.startswith(repo_root_real):
+        if os.path.commonpath([repo_root_real, resolved]) != repo_root_real:
             raise ValueError(f"Đường dẫn CLI nằm ngoài thư mục dự án: {resolved}")
         return resolved
 

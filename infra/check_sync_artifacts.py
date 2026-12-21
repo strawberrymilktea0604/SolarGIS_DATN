@@ -83,14 +83,45 @@ def _check_dji_tsdk(missing_items: list[str]) -> None:
         missing_items.extend([f"infra/dji_tsdk/windows/{f}" for f in miss_win])
 
 
+def _sanitize_from_dir(from_dir: Path | None) -> Path | None:
+    if from_dir is None:
+        return None
+    if "\x00" in str(from_dir):
+        raise ValueError(f"Đường dẫn --from-dir không hợp lệ: {from_dir!r}")
+    resolved = from_dir.resolve()
+    root_dir = ROOT.resolve()
+    cwd_dir = Path.cwd().resolve()
+    home_dir = Path.home().resolve()
+    if not (
+        resolved.is_relative_to(root_dir)
+        or resolved.is_relative_to(cwd_dir)
+        or resolved.is_relative_to(home_dir)
+    ):
+        raise ValueError(f"Đường dẫn --from-dir nằm ngoài phạm vi cho phép: {resolved}")
+    return resolved
+
+
+def _safe_child_file(base_dir: Path | None, fname: str) -> Path | None:
+    if base_dir is None:
+        return None
+    if Path(fname).name != fname or ".." in fname:
+        raise ValueError(f"Tên tệp không hợp lệ: {fname!r}")
+    base_real = base_dir.resolve()
+    candidate = (base_real / fname).resolve()
+    if not candidate.is_relative_to(base_real):
+        raise ValueError(f"Đường dẫn nguồn vượt ra ngoài thư mục cho phép: {candidate}")
+    return candidate
+
+
 def _sync_gpkg_files(from_dir: Path | None, missing_items: list[str]) -> None:
     gpkg_dir = ROOT / "data" / "gpkg"
     gpkg_dir.mkdir(parents=True, exist_ok=True)
     gpkg_ok_all = True
     for code, fname, exp_cnt in REQUIRED_GPKGS:
         dst = gpkg_dir / fname
-        if not dst.exists() and from_dir and (from_dir / fname).exists():
-            shutil.copy2(from_dir / fname, dst)
+        src_ext = _safe_child_file(from_dir, fname)
+        if not dst.exists() and src_ext is not None and src_ext.exists():
+            shutil.copy2(src_ext, dst)
             print(f"  [SYNCED] Đã chép {fname} từ {from_dir} -> data/gpkg/")
         if dst.exists():
             con = sqlite3.connect(dst)
@@ -119,7 +150,7 @@ def _sync_single_pmtiles(
 ) -> bool:
     p_art = art_dir / fname
     p_web = web_tiles_dir / fname
-    p_ext = (from_dir / fname) if from_dir else None
+    p_ext = _safe_child_file(from_dir, fname)
 
     src_found = next((p for p in [p_art, p_web, p_ext] if p is not None and p.exists()), None)
     if src_found is None:
@@ -167,7 +198,7 @@ def _sync_single_artifact(
     fname = dst.name
     if not dst.exists():
         legacy_candidate = ROOT / "data" / "artifacts" / fname
-        from_candidate = (from_dir / fname) if from_dir else None
+        from_candidate = _safe_child_file(from_dir, fname)
         src_found = next(
             (p for p in [legacy_candidate, from_candidate] if p is not None and p.exists()),
             None,
@@ -236,7 +267,8 @@ def main() -> None:
     parser.add_argument("--from-dir", type=Path, default=None, help="Thư mục nguồn (VD: bản tải từ Google Drive) để tự chép vào đúng chỗ")
     parser.add_argument("--init-env", action="store_true", help="Tự tạo file .env từ .env.example nếu chưa có")
     args = parser.parse_args()
-    check_and_sync(from_dir=args.from_dir, init_env=args.init_env)
+    safe_from_dir = _sanitize_from_dir(args.from_dir)
+    check_and_sync(from_dir=safe_from_dir, init_env=args.init_env)
 
 
 if __name__ == "__main__":
