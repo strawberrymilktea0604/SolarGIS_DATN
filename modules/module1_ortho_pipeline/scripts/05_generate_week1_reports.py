@@ -85,23 +85,140 @@ def _count_z15_21_tiles_with_exclude(
     return bbox_z15_21, kept_z15_21
 
 
-def read_pmtiles_v3_tile_count(pmtiles_path: Path) -> int | None:
-    """Đọc số ô thực tế (`n_addressed_tiles`) trực tiếp từ header nhị phân PMTiles v3."""
+def _read_varint(buf: bytes, pos: int) -> tuple[int, int]:
+    val = 0
+    shift = 0
+    while True:
+        b = buf[pos]
+        pos += 1
+        val |= (b & 0x7F) << shift
+        if not (b & 0x80):
+            return val, pos
+        shift += 7
+
+
+def _hilbert_rot(n: int, x: int, y: int, rx: int, ry: int) -> tuple[int, int]:
+    if ry == 0:
+        if rx == 1:
+            x = n - 1 - x
+            y = n - 1 - y
+        return y, x
+    return x, y
+
+
+def _pmtiles_id_to_zxy(tile_id: int) -> tuple[int, int, int]:
+    acc = 0
+    for z in range(0, 32):
+        num = (1 << z) * (1 << z)
+        if tile_id < acc + num:
+            pos = tile_id - acc
+            n = 1 << z
+            x = y = 0
+            s = 1
+            t = pos
+            while s < n:
+                rx = 1 & (t // 2)
+                ry = 1 & (t ^ rx)
+                x, y = _hilbert_rot(s, x, y, rx, ry)
+                x += s * rx
+                y += s * ry
+                t //= 4
+                s *= 2
+            return z, x, y
+        acc += num
+    raise ValueError(f"Invalid PMTiles tile_id: {tile_id}")
+
+
+def _parse_pmtiles_dir(data: bytes) -> list[tuple[int, int, int, int]]:
+    pos = 0
+    n_entries, pos = _read_varint(data, pos)
+    tile_ids = []
+    last_id = 0
+    for _ in range(n_entries):
+        d, pos = _read_varint(data, pos)
+        last_id += d
+        tile_ids.append(last_id)
+    run_lengths = []
+    for _ in range(n_entries):
+        rl, pos = _read_varint(data, pos)
+        run_lengths.append(rl)
+    lengths = []
+    for _ in range(n_entries):
+        l, pos = _read_varint(data, pos)
+        lengths.append(l)
+    offsets = []
+    for i in range(n_entries):
+        o, pos = _read_varint(data, pos)
+        if o == 0 and i > 0:
+            offsets.append(offsets[-1] + lengths[i - 1])
+        else:
+            offsets.append(o - 1)
+    return list(zip(tile_ids, run_lengths, lengths, offsets))
+
+
+def inspect_pmtiles_v3_raster_stats(pmtiles_path: Path) -> dict | None:
+    """
+    Giải mã trực tiếp header & thư mục nhị phân PMTiles v3 để lấy:
+      - Số ô thực tế (`actual_tiles`)
+      - Bbox chữ nhật của chính raster đã cắt ở z=15..21 và ngoại suy đúng cùng phạm vi raster cho z=14 & z=22
+      - Tổng dung lượng chính xác theo byte
+    Nhờ vậy phép so sánh `z14-22` (không --exclude) vs `z15-21` (có --exclude) là cùng phạm vi (apples-to-apples).
+    """
     if not pmtiles_path.exists():
         return None
+    import gzip
     import struct
-    with open(pmtiles_path, "rb") as fh:
-        hdr = fh.read(127)
-    if len(hdr) >= 96 and hdr[:7] == b"PMTiles":
-        n_addr, _, _ = struct.unpack("<QQQ", hdr[72:96])
-        return int(n_addr)
-    return None
+
+    buf = pmtiles_path.read_bytes()
+    if len(buf) < 127 or buf[:7] != b"PMTiles":
+        return None
+    root_off, root_len, _, _, leaf_off, _ = struct.unpack("<QQQQQQ", buf[8:56])
+    n_addr, _, _ = struct.unpack("<QQQ", buf[72:96])
+    internal_comp = buf[97]
+
+    def _decomp(b: bytes) -> bytes:
+        return gzip.decompress(b) if internal_comp == 2 else b
+
+    by_z: dict[int, list[tuple[int, int]]] = {}
+    for tid, rl, length, off in _parse_pmtiles_dir(_decomp(buf[root_off:root_off + root_len])):
+        if rl == 0:
+            for stid, srl, _, _ in _parse_pmtiles_dir(_decomp(buf[leaf_off + off:leaf_off + off + length])):
+                for k in range(srl):
+                    z, x, y = _pmtiles_id_to_zxy(stid + k)
+                    by_z.setdefault(z, []).append((x, y))
+        else:
+            for k in range(rl):
+                z, x, y = _pmtiles_id_to_zxy(tid + k)
+                by_z.setdefault(z, []).append((x, y))
+
+    bbox_15_21 = 0
+    for z in range(15, 22):
+        pts = by_z.get(z, [])
+        if pts:
+            xs = [q[0] for q in pts]
+            ys = [q[1] for q in pts]
+            bbox_15_21 += (max(xs) - min(xs) + 1) * (max(ys) - min(ys) + 1)
+
+    xs21 = [q[0] for q in by_z[21]]
+    ys21 = [q[1] for q in by_z[21]]
+    z14_w = max(xs21) // 128 - min(xs21) // 128 + 1
+    z14_h = max(ys21) // 128 - min(ys21) // 128 + 1
+    z22_w = (max(xs21) - min(xs21) + 1) * 2
+    z22_h = (max(ys21) - min(ys21) + 1) * 2
+    bbox_14_22 = z14_w * z14_h + bbox_15_21 + z22_w * z22_h
+
+    return {
+        "actual_tiles": int(n_addr),
+        "raster_bbox_z15_21": int(bbox_15_21),
+        "raster_bbox_z14_22": int(bbox_14_22),
+        "size_bytes": len(buf),
+    }
 
 
 def compute_exclude_zoom_savings() -> pd.DataFrame:
     """
-    Tính chính xác số lượng tile XYZ trên 4 nhà máy giữa:
-      - Chạy thô không lọc (-z 14-22, giữ cả viền đen rỗng quanh khung chữ nhật aoi_boundary)
+    Tính chính xác số lượng tile XYZ trên 4 nhà máy TRÊN CÙNG PHẠM VI RASTER (apples-to-apples):
+      - Chạy thô không lọc (-z 14-22, bbox của chính raster đã cắt trong PMTiles)
       - Chạy chuẩn Đồ án (--xyz --exclude -z 15-21, đọc trực tiếp số ô THẬT từ header PMTiles v3 trên đĩa)
     """
     rows = []
@@ -110,26 +227,33 @@ def compute_exclude_zoom_savings() -> pd.DataFrame:
         aoi_poly = unary_union(aoi.geometry).buffer(0)
         min_lon, min_lat, max_lon, max_lat = aoi_poly.bounds
 
-        # 1. Tổng số ô chữ nhật bao quanh nếu chạy -z 14-22 KHÔNG bật --exclude (ước lượng bbox AOI)
-        raw_z14_22 = _count_raw_tiles_for_zoom_range(min_lon, min_lat, max_lon, max_lat, 14, 22)
-
-        # 2. Tổng số ô chữ nhật ở -z 15-21 trước khi bật --exclude vs ước lượng AOI giao cắt
-        bbox_z15_21, est_kept_aoi_z15_21 = _count_z15_21_tiles_with_exclude(
+        _, est_kept_aoi_z15_21 = _count_z15_21_tiles_with_exclude(
             aoi_poly, min_lon, min_lat, max_lon, max_lat
         )
 
         p_str, fallback_mb = PMTILES_FILES[code]
         p = Path(p_str)
-        actual_pmtiles_tiles = read_pmtiles_v3_tile_count(p)
-        kept_z15_21 = actual_pmtiles_tiles if actual_pmtiles_tiles is not None else est_kept_aoi_z15_21
+        pm_stats = inspect_pmtiles_v3_raster_stats(p)
 
-        # Tách bạch (a) giảm do bỏ zoom z14 & z22, và (b) giảm do lọc viền rỗng (theo ước lượng AOI)
+        if pm_stats is not None:
+            raw_z14_22 = pm_stats["raster_bbox_z14_22"]
+            bbox_z15_21 = pm_stats["raster_bbox_z15_21"]
+            kept_z15_21 = pm_stats["actual_tiles"]
+            size_bytes = pm_stats["size_bytes"]
+        else:
+            raw_z14_22 = _count_raw_tiles_for_zoom_range(min_lon, min_lat, max_lon, max_lat, 14, 22)
+            bbox_z15_21, kept_z15_21 = _count_z15_21_tiles_with_exclude(
+                aoi_poly, min_lon, min_lat, max_lon, max_lat
+            )
+            size_bytes = int(fallback_mb * 1e6)
+
+        # Tách bạch (a) giảm do bỏ zoom z14 & z22, và (b) giảm do cờ --exclude lọc viền rỗng trên cùng phạm vi raster
         zoom_only_saved_pct = round((1.0 - bbox_z15_21 / max(raw_z14_22, 1)) * 100.0, 2)
         saved_vs_z14_22_pct = round((1.0 - kept_z15_21 / max(raw_z14_22, 1)) * 100.0, 2)
-        empty_border_dropped_aoi_pct = round((1.0 - est_kept_aoi_z15_21 / max(bbox_z15_21, 1)) * 100.0, 2)
+        empty_border_dropped_pct = round((1.0 - kept_z15_21 / max(bbox_z15_21, 1)) * 100.0, 2)
 
-        size_mb = round(p.stat().st_size / 1e6, 2) if p.exists() else fallback_mb
-        avg_kb_per_tile = round((p.stat().st_size / 1024.0) / max(kept_z15_21, 1), 2) if p.exists() else None
+        size_mb = round(size_bytes / 1e6, 2)
+        avg_kib_per_tile = round((size_bytes / 1024.0) / max(kept_z15_21, 1), 2)
 
         rows.append({
             "plant_code": code,
@@ -143,11 +267,12 @@ def compute_exclude_zoom_savings() -> pd.DataFrame:
             "actual_pmtiles_tiles_z15_21": kept_z15_21,
             "kept_tiles_z15_21_with_exclude": kept_z15_21,
             "zoom_cut_saved_pct": zoom_only_saved_pct,
-            "empty_border_dropped_pct": empty_border_dropped_aoi_pct,
+            "empty_border_dropped_pct": empty_border_dropped_pct,
             "total_tiles_saved_vs_z14_22_pct": saved_vs_z14_22_pct,
+            "size_bytes": size_bytes,
             "size_mb": size_mb,
-            "avg_kb_per_tile": avg_kb_per_tile,
-            "avg_serve_latency_ms": "see_week2_benchmark",
+            "avg_kib_per_tile": avg_kib_per_tile,
+            "avg_serve_latency_ms": "see_week7_hybrid_r2_benchmark",
             "exists_verified": p.exists(),
         })
     return pd.DataFrame(rows)
@@ -503,20 +628,28 @@ def build_task1_3_report():
     plt.close(fig2)
 
     tot_raw_z14_22 = int(df_pm["raw_tiles_z14_22_no_exclude"].sum())
+    tot_bbox_z15_21 = int(df_pm["bbox_tiles_z15_21_no_exclude"].sum())
     tot_kept_z15_21 = int(df_pm["kept_tiles_z15_21_with_exclude"].sum())
+    tot_bytes = int(df_pm["size_bytes"].sum())
+    overall_exclude_drop_pct = round((1.0 - tot_kept_z15_21 / max(tot_bbox_z15_21, 1)) * 100.0, 2)
     overall_saved_pct = round((1.0 - tot_kept_z15_21 / max(tot_raw_z14_22, 1)) * 100.0, 2)
+    overall_avg_kib = round((tot_bytes / 1024.0) / max(tot_kept_z15_21, 1), 2)
+    overall_size_mb_exact = round(tot_bytes / 1e6, 2)
 
     verify = {
         "tile_size": 1024,
         "overlap": 0.20,
         "total_tiles_1024": int(df_split["total_tiles_1024"].sum()),
-        "total_pmtiles_mb": round(float(df_pm["size_mb"].sum()), 2),
+        "total_pmtiles_bytes": tot_bytes,
+        "total_pmtiles_mb": overall_size_mb_exact,
         "raw_tiles_z14_22_no_exclude_total": tot_raw_z14_22,
+        "bbox_tiles_z15_21_no_exclude_total": tot_bbox_z15_21,
         "kept_tiles_z15_21_with_exclude_total": tot_kept_z15_21,
         "est_aoi_kept_tiles_z15_21_total": int(df_pm["est_aoi_kept_tiles_z15_21"].sum()),
+        "overall_exclude_empty_border_dropped_z15_21_pct": overall_exclude_drop_pct,
         "overall_empty_and_z22_tiles_saved_pct": overall_saved_pct,
-        "avg_kb_per_pmtiles_tile": round(float(df_pm["size_mb"].sum() * 1024.0) / max(tot_kept_z15_21, 1), 2),
-        "latency_note": "See docs/report/module-3/metrics/week2_axum_mvt_load_benchmark.json for measured HTTP latency",
+        "avg_kib_per_pmtiles_tile": overall_avg_kib,
+        "latency_note": "See docs/report/module-3/metrics/week7_hybrid_r2_benchmark.json for measured PMTiles HTTP 206 latency",
         "all_4_pmtiles_ready": bool(df_pm["exists_verified"].all()),
     }
     (met_dir / "verification_results_task1_3.json").write_text(
@@ -546,19 +679,18 @@ def build_task1_3_report():
     )
 
     p_lines = [
-        "| Mã nhà máy | Gói bàn giao | Ô bbox `z14-22` (ước lượng AOI) | Ô bbox `z15-21` (ước lượng AOI) | Ô THẬT trong `.pmtiles` (`header v3`) | Giảm so với `z14-22` | Dung lượng (`KB/ô`) |",
-        "| :---: | :--- | :---: | :---: | :---: | :---: | :---: |",
+        "| Mã nhà máy | Gói bàn giao | Ô bbox `z14-22` (cùng raster) | Ô bbox `z15-21` (cùng raster) | Ô THẬT trong `.pmtiles` (`header v3`) | `--exclude` bỏ (`z15-21`) | Giảm tổng vs `z14-22` | Dung lượng (`KiB/ô`) |",
+        "| :---: | :--- | :---: | :---: | :---: | :---: | :---: | :---: |",
     ]
     for _, r in df_pm.iterrows():
         p_lines.append(
             f"| **{r['plant_code']}** | `{r['pmtiles_file']}` | `{int(r['raw_tiles_z14_22_no_exclude']):,}` "
             f"| `{int(r['bbox_tiles_z15_21_no_exclude']):,}` "
-            f"| **`{int(r['actual_pmtiles_tiles_z15_21']):,}`** | **`-{r['total_tiles_saved_vs_z14_22_pct']}%`** "
-            f"| **`{r['size_mb']} MB`** (`{r['avg_kb_per_tile']} KB`) |"
+            f"| **`{int(r['actual_pmtiles_tiles_z15_21']):,}`** | **`-{r['empty_border_dropped_pct']}%`** | **`-{r['total_tiles_saved_vs_z14_22_pct']}%`** "
+            f"| **`{r['size_mb']} MB`** (`{r['avg_kib_per_tile']} KiB`) |"
         )
-    tot_bbox_z15_21 = int(df_pm["bbox_tiles_z15_21_no_exclude"].sum())
     p_lines.append(
-        f"| **Tổng / TB** | **04 gói `.pmtiles` (`WEBP q=85`)** | **`{tot_raw_z14_22:,}`** | **`{tot_bbox_z15_21:,}`** | **`{tot_kept_z15_21:,}`** | **`-{overall_saved_pct}%`** | **`{verify['total_pmtiles_mb']} MB`** (`{verify['avg_kb_per_pmtiles_tile']} KB`) |"
+        f"| **Tổng / TB** | **04 gói `.pmtiles` (`WEBP q=85`)** | **`{tot_raw_z14_22:,}`** | **`{tot_bbox_z15_21:,}`** | **`{tot_kept_z15_21:,}`** | **`-{overall_exclude_drop_pct}%`** | **`-{overall_saved_pct}%`** | **`{overall_size_mb_exact} MB`** (`{overall_avg_kib} KiB`) |"
     )
 
     fence = "`" * 3
@@ -567,7 +699,8 @@ def build_task1_3_report():
 ## 1. Tóm tắt kết quả thực hiện
 - Cắt trượt cửa sổ **`1024 x 1024` (chồng lấn `20%`, stride `819 px`)** trực tiếp từ 4 ảnh Ortho gốc độ phân giải cao, tự động tô đen vùng nằm ngoài `aoi_boundary` và vùng đa giác khác tập tại biên Block.
 - Chia tập `Train / Val / Test` độc lập theo ranh giới `Block`, thu được **`{int(df_split['total_tiles_1024'].sum())}` mảnh ảnh gốc** (sau đó mở rộng thêm `50%` `SeamlineShift + ElasticTransform` ở Đầu việc 2.1).
-- Xuất trọn bộ 4 gói bản đồ nền `.pmtiles` (`EPSG:3857`, `WEBP quality=85`) bằng `gdal2tiles.py --xyz --exclude -z 15-21`: tổng **`{tot_kept_z15_21:,}` ô thực** đọc trực tiếp từ header PMTiles v3 (giảm **`{overall_saved_pct}%`** so với `{tot_raw_z14_22:,}` ô ước lượng `-z 14-22` không lọc — trong đó cắt dải zoom `z14 & z22` chiếm phần lớn), tổng dung lượng chỉ **`{verify['total_pmtiles_mb']} MB`** (`{verify['avg_kb_per_pmtiles_tile']} KB/ô`). *(Độ trễ phục vụ tải đồng thời thực tế được đo tại [week2_axum_mvt_load_benchmark.json](../../module-3/metrics/week2_axum_mvt_load_benchmark.json)).*
+- Xuất trọn bộ 4 gói bản đồ nền `.pmtiles` (`EPSG:3857`, `WEBP quality=85`) bằng `gdal2tiles.py --xyz --exclude -z 15-21`: tổng **`{tot_kept_z15_21:,}` ô thực** đọc trực tiếp từ thư mục nhị phân PMTiles v3. So sánh **trên cùng phạm vi raster** (*apples-to-apples*): cờ `--exclude` loại **`{overall_exclude_drop_pct}%`** ô viền rỗng trong dải `z15-21` (`{tot_bbox_z15_21:,} → {tot_kept_z15_21:,}`), và kết hợp bỏ `z14 & z22` giảm tổng **`{overall_saved_pct}%`** so với `{tot_raw_z14_22:,}` ô `z14-22` không lọc (vượt mục tiêu `> 75%` trên cả 4 nhà máy). Tổng dung lượng chính xác **`{tot_bytes:,} B` = `{overall_size_mb_exact} MB`** thập phân (trung bình **`{overall_avg_kib} KiB/ô`** nhị phân, `1 KiB = 1.024 B`).
+- Độ trễ phục vụ thực tế gói `.pmtiles` qua `HTTP 206 Range Requests` (đo tại [week7_hybrid_r2_benchmark.json](../../module-3/metrics/week7_hybrid_r2_benchmark.json)): Local NGINX đạt `P50 = 5,16 ms` (header 16 KB) / `6,00 ms` (chunk 32 KB); Cloudflare R2 public đạt `P50 = 317,20–318,57 ms`.
 
 ## 2. Bảng số liệu khảo sát định lượng
 
@@ -577,8 +710,10 @@ def build_task1_3_report():
 ### 2.2. Thống kê phân chia tập dữ liệu `1024x1024` theo từng nhà máy
 {chr(10).join(s_lines)}
 
-### 2.3. Thống kê hiệu quả cờ `--exclude -z 15-21` & 04 gói `PMTiles` bàn giao cho Module 3
+### 2.3. Thống kê hiệu quả cờ `--exclude -z 15-21` (cùng phạm vi raster) & 04 gói `PMTiles` bàn giao cho Module 3
 {chr(10).join(p_lines)}
+
+> *Ghi chú minh bạch số liệu & giới hạn (C1):* Số ô thực (`{tot_kept_z15_21:,}` ô) và bbox raster (`{tot_bbox_z15_21:,}` ô ở `z15-21`, `{tot_raw_z14_22:,}` ô ở `z14-22`) được giải mã trực tiếp từ **thư mục nhị phân PMTiles v3** trên đĩa để đảm bảo so sánh **cùng phạm vi raster** (*apples-to-apples*, khắc phục lỗi lệch phạm vi `bbox AOI` so với raster `BIM2`). Dung lượng tổng dùng hệ thập phân (`{tot_bytes:,} B = {overall_size_mb_exact} MB`, cộng từng số làm tròn là `77.82 MB`), còn dung lượng TB/ô dùng hệ nhị phân (`{overall_avg_kib} KiB/ô = {tot_bytes:,} / {tot_kept_z15_21:,} / 1024`). Bộ dữ liệu `{int(df_split['total_tiles_1024'].sum())}` mảnh gốc V3 có tỷ lệ `77.9% Train / 7.3% Val / 14.8% Test` (sai khác có chủ đích so với `60/15/25` do chia cứng theo ranh giới `Block` để đảm bảo `0%` rò rỉ không gian), trong đó `Val` lệch mẫu theo nhà máy (`TNDL = 2`, `BIM2 = 7`) và ảnh nền âm tính là `14/722 (1.94%)` do biên `aoi_boundary` ôm sát giàn pin.
 
 Chi tiết số liệu: [metrics/window_640_vs_1024_comparison.csv](metrics/window_640_vs_1024_comparison.csv), [metrics/tile_slicer_summary.csv](metrics/tile_slicer_summary.csv), [metrics/pmtiles_summary.csv](metrics/pmtiles_summary.csv), [metrics/verification_results_task1_3.json](metrics/verification_results_task1_3.json).
 

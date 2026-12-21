@@ -116,7 +116,7 @@ $$ LANGUAGE plpgsql;
 --   )
 --   FROM solar_modules m WHERE m.plant_id = 1;
 --
--- [B] Đo thời gian & kích thước xuất Vector Tiles động ST_AsMVT (< 30 KB/tile, < 8 ms):
+-- [B] Đo thời gian & kích thước xuất Vector Tiles động ST_AsMVT (ô Z18 ~647 KiB / ~64 ms SQL trực tiếp; ô Z19 ~169 KiB / ~21 ms; HTTP cache HIT < 8 ms):
 --   EXPLAIN (ANALYZE, BUFFERS)
 --   SELECT OCTET_LENGTH(get_solar_modules_mvt(18, 210335, 122697, 1)) AS mvt_bytes;
 -- =============================================================================

@@ -18,6 +18,10 @@
     - Nếu thiếu `P=K` (`P=None`): sai số **`797.9 px`** (toàn bộ đỉnh OBB bị đưa về miền tọa độ chuẩn hóa camera `[-0.5, 0.5]`).
     - Kiểm chứng trực quan trên ảnh pin thực tế với méo ống kính mạnh `k1 = -0.18`: **RMSE = `0.00337 px`**.
 
+> *Ghi chú phạm vi & giới hạn dữ liệu (Task 1.4):*
+> 1. Bộ dữ liệu RGB tiền sơ khai (`Datasethaslabel`) hiện chỉ gồm **3 nhà máy (`TN19`, `TNDL`, `BIM2`)**, **chưa có `TT12`**; do đó `TT12` đóng vai trò tập đánh giá *zero-shot domain shift* cho mô hình `AI 2A`.
+> 2. Toàn bộ ảnh thực địa đều đã bật khử méo trong camera (`DewarpFlag = 1`); nhánh mã nguồn `cv2.undistortPoints(..., P=K)` (`DewarpFlag = 0`) được kiểm chứng trên ca **mô phỏng méo tổng hợp** (*defensive code path*, chưa có ảnh thực `DewarpFlag = 0` để kiểm chứng đầu-cuối).
+
 ---
 
 ## 2. Bảng khảo sát độ nhạy dải đệm (`5m` / `10m` / `15m` / `20m`)

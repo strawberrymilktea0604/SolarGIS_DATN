@@ -1,5 +1,5 @@
-﻿plant_code,pmtiles_file,zoom_range,format,crs,raw_tiles_z14_22_no_exclude,bbox_tiles_z15_21_no_exclude,est_aoi_kept_tiles_z15_21,actual_pmtiles_tiles_z15_21,kept_tiles_z15_21_with_exclude,zoom_cut_saved_pct,empty_border_dropped_pct,total_tiles_saved_vs_z14_22_pct,size_mb,avg_kb_per_tile,avg_serve_latency_ms,exists_verified
-TN19,tn19_ortho.pmtiles,15-21,WEBP (q=85),EPSG:3857,2047,533,497,625,625,73.96,6.75,69.47,12.72,19.87,see_week2_benchmark,True
-TNDL,tndl_ortho.pmtiles,15-21,WEBP (q=85),EPSG:3857,4625,1183,884,1113,1113,74.42,25.27,75.94,19.04,16.7,see_week2_benchmark,True
-TT12,tt12_ortho.pmtiles,15-21,WEBP (q=85),EPSG:3857,2635,730,599,1293,1293,72.3,17.95,50.93,21.21,16.02,see_week2_benchmark,True
-BIM2,bim2_ortho.pmtiles,15-21,WEBP (q=85),EPSG:3857,1322,363,302,1547,1547,72.54,16.8,-17.02,24.85,15.69,see_week2_benchmark,True
+﻿plant_code,pmtiles_file,zoom_range,format,crs,raw_tiles_z14_22_no_exclude,bbox_tiles_z15_21_no_exclude,est_aoi_kept_tiles_z15_21,actual_pmtiles_tiles_z15_21,kept_tiles_z15_21_with_exclude,zoom_cut_saved_pct,empty_border_dropped_pct,total_tiles_saved_vs_z14_22_pct,size_bytes,size_mb,avg_kib_per_tile,avg_serve_latency_ms,exists_verified
+TN19,tn19_ortho.pmtiles,15-21,WEBP (q=85),EPSG:3857,2752,710,497,625,625,74.2,11.97,77.29,12716707,12.72,19.87,see_week7_hybrid_r2_benchmark,True
+TNDL,tndl_ortho.pmtiles,15-21,WEBP (q=85),EPSG:3857,5083,1301,884,1113,1113,74.4,14.45,78.1,19036758,19.04,16.7,see_week7_hybrid_r2_benchmark,True
+TT12,tt12_ortho.pmtiles,15-21,WEBP (q=85),EPSG:3857,6615,1686,599,1293,1293,74.51,23.31,80.45,21209527,21.21,16.02,see_week7_hybrid_r2_benchmark,True
+BIM2,bim2_ortho.pmtiles,15-21,WEBP (q=85),EPSG:3857,8449,2173,302,1547,1547,74.28,28.81,81.69,24847586,24.85,15.69,see_week7_hybrid_r2_benchmark,True
