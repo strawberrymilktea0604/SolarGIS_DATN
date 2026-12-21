@@ -11,6 +11,21 @@ RUN rustup target add wasm32-unknown-unknown \
        https://github.com/trunk-rs/trunk/releases/download/v0.22.2/trunk-x86_64-unknown-linux-gnu.tar.gz \
     | tar -xz -C /usr/local/bin trunk
 
+# Tải sẵn binaryen (wasm-opt version_131) & wasm-bindgen (0.2.130) với timeout 300s + retry
+# để tránh lỗi timeout cứng 30s của Trunk khi tải từ GitHub Releases
+RUN curl --proto '=https' --tlsv1.2 -fsSL --retry 5 --retry-delay 3 --max-time 300 \
+       https://github.com/WebAssembly/binaryen/releases/download/version_131/binaryen-version_131-x86_64-linux.tar.gz \
+    | tar -xz --strip-components=1 -C /usr/local \
+    && curl --proto '=https' --tlsv1.2 -fsSL --retry 5 --retry-delay 3 --max-time 300 \
+       https://github.com/rustwasm/wasm-bindgen/releases/download/0.2.130/wasm-bindgen-0.2.130-x86_64-unknown-linux-musl.tar.gz \
+    | tar -xz --strip-components=1 -C /usr/local/bin \
+    && ldconfig \
+    && mkdir -p /root/.cache/trunk/wasm-opt-version_131/bin /root/.cache/trunk/wasm-bindgen-0.2.130 \
+    && ln -sf /usr/local/bin/wasm-opt /root/.cache/trunk/wasm-opt-version_131/bin/wasm-opt \
+    && ln -sf /usr/local/bin/wasm-bindgen /root/.cache/trunk/wasm-bindgen-0.2.130/wasm-bindgen \
+    && wasm-opt --version \
+    && wasm-bindgen --version
+
 WORKDIR /usr/src/app
 COPY modules/module3_digital_twin_app/Cargo.toml ./Cargo.toml
 COPY modules/module3_digital_twin_app/Cargo.lock ./Cargo.lock
