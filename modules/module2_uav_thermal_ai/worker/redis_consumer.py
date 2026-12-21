@@ -1108,6 +1108,29 @@ class RealAIStripPipeline:
         return agg_summary, stage3_diag
 
 
+def _resolve_align_json_path(
+    env_var: str,
+    filename: str,
+    align_dir: Path,
+    align_fallback_dir: Path,
+    repo_root: Path,
+    app_root: Path,
+) -> Path:
+    env_val = os.environ.get(env_var)
+    if env_val:
+        resolved = Path(env_val).resolve()
+        if not (resolved.is_relative_to(repo_root) or resolved.is_relative_to(app_root)):
+            raise ValueError(f"Biến môi trường {env_var} trỏ ra ngoài phạm vi cho phép: {resolved}")
+        return resolved
+    primary = align_dir / filename
+    if primary.exists():
+        return primary
+    fallback = align_fallback_dir / filename
+    if fallback.exists():
+        return fallback
+    return primary
+
+
 def _get_or_init_real_ai_pipeline() -> RealAIStripPipeline:
     global _PIPELINE_INSTANCE
     if _PIPELINE_INSTANCE is not None:
@@ -1130,23 +1153,12 @@ def _get_or_init_real_ai_pipeline() -> RealAIStripPipeline:
     repo_root = _REPO_ROOT.resolve()
     app_root = Path("/app").resolve() if Path("/app").exists() else repo_root
 
-    def _resolve_align_json(env_var: str, filename: str) -> Path:
-        env_val = os.environ.get(env_var)
-        if env_val:
-            resolved = Path(env_val).resolve()
-            if not (resolved.is_relative_to(repo_root) or resolved.is_relative_to(app_root)):
-                raise ValueError(f"Biến môi trường {env_var} trỏ ra ngoài phạm vi cho phép: {resolved}")
-            return resolved
-        primary = align_dir / filename
-        if primary.exists():
-            return primary
-        fallback = align_fallback_dir / filename
-        if fallback.exists():
-            return fallback
-        return primary
-
-    zh20t_json = _resolve_align_json("ZH20T_ALIGNER_JSON", "zh20t_dual_sensor_homography.json")
-    m2ea_json = _resolve_align_json("M2EA_ALIGNER_JSON", "m2ea_dual_sensor_homography.json")
+    zh20t_json = _resolve_align_json_path(
+        "ZH20T_ALIGNER_JSON", "zh20t_dual_sensor_homography.json", align_dir, align_fallback_dir, repo_root, app_root
+    )
+    m2ea_json = _resolve_align_json_path(
+        "M2EA_ALIGNER_JSON", "m2ea_dual_sensor_homography.json", align_dir, align_fallback_dir, repo_root, app_root
+    )
     grid_source = os.environ.get("SPATIAL_GRID_SOURCE", str(_REPO_ROOT / "data" / "gpkg"))
 
     use_dyn_ironbow = os.environ.get("USE_DYNAMIC_IRONBOW_AGC", "0").lower() in ("1", "true", "yes")
