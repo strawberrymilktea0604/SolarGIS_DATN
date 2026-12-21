@@ -431,6 +431,15 @@ function clearAllFeatureStates() {
         { source: 'solargis-mvt', sourceLayer: MVT_SOURCE_LAYER, id: selectedModuleMvtId },
         { selected: true }
       );
+      // Chống bug MapLibre updateState(): gọi setFeatureState({selected: true}) ngay sau
+      // removeFeatureState({source, sourceLayer}) sẽ giữ nguyên các key cũ của selectedModuleMvtId
+      // trong cùng animation frame -> phải xóa tường minh 4 key lỗi của tấm đang chọn.
+      for (const key of ['coa_class', 'fault_class', 'om_priority', 'qc_status']) {
+        mapInstance.removeFeatureState(
+          { source: 'solargis-mvt', sourceLayer: MVT_SOURCE_LAYER, id: selectedModuleMvtId },
+          key
+        );
+      }
     } catch (_) {
       // Ignore if selected feature source is not yet ready
     }

@@ -1514,6 +1514,23 @@ struct ProcessedUploadFile {
     meta: DjiXmpMeta,
 }
 
+fn normalize_dji_pair_key(prefix: &str) -> String {
+    // Ảnh DJI M30T/H20T thường lệch 1 giây giữa cảm biến Nhiệt & RGB:
+    // VD: DJI_20260411093548_0689_T.JPG và DJI_20260411093549_0689_W.JPG.
+    // Ghép theo ngày (YYYYMMDD) + số thứ tự chụp (0689) để không bị tách thành 2 cặp đơn lẻ.
+    let parts: Vec<&str> = prefix.split('_').collect();
+    if parts.len() == 3
+        && parts[0] == "DJI"
+        && parts[1].len() == 14
+        && parts[1].bytes().all(|b| b.is_ascii_digit())
+        && !parts[2].is_empty()
+        && parts[2].bytes().all(|b| b.is_ascii_digit())
+    {
+        return format!("DJI_{}_{}", &parts[1][..8], parts[2]);
+    }
+    prefix.to_string()
+}
+
 fn classify_uav_filename(filename: &str) -> (String, bool) {
     let base = std::path::Path::new(filename)
         .file_name()
@@ -1525,9 +1542,9 @@ fn classify_uav_filename(filename: &str) -> (String, bool) {
         .unwrap_or(base);
     let upper = stem.to_uppercase();
     if let Some(prefix) = upper.strip_suffix("_T").or_else(|| upper.strip_suffix("_IR")) {
-        (prefix.to_string(), true)
+        (normalize_dji_pair_key(prefix), true)
     } else if let Some(prefix) = upper.strip_suffix("_W").or_else(|| upper.strip_suffix("_V")) {
-        (prefix.to_string(), false)
+        (normalize_dji_pair_key(prefix), false)
     } else {
         (upper, false)
     }
