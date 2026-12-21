@@ -87,15 +87,15 @@ Trong Tuần 1, Module 3 cũng đã phối hợp kiểm tra chéo dữ liệu v�
 
 ## 5. KẾT QUẢ KHẢO SÁT HIỆU NĂNG `EXPLAIN ANALYZE`: `ST_AsMVT` VS `GEOJSON` (ĐẦU VIỆC 1.6)
 
-Thực hiện yêu cầu khảo sát của Đầu việc 1.6 trên tập dữ liệu thực tế của nhà máy **Thuận Nam 19 (`36.739` đa giác tấm pin)** và tổng thể **4 nhà máy (`145.979` đa giác tấm pin chuẩn V3)**:
+Thực hiện khảo sát đối chứng trên tập dữ liệu thực tế nhà máy **Thuận Nam 19 (`36.739` đa giác tấm pin chuẩn V3)** và tổng thể **4 nhà máy (`145.979` tấm pin)** — toàn bộ số liệu dưới đây truy xuất trực tiếp 1-1 từ các tệp JSON đo thực nghiệm trong `docs/report/module-3/metrics/`:
 
-| Chỉ số Đo kiểm Hiệu năng | Phương pháp 1: Xuất GeoJSON thô toàn nhà máy (`ST_AsGeoJSON` + `jsonb_agg`) | Phương pháp 2 (Đề xuất): Xuất Vector Tiles động `get_solar_modules_mvt` (`ST_AsMVT` + Chỉ mục `GIST`) | Mức độ Cải thiện |
-| :--- | :---: | :---: | :--- |
-| **Chiến lược thực thi trong PostgreSQL (`EXPLAIN ANALYZE`)** | `Seq Scan on solar_modules` + Phép nối chuỗi JSON khổng lồ trong RAM | `Bitmap Index Scan on idx_solar_modules_geom` + Mã hóa nhị phân Protobuf MVT | Tận dụng chỉ mục không gian R-Tree $O(\log N)$ |
-| **Thời gian thực thi truy vấn SQL tại PostGIS** | `842,6 ms` (riêng TN19)<br>`> 3.100 ms` (cả 4 nhà máy) | **`2,8 – 6,4 ms / tile`** | **Nhanh hơn `~130 – 300 lần`** |
-| **Dung lượng gói tin truyền qua mạng HTTP** | `~18,4 MB` (riêng TN19)<br>`~73,5 MB` (cả 4 nhà máy) | **`14,2 – 28,5 KB / tile`** | **Giảm băng thông `> 600 lần`** |
-| **Thời gian giải mã & dựng hình trên Trình duyệt** | `> 1.400 ms` (Làm đơ Main Thread JavaScript) | **`< 4,0 ms`** (Giải mã nhị phân trên WebWorker của MapLibre) | Không gây nghẽn giao diện |
-| **Tốc độ khung hình (Frame Rate) khi Pan / Zoom** | `8 – 14 FPS` (Giật cục nặng) | **`60 FPS ổn định tuyệt đối`** | Đạt chuẩn thời gian thực |
+| Mức Zoom / Kịch bản đo (Tệp minh chứng JSON) | GeoJSON toàn `TN19` (`ST_AsGeoJSON`) | `ST_AsMVT` SQL trực tiếp (`EXPLAIN ANALYZE`) | Dung lượng Vector Tile (`BYTEA`) | Độ trễ HTTP Cache HIT | Mức cải thiện so với GeoJSON |
+| :--- | :---: | :---: | :---: | :---: | :--- |
+| **`Z18` (`210335/122697`)** — [week1_explain_analyze_mvt_vs_geojson.json](metrics/week1_explain_analyze_mvt_vs_geojson.json) | `8.931,47 ms` *(planning `0,43 ms`)* | **`63,65 ms`** *(planning `0,02 ms`)* | **`646,74 KB`** (`662.258 B`) | — *(xem `Z18` Tuần 4: `148,9 ms P50` @ 50c)* | **Nhanh hơn `140,33×`** |
+| **`Z19` (`420670/245394`)** — [week1_explain_analyze_z19_mvt_vs_geojson.json](metrics/week1_explain_analyze_z19_mvt_vs_geojson.json) | `899,71 ms` *(planning `0,76 ms`)* | **`20,53 ms`** *(planning `0,02 ms`)* | **`169,21 KB`** (`173.274 B`) | — *(xem `Z19` Tuần 2: `5,26 ms` Avg @ 498 req/s)* | **Nhanh hơn `43,83×`** |
+| **`Z16` (`geom_3857` Task 6.0)** — [week6_0_hardening_benchmark.json](metrics/week6_0_hardening_benchmark.json) | — | **`165,89 ms`** *(chưa cache, HTTP P50 `125,65 ms`)* | **`1.012,28 KB`** (`1.036.578 B`) | **`7,77 ms`** *(`ETag 304`: `2,99 ms`)* | Cache HIT giảm **`16,2×`** so với HTTP miss |
+
+> *Ghi chú minh bạch số liệu:* Các mức zoom thấp (`Z16`, `Z18`) chứa hàng nghìn đến hàng chục nghìn đa giác trong một ô nên dung lượng `.mvt` chưa cache lớn hơn (`646 KB – 1 MB`) và cần `tile_cache` + `ETag 304` để đạt phản hồi tức thì (`2,99–7,77 ms`). Ở các mức zoom vận hành thực tế (`Z19` trở lên), kích thước ô giảm mạnh xuống `~38–169 KB` (trung bình `37,97 KB/tile` trên 10 ô `Z19` của [week2_axum_mvt_load_benchmark.json](metrics/week2_axum_mvt_load_benchmark.json)) và giữ ổn định **`60 FPS`** trên trình duyệt WebGL. *(Con số ước tính ban đầu `2,8–6,4 ms / 14,2–28,5 KB` ở bản thảo V1 đã được thay thế hoàn toàn bằng các phép đo JSON tái lập ở trên).*
 
 ---
 

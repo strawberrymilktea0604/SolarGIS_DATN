@@ -55,19 +55,28 @@ def run_unit_tests() -> dict:
 
     r_shs_low = classify_iec_coa("SingleHotSpot", temp_max_c=53.0, temp_median_ref_c=45.0, irradiance_wm2=800.0)
     assert r_shs_low.iec_coa_class == 2 and r_shs_low.om_priority == "LOW"
-    assert abs(r_shs_low.temp_delta_norm_1000wm2_c - 10.0) < 1e-6
+    assert math.isclose(r_shs_low.irradiance_exponent_x, 1.5, abs_tol=1e-9)
+    # Điều 7.4 IEC TS 62446-3: SingleHotSpot (cục bộ) dùng x=1.5 -> 8.0 * (1000/800)^1.5 = 11.18°C
+    assert abs(r_shs_low.temp_delta_norm_1000wm2_c - 11.18) < 1e-6
 
     r_shs_high = classify_iec_coa("SingleHotSpot", temp_max_c=68.0, temp_median_ref_c=45.0, irradiance_wm2=850.0)
     assert r_shs_high.iec_coa_class == 3 and r_shs_high.om_priority == "HIGH"
 
     r_mhs_med = classify_iec_coa("MultiHotSpot", temp_max_c=60.0, temp_median_ref_c=45.0, irradiance_wm2=550.0)
     assert r_mhs_med.iec_coa_class == 2 and r_mhs_med.om_priority == "MEDIUM" and r_mhs_med.low_irradiance_warning is True
+    assert math.isclose(r_mhs_med.irradiance_exponent_x, 1.0, abs_tol=1e-9)
 
     r_bypass = classify_iec_coa("Bypass", temp_max_c=57.0, temp_median_ref_c=45.0, irradiance_wm2=900.0)
     assert r_bypass.iec_coa_class == 3 and r_bypass.om_priority == "HIGH" and r_bypass.severity_rank == 3
+    assert math.isclose(r_bypass.irradiance_exponent_x, 1.0, abs_tol=1e-9)
 
     r_open = classify_iec_coa("ModuleOpenCircuit", temp_max_c=52.0, temp_median_ref_c=45.0, irradiance_wm2=900.0)
     assert r_open.iec_coa_class == 3 and r_open.om_priority == "HIGH" and r_open.severity_rank == 4
+    assert math.isclose(r_open.irradiance_exponent_x, 1.0, abs_tol=1e-9)
+
+    # Kiểm thử ngưỡng sàn nhiễu nhiệt ΔT < 2.0°C -> low_delta_t_warning=True (đẩy PENDING_QC)
+    r_low_dt = classify_iec_coa("SingleHotSpot", temp_max_c=46.2, temp_median_ref_c=45.0, irradiance_wm2=850.0)
+    assert r_low_dt.low_delta_t_warning is True
 
     print("[TEST 3] Kiểm thử ngưỡng GSD nhiệt 5x5 px/cell (31m PASS vs 42m Spot-Size Effect)...")
     g_31 = evaluate_thermal_gsd("DJI_ZH20T", 30.9)
@@ -396,7 +405,7 @@ def run_real_thermal_audit_and_3method_benchmark(
 
 
 def main() -> None:
-    repo = r"C:\Users\minhk\Downloads\SolarGIS_DATN"
+    repo = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
     raw_uav_root = os.path.join(repo, "data", "raw", "Dataset gốc")
     report_dir = os.path.join(repo, "docs", "report", "task1_5_thermal_sdk_iec")
     fig_dir = os.path.join(report_dir, "figures")

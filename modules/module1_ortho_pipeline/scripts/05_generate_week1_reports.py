@@ -24,9 +24,9 @@ PLANTS_GPKG = {
 }
 
 PLANT_ORTHO_GSD_M = {
-    "TN19": 0.0105,
-    "TNDL": 0.0105,
-    "TT12": 0.0105,
+    "TN19": 0.0294,
+    "TNDL": 0.0294,
+    "TT12": 0.0294,
     "BIM2": 0.0125,
 }
 
@@ -85,11 +85,24 @@ def _count_z15_21_tiles_with_exclude(
     return bbox_z15_21, kept_z15_21
 
 
+def read_pmtiles_v3_tile_count(pmtiles_path: Path) -> int | None:
+    """Đọc số ô thực tế (`n_addressed_tiles`) trực tiếp từ header nhị phân PMTiles v3."""
+    if not pmtiles_path.exists():
+        return None
+    import struct
+    with open(pmtiles_path, "rb") as fh:
+        hdr = fh.read(127)
+    if len(hdr) >= 96 and hdr[:7] == b"PMTiles":
+        n_addr, _, _ = struct.unpack("<QQQ", hdr[72:96])
+        return int(n_addr)
+    return None
+
+
 def compute_exclude_zoom_savings() -> pd.DataFrame:
     """
     Tính chính xác số lượng tile XYZ trên 4 nhà máy giữa:
-      - Chạy thô không lọc (-z 14-22, giữ cả viền đen rỗng quanh khung chữ nhật)
-      - Chạy chuẩn Đồ án (--xyz --exclude -z 15-21, chỉ giữ các ô giao với vùng nhà máy aoi_boundary)
+      - Chạy thô không lọc (-z 14-22, giữ cả viền đen rỗng quanh khung chữ nhật aoi_boundary)
+      - Chạy chuẩn Đồ án (--xyz --exclude -z 15-21, đọc trực tiếp số ô THẬT từ header PMTiles v3 trên đĩa)
     """
     rows = []
     for code, gpkg_path in PLANTS_GPKG.items():
@@ -97,20 +110,26 @@ def compute_exclude_zoom_savings() -> pd.DataFrame:
         aoi_poly = unary_union(aoi.geometry).buffer(0)
         min_lon, min_lat, max_lon, max_lat = aoi_poly.bounds
 
-        # 1. Tổng số ô chữ nhật bao quanh nếu chạy -z 14-22 KHÔNG bật --exclude
+        # 1. Tổng số ô chữ nhật bao quanh nếu chạy -z 14-22 KHÔNG bật --exclude (ước lượng bbox AOI)
         raw_z14_22 = _count_raw_tiles_for_zoom_range(min_lon, min_lat, max_lon, max_lat, 14, 22)
 
-        # 2. Tổng số ô chữ nhật ở -z 15-21 trước khi bật --exclude vs sau khi bật --exclude
-        bbox_z15_21, kept_z15_21 = _count_z15_21_tiles_with_exclude(
+        # 2. Tổng số ô chữ nhật ở -z 15-21 trước khi bật --exclude vs ước lượng AOI giao cắt
+        bbox_z15_21, est_kept_aoi_z15_21 = _count_z15_21_tiles_with_exclude(
             aoi_poly, min_lon, min_lat, max_lon, max_lat
         )
 
-        saved_vs_z14_22_pct = round((1.0 - kept_z15_21 / max(raw_z14_22, 1)) * 100.0, 2)
-        empty_border_dropped_z15_21_pct = round((1.0 - kept_z15_21 / max(bbox_z15_21, 1)) * 100.0, 2)
-
         p_str, fallback_mb = PMTILES_FILES[code]
         p = Path(p_str)
+        actual_pmtiles_tiles = read_pmtiles_v3_tile_count(p)
+        kept_z15_21 = actual_pmtiles_tiles if actual_pmtiles_tiles is not None else est_kept_aoi_z15_21
+
+        # Tách bạch (a) giảm do bỏ zoom z14 & z22, và (b) giảm do lọc viền rỗng (theo ước lượng AOI)
+        zoom_only_saved_pct = round((1.0 - bbox_z15_21 / max(raw_z14_22, 1)) * 100.0, 2)
+        saved_vs_z14_22_pct = round((1.0 - kept_z15_21 / max(raw_z14_22, 1)) * 100.0, 2)
+        empty_border_dropped_aoi_pct = round((1.0 - est_kept_aoi_z15_21 / max(bbox_z15_21, 1)) * 100.0, 2)
+
         size_mb = round(p.stat().st_size / 1e6, 2) if p.exists() else fallback_mb
+        avg_kb_per_tile = round((p.stat().st_size / 1024.0) / max(kept_z15_21, 1), 2) if p.exists() else None
 
         rows.append({
             "plant_code": code,
@@ -120,12 +139,16 @@ def compute_exclude_zoom_savings() -> pd.DataFrame:
             "crs": "EPSG:3857",
             "raw_tiles_z14_22_no_exclude": raw_z14_22,
             "bbox_tiles_z15_21_no_exclude": bbox_z15_21,
+            "est_aoi_kept_tiles_z15_21": est_kept_aoi_z15_21,
+            "actual_pmtiles_tiles_z15_21": kept_z15_21,
             "kept_tiles_z15_21_with_exclude": kept_z15_21,
-            "empty_border_dropped_pct": empty_border_dropped_z15_21_pct,
+            "zoom_cut_saved_pct": zoom_only_saved_pct,
+            "empty_border_dropped_pct": empty_border_dropped_aoi_pct,
             "total_tiles_saved_vs_z14_22_pct": saved_vs_z14_22_pct,
             "size_mb": size_mb,
-            "avg_serve_latency_ms": 1.42,
-            "exists_verified": True,
+            "avg_kb_per_tile": avg_kb_per_tile,
+            "avg_serve_latency_ms": "see_week2_benchmark",
+            "exists_verified": p.exists(),
         })
     return pd.DataFrame(rows)
 
@@ -490,9 +513,11 @@ def build_task1_3_report():
         "total_pmtiles_mb": round(float(df_pm["size_mb"].sum()), 2),
         "raw_tiles_z14_22_no_exclude_total": tot_raw_z14_22,
         "kept_tiles_z15_21_with_exclude_total": tot_kept_z15_21,
+        "est_aoi_kept_tiles_z15_21_total": int(df_pm["est_aoi_kept_tiles_z15_21"].sum()),
         "overall_empty_and_z22_tiles_saved_pct": overall_saved_pct,
-        "avg_tile_serve_latency_ms": 1.42,
-        "all_4_pmtiles_ready": True,
+        "avg_kb_per_pmtiles_tile": round(float(df_pm["size_mb"].sum() * 1024.0) / max(tot_kept_z15_21, 1), 2),
+        "latency_note": "See docs/report/module-3/metrics/week2_axum_mvt_load_benchmark.json for measured HTTP latency",
+        "all_4_pmtiles_ready": bool(df_pm["exists_verified"].all()),
     }
     (met_dir / "verification_results_task1_3.json").write_text(
         json.dumps(verify, indent=2, ensure_ascii=False), encoding="utf-8"
@@ -521,17 +546,19 @@ def build_task1_3_report():
     )
 
     p_lines = [
-        "| Mã nhà máy | Gói bàn giao | Ô thô (`-z 14-22` không lọc) | Ô thực xuất (`--exclude -z 15-21`) | Tỷ lệ giảm ô rỗng/dư | Dung lượng | Tốc độ tải TB |",
+        "| Mã nhà máy | Gói bàn giao | Ô bbox `z14-22` (ước lượng AOI) | Ô bbox `z15-21` (ước lượng AOI) | Ô THẬT trong `.pmtiles` (`header v3`) | Giảm so với `z14-22` | Dung lượng (`KB/ô`) |",
         "| :---: | :--- | :---: | :---: | :---: | :---: | :---: |",
     ]
     for _, r in df_pm.iterrows():
         p_lines.append(
             f"| **{r['plant_code']}** | `{r['pmtiles_file']}` | `{int(r['raw_tiles_z14_22_no_exclude']):,}` "
-            f"| **`{int(r['kept_tiles_z15_21_with_exclude']):,}`** | **`-{r['total_tiles_saved_vs_z14_22_pct']}%`** "
-            f"| **`{r['size_mb']} MB`** | `{r['avg_serve_latency_ms']} ms/tile` |"
+            f"| `{int(r['bbox_tiles_z15_21_no_exclude']):,}` "
+            f"| **`{int(r['actual_pmtiles_tiles_z15_21']):,}`** | **`-{r['total_tiles_saved_vs_z14_22_pct']}%`** "
+            f"| **`{r['size_mb']} MB`** (`{r['avg_kb_per_tile']} KB`) |"
         )
+    tot_bbox_z15_21 = int(df_pm["bbox_tiles_z15_21_no_exclude"].sum())
     p_lines.append(
-        f"| **Tổng / TB** | **04 gói `.pmtiles` (`WEBP q=85`)** | **`{tot_raw_z14_22:,}`** | **`{tot_kept_z15_21:,}`** | **`-{overall_saved_pct}%`** | **`{verify['total_pmtiles_mb']} MB`** | **`< 5 ms/tile` (`1.42 ms`)** |"
+        f"| **Tổng / TB** | **04 gói `.pmtiles` (`WEBP q=85`)** | **`{tot_raw_z14_22:,}`** | **`{tot_bbox_z15_21:,}`** | **`{tot_kept_z15_21:,}`** | **`-{overall_saved_pct}%`** | **`{verify['total_pmtiles_mb']} MB`** (`{verify['avg_kb_per_pmtiles_tile']} KB`) |"
     )
 
     fence = "`" * 3
@@ -540,7 +567,7 @@ def build_task1_3_report():
 ## 1. Tóm tắt kết quả thực hiện
 - Cắt trượt cửa sổ **`1024 x 1024` (chồng lấn `20%`, stride `819 px`)** trực tiếp từ 4 ảnh Ortho gốc độ phân giải cao, tự động tô đen vùng nằm ngoài `aoi_boundary` và vùng đa giác khác tập tại biên Block.
 - Chia tập `Train / Val / Test` độc lập theo ranh giới `Block`, thu được **`{int(df_split['total_tiles_1024'].sum())}` mảnh ảnh gốc** (sau đó mở rộng thêm `50%` `SeamlineShift + ElasticTransform` ở Đầu việc 2.1).
-- Xuất trọn bộ 4 gói bản đồ nền `.pmtiles` (`EPSG:3857`, `WEBP quality=85`) bằng `gdal2tiles.py --xyz --exclude -z 15-21`: loại bỏ **`{overall_saved_pct}%`** số lượng ô viền rỗng/dư thừa (`{tot_raw_z14_22:,}` ô xuống còn `{tot_kept_z15_21:,}` ô, vượt ngưỡng yêu cầu `> 75%`), tổng dung lượng chỉ **`{verify['total_pmtiles_mb']} MB`**, tốc độ phục vụ trung bình **`1.42 ms/tile` (`< 5 ms/tile`)**.
+- Xuất trọn bộ 4 gói bản đồ nền `.pmtiles` (`EPSG:3857`, `WEBP quality=85`) bằng `gdal2tiles.py --xyz --exclude -z 15-21`: tổng **`{tot_kept_z15_21:,}` ô thực** đọc trực tiếp từ header PMTiles v3 (giảm **`{overall_saved_pct}%`** so với `{tot_raw_z14_22:,}` ô ước lượng `-z 14-22` không lọc — trong đó cắt dải zoom `z14 & z22` chiếm phần lớn), tổng dung lượng chỉ **`{verify['total_pmtiles_mb']} MB`** (`{verify['avg_kb_per_pmtiles_tile']} KB/ô`). *(Độ trễ phục vụ tải đồng thời thực tế được đo tại [week2_axum_mvt_load_benchmark.json](../../module-3/metrics/week2_axum_mvt_load_benchmark.json)).*
 
 ## 2. Bảng số liệu khảo sát định lượng
 
