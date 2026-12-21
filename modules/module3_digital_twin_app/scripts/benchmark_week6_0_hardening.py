@@ -45,6 +45,26 @@ TN19_TILE = "/api/tiles/TN19/16/52584/30674.mvt"
 BIM2_TILE = "/api/tiles/BIM2/16/52588/30669.mvt"
 
 
+ALLOWED_LOCAL_HOSTS = {
+    "127.0.0.1": "127.0.0.1",
+    "localhost": "localhost",
+    "::1": "::1",
+}
+
+
+def _parse_local_http_target(base_url: str) -> Tuple[str, int]:
+    parsed = urllib.parse.urlparse(base_url)
+    if parsed.scheme not in ("http", "https"):
+        raise ValueError(f"Unsupported benchmark URL scheme: {parsed.scheme!r}")
+    safe_host = ALLOWED_LOCAL_HOSTS.get((parsed.hostname or "").lower())
+    if safe_host is None:
+        raise ValueError(f"Benchmark URL host must be loopback/localhost, got: {parsed.hostname!r}")
+    safe_port = int(parsed.port or (443 if parsed.scheme == "https" else 80))
+    if not (1 <= safe_port <= 65535):
+        raise ValueError(f"Invalid benchmark URL port: {safe_port}")
+    return safe_host, safe_port
+
+
 def http_req(
     base_url: str,
     method: str,
@@ -52,8 +72,8 @@ def http_req(
     body: Optional[bytes] = None,
     headers: Optional[Dict[str, str]] = None,
 ) -> Tuple[int, Dict[str, str], bytes, float]:
-    parsed = urllib.parse.urlparse(base_url)
-    conn = http.client.HTTPConnection(parsed.hostname, parsed.port or 80, timeout=60)
+    safe_host, safe_port = _parse_local_http_target(base_url)
+    conn = http.client.HTTPConnection(safe_host, safe_port, timeout=60)
     req_headers = dict(headers or {})
     t0 = time.perf_counter()
     conn.request(method, path, body=body, headers=req_headers)
@@ -500,8 +520,12 @@ def check_trigger_pending_and_cascade_ghost_state(base_url: str, pg_container: s
 
 
 def check_streaming_upload_jpeg_magic_and_ram(base_url: str, pg_container: str) -> Dict[str, Any]:
-    cid = create_temp_campaign(base_url, f"BENCH_STREAM_{uuid.uuid4().hex[:6]}", "2090-03-01T00:00:00Z", "TN19")
-    upload_dir_host = Path("data") / "uploads" / "TN19" / cid
+    raw_cid = create_temp_campaign(base_url, f"BENCH_STREAM_{uuid.uuid4().hex[:6]}", "2090-03-01T00:00:00Z", "TN19")
+    cid = str(uuid.UUID(raw_cid))
+    uploads_root = (Path("data") / "uploads" / "TN19").resolve()
+    upload_dir_host = (uploads_root / cid).resolve()
+    if os.path.commonpath([str(uploads_root), str(upload_dir_host)]) != str(uploads_root):
+        raise ValueError(f"Invalid upload cleanup directory: {upload_dir_host}")
     mem_before = read_container_mem("solargis_backend")
 
     try:

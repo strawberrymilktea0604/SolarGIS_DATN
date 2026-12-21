@@ -36,6 +36,7 @@ import csv
 import gc
 import os
 import shutil
+import stat
 import sys
 import tempfile
 import time
@@ -372,16 +373,40 @@ def stage_zip_to_local_ssd(drive_dir: Path, work_dir: Path, bundle_name: str) ->
     print(f"[UNZIP] Đang giải nén siêu tốc {zip_path} -> {work_dir} ...")
     resolved_work_dir = work_dir.resolve()
     resolved_work_dir.mkdir(parents=True, exist_ok=True)
-    with zipfile.ZipFile(zip_path, "r") as zf:
-        for member in zf.infolist():
-            member_target = (resolved_work_dir / member.filename).resolve()
-            if not str(member_target).startswith(str(resolved_work_dir)):
-                raise ValueError(f"Zip Slip bị chặn trong tệp nén: {member.filename}")
-        zf.extractall(resolved_work_dir)
+    _safe_extract_zip(zip_path, resolved_work_dir)
     _rewrite_yaml_root_paths(target_dir)
     sanitize_obb_labels_inplace(target_dir)
     print(f"[UNZIP DONE] Đã sẵn sàng tại: {target_dir}")
     return target_dir
+
+
+MAX_ZIP_EXTRACT_FILES = 200_000
+MAX_ZIP_EXTRACT_BYTES = 50 * 1024 * 1024 * 1024
+
+
+def _safe_extract_zip(zip_path: Path, dest_dir: Path) -> None:
+    """Giải nén từng entry an toàn chống Zip Slip, symlink và zip-bomb."""
+    dest_root = os.path.realpath(str(dest_dir))
+    total_bytes = 0
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        members = zf.infolist()
+        if len(members) > MAX_ZIP_EXTRACT_FILES:
+            raise ValueError(f"Tệp nén vượt quá số lượng entry cho phép: {len(members)}")
+        for member in members:
+            if stat.S_ISLNK(member.external_attr >> 16):
+                raise ValueError(f"Từ chối giải nén symlink trong tệp nén: {member.filename}")
+            member_target_str = os.path.realpath(os.path.join(dest_root, member.filename))
+            if os.path.commonpath([dest_root, member_target_str]) != dest_root:
+                raise ValueError(f"Zip Slip bị chặn trong tệp nén: {member.filename}")
+            if member.is_dir():
+                os.makedirs(member_target_str, exist_ok=True)
+                continue
+            total_bytes += member.file_size
+            if total_bytes > MAX_ZIP_EXTRACT_BYTES:
+                raise ValueError(f"Tổng dung lượng giải nén vượt ngưỡng an toàn: {total_bytes} bytes")
+            os.makedirs(os.path.dirname(member_target_str), exist_ok=True)
+            with zf.open(member, "r") as src_fh, open(member_target_str, "wb") as dst_fh:
+                shutil.copyfileobj(src_fh, dst_fh)
 
 
 def _link_or_copy_image(src_img: Path, dst_img: Path) -> None:
@@ -2532,6 +2557,22 @@ def run_ai2b_full(drive_dir: Path, work_dir: Path, hw: dict, epochs: int, device
     write_csv_report(drive_dir / "reports_week2" / "task2_3_ai2b_full_4class_altitude_metrics.csv", rows)
 
 
+def _resolve_colab_safe_path(raw_path: Path, label: str) -> Path:
+    if "\x00" in str(raw_path):
+        raise ValueError(f"Đường dẫn {label} chứa ký tự không hợp lệ: {raw_path!r}")
+    resolved = raw_path.resolve()
+    repo_root = Path(__file__).resolve().parents[3]
+    cwd_root = Path.cwd().resolve()
+    colab_root = Path("/content").resolve() if Path("/content").exists() else repo_root
+    if not (
+        resolved.is_relative_to(repo_root)
+        or resolved.is_relative_to(cwd_root)
+        or resolved.is_relative_to(colab_root)
+    ):
+        raise ValueError(f"Đường dẫn {label} nằm ngoài phạm vi cho phép: {resolved}")
+    return resolved
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Google Colab Pro Runner cho Module 2 (Đầu việc 2.2 & 2.3)")
     parser.add_argument(
@@ -2555,27 +2596,29 @@ def main() -> None:
     parser.add_argument("--resume", action="store_true", help="Tự động nối tiếp đúng Epoch đang dở trên Google Drive cho tất cả 4 giai đoạn (Ultralytics + TorchVision)")
     args = parser.parse_args()
 
+    drive_dir = _resolve_colab_safe_path(args.drive_dir, "drive-dir")
+    work_dir = _resolve_colab_safe_path(args.work_dir, "work-dir")
     hw = detect_colab_pro_hardware(args.batch_ai2a, args.batch_ai2b, args.cache)
 
     if args.stage in ("ai2b_ablation", "ai2b_full", "ai2b_all", "all"):
-        ensure_ai2b_pipeline_rev(args.drive_dir, args.work_dir, force_fresh=args.fresh_ai2b, resume=args.resume)
+        ensure_ai2b_pipeline_rev(drive_dir, work_dir, force_fresh=args.fresh_ai2b, resume=args.resume)
 
     if args.stage in ("ai2a_ablation", "all"):
         run_ai2a_ablation(
-            args.drive_dir, args.work_dir, hw,
+            drive_dir, work_dir, hw,
             args.ablation_epochs, args.scratch_epochs, args.rcnn_epochs,
             args.device, args.skip_torchvision, args.resume,
         )
     if args.stage in ("ai2a_full", "all"):
-        run_ai2a_full(args.drive_dir, args.work_dir, hw, args.full_epochs, args.device, args.resume)
+        run_ai2a_full(drive_dir, work_dir, hw, args.full_epochs, args.device, args.resume)
     if args.stage in ("ai2b_ablation", "ai2b_all", "all"):
         run_ai2b_ablation(
-            args.drive_dir, args.work_dir, hw,
+            drive_dir, work_dir, hw,
             args.ablation_epochs, args.scratch_epochs, args.rcnn_epochs,
             args.device, args.skip_torchvision, args.resume,
         )
     if args.stage in ("ai2b_full", "ai2b_all", "all"):
-        run_ai2b_full(args.drive_dir, args.work_dir, hw, args.full_epochs, args.device, args.resume)
+        run_ai2b_full(drive_dir, work_dir, hw, args.full_epochs, args.device, args.resume)
 
 
 if __name__ == "__main__":

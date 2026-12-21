@@ -1384,6 +1384,14 @@ def prepare_ai2b_thermal(out_base: Path, make_zips: bool = True) -> dict:
     }
 
 
+def _resolve_safe_out_dir(raw_out_dir: Path) -> Path:
+    repo_root = Path(__file__).resolve().parents[3]
+    resolved = (repo_root / raw_out_dir).resolve() if not raw_out_dir.is_absolute() else raw_out_dir.resolve()
+    if not resolved.is_relative_to(repo_root):
+        raise ValueError(f"Thư mục xuất dữ liệu nằm ngoài dự án: {resolved}")
+    return resolved
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Chuẩn bị dữ liệu Stratified Subset + OBB Copy-Paste cho Google Colab")
     parser.add_argument("--out-dir", type=Path, default=OUT_BASE_DIR, help="Thư mục xuất các gói dữ liệu Colab")
@@ -1391,8 +1399,9 @@ def main() -> None:
     parser.add_argument("--only", choices=["all", "ai2a", "ai2b"], default="all", help="Chỉ chạy 1 nhánh hoặc cả 2")
     args = parser.parse_args()
 
-    args.out_dir.mkdir(parents=True, exist_ok=True)
-    out_json = args.out_dir / "colab_dataset_summary.json"
+    out_dir = _resolve_safe_out_dir(args.out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out_json = out_dir / "colab_dataset_summary.json"
     summary: dict = {"seed": SEED, "subset_ratio": SUBSET_RATIO}
     if args.only != "all" and TRACKED_SUMMARY_JSON.exists():
         try:
@@ -1403,11 +1412,11 @@ def main() -> None:
             pass
 
     if args.only in ("all", "ai2a"):
-        summary["ai2a_rgb"] = prepare_ai2a_rgb(args.out_dir, make_zips=not args.no_zip)
-    elif (args.out_dir / "ai2a_rgb_full").exists():
+        summary["ai2a_rgb"] = prepare_ai2a_rgb(out_dir, make_zips=not args.no_zip)
+    elif (out_dir / "ai2a_rgb_full").exists():
         # Đồng bộ số hộp chuẩn hóa 9-cột thực tế của AI 2A nếu chỉ chạy lại nhánh AI 2B
-        ai2a_sub = args.out_dir / "ai2a_rgb_subset30"
-        ai2a_full = args.out_dir / "ai2a_rgb_full"
+        ai2a_sub = out_dir / "ai2a_rgb_subset30"
+        ai2a_full = out_dir / "ai2a_rgb_full"
         if ai2a_sub.exists() and "ai2a_rgb" in summary:
             summary["ai2a_rgb"]["subset30"] = {
                 sp: count_split_boxes(ai2a_sub / sp / "labels", 1) for sp in ("train", "valid", "test")
@@ -1418,14 +1427,14 @@ def main() -> None:
             }
 
     if args.only in ("all", "ai2b"):
-        summary["ai2b_thermal"] = prepare_ai2b_thermal(args.out_dir, make_zips=not args.no_zip)
+        summary["ai2b_thermal"] = prepare_ai2b_thermal(out_dir, make_zips=not args.no_zip)
 
     out_json.write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
     TRACKED_SUMMARY_JSON.write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
 
     print(f"\n{BANNER_LINE}")
     print(f"[HOÀN TẤT] Đã xuất báo cáo chuẩn bị dữ liệu tại: {out_json}")
-    print(f"Các gói .zip sẵn sàng upload lên Google Drive nằm tại: {args.out_dir.resolve()}")
+    print(f"Các gói .zip sẵn sàng upload lên Google Drive nằm tại: {out_dir}")
     print(BANNER_LINE)
 
 

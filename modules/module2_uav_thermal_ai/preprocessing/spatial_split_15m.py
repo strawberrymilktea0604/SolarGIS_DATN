@@ -22,6 +22,7 @@ import os
 import re
 import shutil
 import subprocess
+from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 import cv2
@@ -91,12 +92,19 @@ def build_raw_uav_index(raw_uav_root: str) -> Dict[str, str]:
     Quét thư mục Dataset gốc 1 lần để lập từ điển ánh xạ sang đường dẫn ảnh gốc.
     Hỗ trợ cả định danh DJI_YYYYMMDDHHMMSS_XXXX_W (H20T) và BIM2\\GSD3 T1\\DJI_XXXX_W (M2EA).
     """
+    repo_root = Path(__file__).resolve().parents[3]
+    safe_path = Path(raw_uav_root).resolve()
+    if not safe_path.is_relative_to(repo_root):
+        raise ValueError(f"Thư mục UAV gốc nằm ngoài dự án: {safe_path}")
     index: Dict[str, str] = {}
-    for root, _, files in os.walk(raw_uav_root):
-        rel_root = os.path.relpath(root, raw_uav_root).replace("/", "\\").upper()
-        for f in files:
-            _index_raw_uav_file(root, rel_root, f, index)
-    print(f"[OK] Đã lập chỉ mục {len(index)} ảnh gốc từ thư mục UAV gốc: {raw_uav_root}")
+    safe_root = str(safe_path)
+    for fp in sorted(safe_path.rglob("*")):
+        if not fp.is_file():
+            continue
+        root = str(fp.parent)
+        rel_root = os.path.relpath(root, safe_root).replace("/", "\\").upper()
+        _index_raw_uav_file(root, rel_root, fp.name, index)
+    print(f"[OK] Đã lập chỉ mục {len(index)} ảnh gốc từ thư mục UAV gốc: {safe_root}")
     return index
 
 
@@ -922,7 +930,7 @@ if __name__ == "__main__":
         if "\x00" in raw_path:
             raise ValueError(f"Đường dẫn CLI chứa ký tự không hợp lệ: {raw_path!r}")
         resolved = os.path.realpath(raw_path)
-        if not resolved.startswith(repo_root_real):
+        if os.path.commonpath([repo_root_real, resolved]) != repo_root_real:
             raise ValueError(f"Đường dẫn CLI nằm ngoài thư mục dự án: {resolved}")
         return resolved
 
