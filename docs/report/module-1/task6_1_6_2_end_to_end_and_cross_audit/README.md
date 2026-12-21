@@ -34,9 +34,9 @@
 ### 2.2. Kiểm nghiệm Chéo Đa Cảm biến trên 4 Nhà máy (`DJI_ZH20T`, `DJI_P1`, `DJI_M2EA`)
 | Nhà máy | Cảm biến Ortho (Module 1) | Cảm biến Nhiệt (Module 2) | Lưới chuẩn V3 (Khôi phục) | Tỷ lệ méo Seamline | `AI 1` Test Recall | Độ phủ toàn trạm sau Snapping | `Collinearity RMS` |
 | :---: | :--- | :--- | :---: | :---: | :---: | :---: | :---: |
-| **TN19** | `DJI_ZH20T` (`87m`, `1.05 cm/px`) | `DJI_ZH20T (RTK)` | `36,739` (`+195`) | `0.53%` | `98.66%` | **`99.88%`** | `3.17 → 0.00 cm` |
-| **TNDL** | `DJI_ZH20T` (`87m`, `1.05 cm/px`) | `DJI_ZH20T (RTK)` | `50,825` (`+259`) | `0.51%` | `99.94%` | **`99.98%`** | `4.79 → 0.00 cm` |
-| **TT12** | `DJI_ZH20T` (`87m`, `1.05 cm/px`) | `DJI_ZH20T (RTK)` | `36,997` (`+5,219`) | `14.11%` | `94.44%` | **`98.83%`** | `9.86 → 0.00 cm` |
+| **TN19** | `DJI_ZH20T` (`87m`, `2.94 cm/px`) | `DJI_ZH20T (RTK)` | `36,739` (`+195`) | `0.53%` | `98.66%` | **`99.88%`** | `3.17 → 0.00 cm` |
+| **TNDL** | `DJI_ZH20T` (`87m`, `2.94 cm/px`) | `DJI_ZH20T (RTK)` | `50,825` (`+259`) | `0.51%` | `99.94%` | **`99.98%`** | `4.79 → 0.00 cm` |
+| **TT12** | `DJI_ZH20T` (`87m`, `2.94 cm/px`) | `DJI_ZH20T (RTK)` | `36,997` (`+5,219`) | `14.11%` | `94.44%` | **`98.83%`** | `9.86 → 0.00 cm` |
 | **BIM2** | `DJI_P1` (`100m`, `1.25 cm/px`) | `DJI_M2EA (Non-RTK)` | `21,418` (`+282`) | `1.32%` | `93.72%` | **`99.89%`** | `2.77 → 0.00 cm` |
 
 ![Kiểm nghiệm chéo đa cảm biến và khử biến dạng trên 4 nhà máy](figures/fig2_cross_sensor_4plants_generalization.png)

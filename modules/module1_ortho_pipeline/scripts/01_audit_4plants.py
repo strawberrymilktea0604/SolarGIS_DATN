@@ -88,7 +88,7 @@ def _read_xmp_relative_altitude(jp: Path) -> float | None:
 
 
 def sample_raw_uav_agl(raw_dir: Path, max_per_subfolder: int = 25) -> tuple[str, float | None, float | None]:
-    """Đọc trực tiếp thẻ XMP RelativeAltitude từ các ảnh UAV gốc theo từng phân khu bay."""
+    """Đọc mẫu thẻ XMP RelativeAltitude (tối đa `max_per_subfolder` ảnh đầu/thư mục con — khảo sát mẫu, không phải toàn bộ ảnh)."""
     if not raw_dir.exists():
         return "N/A", None, None
 

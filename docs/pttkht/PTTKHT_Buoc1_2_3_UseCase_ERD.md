@@ -214,7 +214,7 @@
 | `om_priority` | `VARCHAR(16)` | `NOT NULL CHECK (IN ('LOW','MEDIUM','HIGH'))` | Mức độ ưu tiên bảo trì O&M tương ứng. |
 | `confidence` | `DOUBLE PRECISION` | `NOT NULL` | Độ tin cậy suy luận của mô hình AI 2B (`[0, 1]`). |
 | `temp_max_c`, `temp_median_ref_c` | `DOUBLE PRECISION` | `NOT NULL` | Nhiệt độ cực đại điểm lỗi và nhiệt độ trung vị tham chiếu bề mặt tấm pin ($^\circ\text{C}$). |
-| `temp_delta_measured_c`, `temp_delta_norm_1000wm2_c` | `DOUBLE PRECISION` | `NOT NULL` | Độ chênh nhiệt thực đo và độ chênh nhiệt chuẩn hóa tuyến tính về $1000\text{ W/m}^2$. |
+| `temp_delta_measured_c`, `temp_delta_norm_1000wm2_c` | `DOUBLE PRECISION` | `NOT NULL` | Độ chênh nhiệt thực đo và độ chênh nhiệt chuẩn hóa về $1000\text{ W/m}^2$ theo Điều 7.4 IEC TS 62446-3 ($x = 1,5$ cục bộ `SingleHotSpot`, $x = 1,0$ diện rộng). |
 | `spatial_iou`, `centroid_error_cm`, `hungarian_margin` | `DOUBLE PRECISION` | `NULL` | Bộ 3 chỉ số hình học & biên quyết định làm bằng chứng giải thích XAI cho bước gán `module_id`. |
 | `anchoring_mode` | `VARCHAR(32)` | `NOT NULL DEFAULT 'BIDIRECTIONAL' CHECK (2 chế độ)` | Chế độ neo dải bay (`BIDIRECTIONAL` hoặc `UNIDIRECTIONAL_RTK_CLAMPED`). |
 | `qc_status` | `VARCHAR(32)` | `NOT NULL DEFAULT 'AUTO_VERIFIED' CHECK (5 trạng thái)` | Trạng thái kiểm duyệt (`AUTO_VERIFIED`, `PENDING_QC`, `HUMAN_CONFIRMED`, `HUMAN_CORRECTED`, `QC_REJECTED`). |

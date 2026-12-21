@@ -513,7 +513,10 @@ BEGIN
     FROM flight_campaigns fc
     WHERE fc.plant_id = v_plant_id
       AND fc.status NOT IN ('PENDING', 'FAILED')
-      AND EXISTS (SELECT 1 FROM module_inspection_logs l WHERE l.campaign_id = fc.id)
+      AND (
+          fc.status = 'COMPLETED'
+          OR EXISTS (SELECT 1 FROM module_inspection_logs l WHERE l.campaign_id = fc.id)
+      )
     ORDER BY fc.flight_date DESC, fc.created_at DESC
     LIMIT 1;
 

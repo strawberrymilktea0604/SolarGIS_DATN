@@ -35,6 +35,8 @@
 
 - **Khóa cứng 2 tham số cấm của YOLO-OBB:** Đã khóa `shear: 0.0` và `perspective: 0.0` (được kiểm thử tự động trong `verify_task1_5.py` `[TEST 5]`) tại [train_ai2a_obb.yaml](../../../modules/module2_uav_thermal_ai/training/ai2a_rgb_panel/train_ai2a_obb.yaml) và [train_ai2b_obb.yaml](../../../modules/module2_uav_thermal_ai/training/ai2b_thermal_fault/train_ai2b_obb.yaml).
 
+> *Ghi chú phạm vi & giới hạn chia tập (Task 1.5):* Tỷ lệ chia tập thực tế **`60,19% Train / 19,17% Valid / 20,64% Test`** (khác nhẹ so với `60/15/25`) là sai khác bắt buộc để duy trì dải đệm cách ly **`≥ 15 m` không chồng lấn** trên từng nhà máy. Riêng lớp hiếm `ModuleOpenCircuit` có **`20` hộp Train / `0` hộp Valid / `18` hộp Test** do toàn nhà máy chỉ có 1 cụm chuỗi hở mạch dài `43,6 m` (không thể cắt qua 2 dải đệm `15 m = 30 m` mà vẫn giữ đủ mẫu cho cả 3 tập). Nhóm xử lý việc chọn mô hình lớp hiếm bằng **`Syn-Val` (`22` ảnh tổng hợp có kiểm soát)** tại Đầu việc `4.2B`.
+
 ![Kiểm chứng 4 lớp lỗi nhiệt YOLO-OBB và đo nhiệt độ thật bằng Native DJI SDK](figures/thermal_4class_obb_iec_overlay.png)
 
 ---
