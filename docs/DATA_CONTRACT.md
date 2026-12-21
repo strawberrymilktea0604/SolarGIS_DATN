@@ -2,9 +2,16 @@
 
 - **Dự án:** Hệ thống Bản sao số (Digital Twin) & AI Đa luồng Giám sát Nhà máy Điện mặt trời từ Dữ liệu UAV
 - **Kho mã nguồn:** `solargis-digital-twin-rust`
-- **Phiên bản:** `V6.3 (Synced Pre-M2 & IEC TS 62446-3 Clause 7.4 Hardened)`
-- **Ngày hiệu lực:** `17/12/2026`
+- **Phiên bản hiện hành:** `V6.3 (Synced Pre-M2 & IEC TS 62446-3 Clause 7.4 Hardened)`
+- **Ngày ký khóa ban đầu (`V1.0`):** `16/11/2026` — **Cập nhật gần nhất (`V6.3`):** `17/12/2026`
 - **Thành viên ký kết:** Thành viên 1 (Module 1 – 33%) | Thành viên 2 (Module 2 – 33%) | Thành viên 3 (Module 3 – 34%)
+
+### Lịch sử phiên bản (Changelog)
+| Phiên bản | Ngày | Nội dung thay đổi chính |
+| :---: | :---: | :--- |
+| `V1.0` | `16/11/2026` | Khóa hợp đồng ban đầu: CRS `EPSG:32649`/`3857`, `module_id`, `mvt_id`, schema 7 bảng PostGIS, Redis JSON, API `spatial_grid_index`. |
+| `V6.0–V6.2` | `12/2026` | Bổ sung `geom_3857`, `GIN pg_trgm`, 4 triggers an toàn (`MAX(flight_date)` + `CASCADE DELETE` + `COMPLETED 0 lỗi`), quy chuẩn `NGINX Single-Origin` & `Cloudflare R2`. |
+| `V6.3` | `17/12/2026` | Chuẩn hóa Điều 7.4 IEC TS 62446-3 (`x = 1.5` cục bộ `SingleHotSpot`, `x = 1.0` diện rộng) & nguyên tắc *Preliminary CoA Screening*. |
 
 ---
 

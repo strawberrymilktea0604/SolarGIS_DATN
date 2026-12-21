@@ -249,10 +249,13 @@
 
 ## 6. KẾT QUẢ KHẢO SÁT HIỆU NĂNG TRUY VẤN `EXPLAIN ANALYZE` (ĐẦU VIỆC 1.6 — CHƯƠNG 2 & CHƯƠNG 4)
 
-| Phương pháp Truy vấn & Truyền tải Bản đồ (36.739 tấm pin Thuận Nam 19 — chuẩn V3) | Dung lượng Gói tin qua Mạng | Thời gian Thực thi SQL (`EXPLAIN ANALYZE`) | Thời gian Parse & Render trên Trình duyệt | Tốc độ Khung hình (FPS) |
-| :--- | :---: | :---: | :---: | :---: |
-| **1. Xuất GeoJSON thô toàn trang trại (`ST_AsGeoJSON` + `jsonb_agg`)** | `~18,4 MB` | `842,6 ms` *(Seq Scan + JSON Serialization)* | `> 1.400 ms` *(Chặn Main Thread JS)* | `8 – 14 FPS` *(Giật cục khi Pan/Zoom)* |
-| **2. Xuất Vector Tiles động `get_solar_modules_mvt(z,x,y,plant_id)` (`ST_AsMVT` khóa nguyên `mvt_id` + `GIST Index`)** | **`14,2 – 28,5 KB / tile`** *(Giảm > 600 lần)* | **`2,8 – 6,4 ms / tile`** *(Index Scan trên `idx_solar_modules_geom`)* | **`< 4 ms`** *(Giải mã Protobuf trên WebWorker)* | **`60 FPS ổn định`** |
+Toàn bộ số liệu dưới đây truy xuất trực tiếp 1-1 từ các tệp JSON đo thật trong `docs/report/module-3/metrics/` (phân biệt rõ mức zoom & trạng thái cache):
+
+| Mức Zoom / Kịch bản đo (Tệp minh chứng JSON) | GeoJSON toàn `TN19` (`ST_AsGeoJSON`) | `ST_AsMVT` SQL trực tiếp (`EXPLAIN ANALYZE`) | Dung lượng Vector Tile (`BYTEA`) | HTTP Cache HIT | Mức độ Cải thiện |
+| :--- | :---: | :---: | :---: | :---: | :--- |
+| **`Z18` (`210335/122697`)** — [week1_explain_analyze_mvt_vs_geojson.json](../report/module-3/metrics/week1_explain_analyze_mvt_vs_geojson.json) | `8.931,47 ms` | **`63,65 ms`** *(planning `0,02 ms`)* | **`646,74 KB`** (`662.258 B`) | — | **Nhanh hơn `140,33×`** |
+| **`Z19` (`420670/245394`)** — [week1_explain_analyze_z19_mvt_vs_geojson.json](../report/module-3/metrics/week1_explain_analyze_z19_mvt_vs_geojson.json) | `899,71 ms` | **`20,53 ms`** *(planning `0,02 ms`)* | **`169,21 KB`** (`173.274 B`) | — | **Nhanh hơn `43,83×`** |
+| **`Z16` (`geom_3857`, Task 6.0)** — [week6_0_hardening_benchmark.json](../report/module-3/metrics/week6_0_hardening_benchmark.json) | — | **`165,89 ms`** *(HTTP miss P50 `125,65 ms`)* | **`1.012,28 KB`** (`1.036.578 B`) | **`7,77 ms`** (`ETag 304`: `2,99 ms`) | Cache HIT giảm **`16,2×`** |
 
 ### 6.1. Đo Thực nghiệm Đối chứng Trực tiếp Đầu việc `4.3B` (`TN19`, ô `Z18` — `7.812` tấm pin trong kho `36.739` tấm, `10/12/2026`)
 Chi tiết tệp kết quả JSON tại [week4_3b_comparison_benchmark.json](../report/module-3/metrics/week4_3b_comparison_benchmark.json) (`0` lỗi trên toàn bộ `500` requests đồng thời `concurrency = 50` và `50` lượt truy vấn CSDL):

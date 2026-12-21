@@ -32,6 +32,7 @@ make check-rust
 
 ## 3. Tài liệu Đặc tả, Phương pháp luận & Thiết kế Hệ thống (Bản chuẩn hóa V6.3)
 - [Phiếu Giao Nhiệm vụ ĐATN (`Mẫu ĐATN-01` — QĐ `483/QĐ-ĐHXDHN`)](docs/Mau_DATN_01_Phieu_Giao_Nhiem_Vu.md)
+- [Nhật ký Thực hiện ĐATN (`Mẫu ĐATN-02` — QĐ `483/QĐ-ĐHXDHN`, Tuần 1)](docs/Mau_DATN_02_Nhat_Ky_Thuc_Hien.md)
 - [Đặc tả Tổng quan Đề tài ĐATN V6.3](docs/dac_ta_tong_quan_datn_solargis.md)
 - [Kế hoạch Phân công Chi tiết 9 Tuần V6.3 (`16/11/2026` – `17/01/2027`)](docs/ke_hoach_phan_cong_chi_tiet_9_tuan_solargis.md)
 - [Chuẩn hóa Form Báo cáo 7 Chương, Slide, Phương pháp luận & Ma trận Khảo sát Toàn Dự án](docs/chuan_hoa_form_phuong_phap_luan_va_khao_sat_toan_du_an.md)
@@ -46,3 +47,8 @@ make check-rust
   - Sơ đồ Hoạt động (Activity): [03_activity_diagrams.puml](docs/pttkht/03_activity_diagrams.puml)
   - Sơ đồ Tuần tự (Sequence): [04_sequence_diagrams.puml](docs/pttkht/04_sequence_diagrams.puml)
   - Sơ đồ Kiến trúc 4 Tầng (Clean Architecture): [05_clean_architecture.puml](docs/pttkht/05_clean_architecture.puml)
+
+---
+
+## 4. Tái lập Dữ liệu & Kiểm chứng Toàn vẹn (`ARTIFACT_MANIFEST_SHA256.json`)
+Các tệp dữ liệu lớn (`.gpkg`, `.pmtiles`, ảnh UAV gốc và tập chia `15m`) được loại khỏi Git qua `.gitignore`. Khi clone mới `origin/main`, cần tải bộ dữ liệu từ thư mục lưu trữ chung của nhóm (Google Drive dự án) đặt vào `data/` theo [CauTrucThuMuc.md](docs/CauTrucThuMuc.md) và đối chiếu mã băm SHA-256 của 19 artifact cốt lõi với [ARTIFACT_MANIFEST_SHA256.json](docs/report/ARTIFACT_MANIFEST_SHA256.json).

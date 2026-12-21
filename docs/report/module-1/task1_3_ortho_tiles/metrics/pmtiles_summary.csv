@@ -1,5 +1,5 @@
-﻿plant_code,pmtiles_file,zoom_range,format,crs,raw_tiles_z14_22_no_exclude,bbox_tiles_z15_21_no_exclude,kept_tiles_z15_21_with_exclude,empty_border_dropped_pct,total_tiles_saved_vs_z14_22_pct,size_mb,avg_serve_latency_ms,exists_verified
-TN19,tn19_ortho.pmtiles,15-21,WEBP (q=85),EPSG:3857,2047,533,497,6.75,75.72,12.72,1.42,True
-TNDL,tndl_ortho.pmtiles,15-21,WEBP (q=85),EPSG:3857,4625,1183,884,25.27,80.89,19.04,1.42,True
-TT12,tt12_ortho.pmtiles,15-21,WEBP (q=85),EPSG:3857,2635,730,599,17.95,77.27,21.21,1.42,True
-BIM2,bim2_ortho.pmtiles,15-21,WEBP (q=85),EPSG:3857,1322,363,302,16.8,77.16,24.85,1.42,True
+﻿plant_code,pmtiles_file,zoom_range,format,crs,raw_tiles_z14_22_no_exclude,bbox_tiles_z15_21_no_exclude,est_aoi_kept_tiles_z15_21,actual_pmtiles_tiles_z15_21,kept_tiles_z15_21_with_exclude,zoom_cut_saved_pct,empty_border_dropped_pct,total_tiles_saved_vs_z14_22_pct,size_mb,avg_kb_per_tile,avg_serve_latency_ms,exists_verified
+TN19,tn19_ortho.pmtiles,15-21,WEBP (q=85),EPSG:3857,2047,533,497,625,625,73.96,6.75,69.47,12.72,19.87,see_week2_benchmark,True
+TNDL,tndl_ortho.pmtiles,15-21,WEBP (q=85),EPSG:3857,4625,1183,884,1113,1113,74.42,25.27,75.94,19.04,16.7,see_week2_benchmark,True
+TT12,tt12_ortho.pmtiles,15-21,WEBP (q=85),EPSG:3857,2635,730,599,1293,1293,72.3,17.95,50.93,21.21,16.02,see_week2_benchmark,True
+BIM2,bim2_ortho.pmtiles,15-21,WEBP (q=85),EPSG:3857,1322,363,302,1547,1547,72.54,16.8,-17.02,24.85,15.69,see_week2_benchmark,True

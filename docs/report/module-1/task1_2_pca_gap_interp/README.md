@@ -41,6 +41,8 @@ Do riêng nhà máy `TT12` đóng góp **`5,219 / 5,955` (`87,64%`)** tổng s�
   - [figures/tt12_pca_80sample_audit_sheet1.png](figures/tt12_pca_80sample_audit_sheet1.png)
   - [figures/tt12_pca_80sample_audit_sheet2.png](figures/tt12_pca_80sample_audit_sheet2.png)
 
+> *Ghi chú giới hạn diễn giải (C1):* `TN19` lắp ngang (`Landscape: du = 1.904 m, dv = 0.960 m`), còn `TNDL`, `TT12`, `BIM2` lắp đứng (`Portrait: du ≈ 1.03–1.05 m, dv ≈ 1.98–2.05 m`). Con số `Visual Precision = 79/80 (98.75%)` là kết quả kiểm toán mẫu phân tầng `N = 80` (`95% Wilson CI: 93.25%–99.78%`), **không suy rộng tuyệt đối** cho toàn bộ `5,219` tấm khôi phục của `TT12`.
+
 ## 5. Lệnh tái lập cục bộ (Reproducibility)
 ```powershell
 python modules\module1_ortho_pipeline\scripts\02_pca_gap_interp.py

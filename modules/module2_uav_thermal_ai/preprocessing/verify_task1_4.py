@@ -331,8 +331,9 @@ def generate_real_samples_overlay(split_root: str, out_png: str) -> None:
 
 
 def main() -> None:
-    split_root = r"C:\Users\minhk\Downloads\SolarGIS_DATN\data\raw\Datasethaslabel_15m_split"
-    artifacts_dir = r"C:\Users\minhk\Downloads\SolarGIS_DATN\data\artifacts\task1_4_rgb_split_dewarp"
+    repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
+    split_root = os.path.join(repo_root, "data", "raw", "Datasethaslabel_15m_split")
+    artifacts_dir = os.path.join(repo_root, "data", "artifacts", "task1_4_rgb_split_dewarp")
     os.makedirs(artifacts_dir, exist_ok=True)
 
     # 1. Chạy unit tests cho dewarp_undistort.py

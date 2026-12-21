@@ -13,7 +13,7 @@
 ## 2. Kết quả Chuẩn hóa 3.000 Ảnh / 12.390 Nhãn 4 Lớp Lỗi Nhiệt & Chia tập Cách ly 15m
 - **Kiểm tra & chuẩn hóa 100% file nhãn `.txt` 9 cột YOLO-OBB (`Dataset SolarGIS - Thermal`):**
   - Tổng số file nhãn hợp lệ: **3.000 / 3.000 (100%)** gồm **12.390 hộp OBB** (`0: SingleHotSpot = 7.031`, `1: MultiHotSpot = 2.245`, `2: Bypass = 2.698`, `3: ModuleOpenCircuit = 416`) và **156 ảnh không có lỗi** (file `.txt` rỗng → mặc định `CoA 1 = Normal`).
-  - Tự động kẹp sạch **1.850 hộp OBB** nằm sát mép ảnh có 1–2 đỉnh xoay nhô nhẹ ra ngoài (`[-0.076, 1.075]`) về chuẩn `[0.0, 1.0]`.
+  - Tự động kẹp sạch **1.850 hộp OBB** nằm sát mép ảnh có 1–2 đỉnh xoay nhô nhẹ ra ngoài (`[-0.076, 1.075]`) về chuẩn `[0.0, 1.0]`. *Kiểm toán hình học toàn bộ `12.390` hộp sau kẹp biên:* **`0` hộp diện tích bằng 0, `0` hộp siêu nhỏ (`< 1e-4`), `0` hộp tự cắt** (`min_area = 3.96e-4 ≈ 130 px²` trên `640×512`).
 - **Khớp ảnh R-JPEG gốc `_T.JPG` trong `Dataset gốc`:** **3.000 / 3.000 ảnh (100%, 0 lỗi)** trên cả 4 nhà máy (`TN19`, `TNDL`, `BIM2`, `TT12`).
 - **Chia tập cách ly 15m theo Thermal Camera Ground Footprint (`0% chồng lấn`, áp dụng Phương án A trên `TN19` để đảm bảo cả 4 lớp lỗi đều có mặt trong `Train` và `Test`):**
 
@@ -64,8 +64,12 @@
 | `TN19_35M_T1` | `DJI_ZH20T` | 549,13 *(Sai lệch)* | 64,81 / 12,25 | **70,06 / 13,11** *(+5,25°C / +7,0%)* |
 | `TN19_42M_T1` | `DJI_ZH20T` | 576,24 *(Sai lệch)* | 65,67 / 15,60 | **70,99 / 16,70** *(+5,32°C / +7,1%)* |
 | `TNDL_GSD3_T1_30M` | `DJI_ZH20T` | 524,46 *(Sai lệch)* | 55,21 / 13,56 | **59,80 / 14,60** *(+4,59°C / +7,7%)* |
+| `TNDL_GSD3_T2_35M` | `DJI_ZH20T` | 527,94 *(Sai lệch)* | 51,03 / 13,19 | **55,31 / 14,23** *(+4,28°C / +7,9%)* |
 | `BIM2_20M` | `DJI_M2EA` | 573,60 *(Sai lệch)* | 70,09 / 13,65 | **75,63 / 14,59** *(+5,54°C / +6,9%)* |
+| `BIM2_GSD3_T1_30M` | `DJI_M2EA` | 535,55 *(Sai lệch)* | 52,42 / 5,58 | **56,72 / 6,01** *(+4,30°C / +7,7%)* |
 | `TT12_GSD1_T1` | `DJI_ZH20T` | 580,40 *(Sai lệch)* | 56,66 / 13,27 | **61,34 / 14,27** *(+4,68°C / +7,5%)* |
+
+> *Ghi chú phương pháp luận & giới hạn đo (IEC TS 62446-3):* Các thông số môi trường mặc định `humidity = 70%`, `reflected_temp_c = 5.0°C` và trần `sdk_distance ≤ 25.0m` là giả thiết chuẩn hóa khi thiếu nhật ký khí tượng/tấm phản xạ ASTM E1862 tại hiện trường; kết quả phân hạng `CoA 2 / CoA 3` từ AI là **sàng lọc sơ bộ (*Preliminary CoA Screening*)** phục vụ ưu tiên O&M và cần kỹ sư xác nhận. Hệ số mũ quy đổi bức xạ Điều 7.4 áp dụng `x = 1,5` cho `SingleHotSpot` (cục bộ) và `x = 1,0` cho bất thường diện rộng (`MultiHotSpot`, `Bypass`, `ModuleOpenCircuit`).
 
 - **Triệt tiêu bậc nhất sai số `reflected_temp_c` trực tiếp trên `libdirp.dll`:** Khi `T_refl` quét `45°C` (`-20°C → +25°C`), `T_p99.8` tuyệt đối lệch `4,69°C` (`58,32°C → 53,63°C`), nhưng hiệu số vi sai `ΔT_measured = T_max - T_median` chỉ biến thiên **`0,65°C`** (`13,65°C → 14,30°C`, triệt tiêu **> 86%**).
 

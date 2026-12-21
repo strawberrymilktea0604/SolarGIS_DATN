@@ -124,7 +124,7 @@
   * **Bước 3 (Phân hạng `CoA 2 / CoA 3` kết hợp Hình thái + $\Delta T_{\text{measured}}$ và Quy đổi $\Delta T_{\text{norm}}$ theo IEC TS 62446-3):**
     * Tấm pin bình thường: `CoA 1` (`current_coa_class = 1`).
     * Tấm pin có lỗi nhiệt: phân vào **`CoA 2` (Thermal abnormality)** hoặc **`CoA 3` (Safety-relevant abnormality)** dựa trên hình thái lỗi (`Bypass`, `ModuleOpenCircuit` hoặc điểm nóng có $\Delta T_{\text{measured}} > 20^\circ\text{C} \rightarrow \text{CoA 3}$; điểm nóng nhẹ $\Delta T_{\text{measured}} \le 20^\circ\text{C} \rightarrow \text{CoA 2}$) đi kèm nhãn độ ưu tiên O&M nội bộ `om_priority IN ('LOW', 'MEDIUM', 'HIGH')`.
-    * Tính và lưu song song $\Delta T_{\text{norm}} = \Delta T_{\text{measured}} \times \left(\frac{1000}{G_{\text{POA}}}\right)^x$ ($x = 1,0$).
+    * Tính và lưu song song $\Delta T_{\text{norm}} = \Delta T_{\text{measured}} \times \left(\frac{1000}{G_{\text{POA}}}\right)^x$ ($x = 1,5$ cho điểm nóng cục bộ `SingleHotSpot` theo Điều 7.4 IEC TS 62446-3; $x = 1,0$ cho bất thường diện rộng `MultiHotSpot`, `Bypass`, `ModuleOpenCircuit`).
 * **4. Khảo sát như thế nào:**
   * Lập bảng so sánh nhiệt độ đọc ra giữa 3 trường hợp: (1) Dịch byte `APP3` tuyến tính thô, (2) Dùng `DJI Thermal SDK` với `emissivity = 0.95`, và (3) Dùng `DJI Thermal SDK` với đủ 4 tham số chuẩn (`emissivity = 0.85`, `d <= 25.0m`, `humidity`, `reflection`) theo IEC TS 62446-3.
 

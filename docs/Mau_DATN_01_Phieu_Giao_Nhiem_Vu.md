@@ -55,19 +55,29 @@
   - Thiết kế và triển khai CSDL không gian **`PostgreSQL 16 / PostGIS 3.4`** gồm 07 bảng (`EPSG:32649`), khóa nguyên `mvt_id BIGSERIAL`, chỉ mục không gian R-Tree `GIST`, **Trigger đồng bộ ngược an toàn thời gian (`MAX(flight_date)`)** bắt đủ `INSERT / UPDATE / DELETE` và hàm truy vấn Vector Tiles động **`ST_AsMVT` (`mvt_id_prop`, `margin => 64.0/4096.0`)**.
   - Xây dựng phần mềm Quản trị Bản sao số kiến trúc **`100% Full-Stack Rust`** gồm `solar_shared`, Backend hiệu năng cao `solar_backend` (`Axum + Tokio + SQLx + Redis Queue/PubSub SSE` + xuất biên bản bảo trì PDF chuẩn IEC TS 62446-3 bằng **`Typst`** trong `tokio::task::spawn_blocking`) và giao diện `solar_frontend` (`Leptos CSR/WASM + Trunk` kết nối `MapLibre GL JS WebGL` đạt **`60 FPS`**, triệt tiêu lỗi *Ghost State* bằng `removeFeatureState` khi đối sánh lịch sử các đợt bay).
 
-### 4. Các bản vẽ và sản phẩm phần mềm cần nộp
+### 4. Kế hoạch / mốc tiến độ dự kiến (Chuẩn `Mẫu ĐATN-01` — trang 22 QĐ `483/QĐ-ĐHXDHN`)
+> *Lưu ý lịch trình:* Lộ trình **9 tuần triển khai kỹ thuật tập trung (`16/11/2026` – `17/01/2027`)** của nhóm nằm trọn trong **khung 15 tuần của học phần `7724162`** (6 tuần còn lại dành cho chuẩn bị đề cương, đánh giá các mốc M1/M2, hoàn thiện thuyết minh 7 chương, phản biện và bảo vệ M3).
+
+| STT | Kế hoạch (Khối lượng / Sản phẩm dự kiến đạt được) | Thời gian (Mốc) | Ghi chú |
+| :-: | :--- | :---: | :--- |
+| **1** | **Mốc M1 (Đầu kỳ — 20%):** Chốt `ĐATN-01`, `DATA_CONTRACT.md`, dữ liệu sạch 4 nhà máy (`145.979` tấm V3, `PMTiles`, split `15m` RGB/Thermal), PTTKHT 6 bước, khung Rust/PostGIS và bảng khảo sát huấn luyện `AI 1`, `AI 2A`, `AI 2B`. | Tuần 1–2 (`16/11 – 29/11/2026`) | Theo Đề cương `7724162` & Điều 23 QĐ `483` |
+| **2** | **Mốc M2 (Giữa kỳ — 30%):** Nối thông Mock E2E (Tuần 3), hoàn thiện `spatial_grid_index`, `Strip Homography`, `Hungarian` + `Multi-View Deduplication`, tối ưu `ONNX`/`Typst PDF`, chạy thực nghiệm `REAL_AI` toàn trình 4 nhà máy. | Tuần 3–6 (`30/11 – 27/12/2026`) | Theo Đề cương `7724162` & Điều 24 QĐ `483` |
+| **3** | **Mốc M3 (Bảo vệ — 50%):** Kiểm chứng triển khai lai (`Field GCS` + `VPS .id.vn / R2`), hoàn thiện 03 quyển thuyết minh 7 chương ($\le 150$ trang A4), `Phụ lục C/D` (`Mẫu ĐATN-02`), Slide chung & bảo vệ Hội đồng. | Tuần 7–9 & Bảo vệ (`28/12/2026 – 17/01/2027`) | Theo Đề cương `7724162` & Điều 25 QĐ `483` |
+
+### 5. Các bản vẽ và sản phẩm phần mềm cần nộp
 - **03 Quyển Báo cáo thuyết minh ĐATN viết riêng theo cấu trúc 7 chương chuẩn Bộ môn KHMT** ($\le 150$ trang A4/quyển theo Điều 8 – QĐ `483/QĐ-ĐHXDHN`, kèm Lời cam đoan phân định phần chung/riêng, `Phụ lục C` Khai báo mức độ sử dụng AI thang 0–4 và `Phụ lục D` Nhật ký thực hiện ĐATN `Mẫu ĐATN-02`) + **01 Bộ Slide bảo vệ chung của nhóm** (tuân thủ nghiêm quy tắc Slide Mở đầu chỉ nêu Bài toán, Đầu vào và Đầu ra — không nêu tên thuật toán/mô hình).
 - Bộ bản vẽ 06 bước PTTKHT (`00_fdd_hierarchy.puml` $\rightarrow$ `05_clean_architecture.puml`, bảng phân tích quan hệ thực thể và từ điển dữ liệu 7 bảng PostGIS) cùng lưu đồ thuật toán AI / Ánh xạ không gian.
 - Mã nguồn hoàn chỉnh của 03 Module (`solargis-digital-twin-rust`), gói thư viện `spatial_grid_index`, bộ tệp `.gpkg` & `.pmtiles` của 04 nhà máy, bộ trọng số huấn luyện mới (`.pt`, `.onnx` tối ưu CPU/GPU), quy trình `CI/CD` tự động kiểm thử – đóng gói container và hệ thống `Docker Compose` vận hành thực tế (trạm mặt đất cục bộ & cổng trực tuyến `.id.vn`).
 
-### 5. Thời gian thực hiện
+### 6. Thời gian thực hiện
 - **Ngày giao nhiệm vụ:** `16/11/2026`
 - **Ngày hoàn thành nộp báo cáo:** `17/01/2027`
 
 ---
 
-## III. XÁC NHẬN CAM KẾT CỦA NHÓM SINH VIÊN
+## III. XÁC NHẬN CAM KẾT & CHỮ KÝ (BẢN NHÁP MARKDOWN — CHỜ KÝ SCAN THẬT)
+> *Ghi chú hành chính:* Tệp Markdown này là bản tổng hợp nội dung chờ in/ký; bản có hiệu lực pháp lý nộp Mốc M1 là bản giấy/PDF đã có đủ chữ ký thật của **Sinh viên**, **GV hướng dẫn** và **Chủ tịch Hội đồng** theo đúng `Mẫu ĐATN-01` (trang 22 QĐ `483/QĐ-ĐHXDHN`).
 
-- **Sinh viên 1 (Module 1 – 33%):** Phạm Hồng Thái *(Đã ký xác nhận)*
-- **Sinh viên 2 (Module 2 – 33%):** Lã Minh Khánh *(Đã ký xác nhận)*
-- **Sinh viên 3 (Module 3 – 34%):** Nguyễn Hải Cường *(Đã ký xác nhận)*
+| Sinh viên (Ký, ghi rõ họ tên) | GV hướng dẫn (Ký, ghi rõ họ tên) | Chủ tịch Hội đồng (Ký, ghi rõ họ tên) |
+| :---: | :---: | :---: |
+| *(Chờ ký bản in/scan)*<br>**Phạm Hồng Thái (`0127067`)**<br>**Lã Minh Khánh (`4004267`)**<br>**Nguyễn Hải Cường (`0174067`)** | *(Chờ ký bản in/scan)*<br>**ThS. Nguyễn Đình Quý** | *(Chờ ký bản in/scan)*<br>……………………………… |
