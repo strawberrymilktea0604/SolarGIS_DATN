@@ -19,6 +19,8 @@ import csv
 import http.server
 import json
 import os
+import posixpath
+import re
 import shutil
 import socket
 import subprocess
@@ -26,6 +28,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
+from urllib.parse import parse_qsl, unquote, urlencode, urlsplit, urlunsplit
 
 import httpx
 import numpy as np
@@ -329,53 +332,155 @@ def summarize_mode(raw: dict) -> dict:
     }
 
 
-async def run_cdp_benchmark(page_url: str, cdp_port: int) -> dict:
-    # Lấy websocket URL của tab đầu tiên
-    ws_url = None
+_SAFE_PROXY_PATH_RE = re.compile(r"^/[A-Za-z0-9._/\-]+$")
+
+
+def _build_safe_upstream_url(base_url: str, raw_path: str, prefix: str) -> str | None:
+    """Validate and normalize a relative proxy path before building an upstream URL."""
+    if not raw_path or "\x00" in raw_path or "\\" in raw_path:
+        return None
+    parsed = urlsplit(raw_path)
+    if parsed.scheme or parsed.netloc or parsed.fragment:
+        return None
+    decoded_path = unquote(parsed.path)
+    if "\\" in decoded_path or "\x00" in decoded_path or any(ord(ch) < 32 for ch in decoded_path):
+        return None
+    segments = decoded_path.split("/")
+    if any(seg == ".." for seg in segments):
+        return None
+    norm_path = posixpath.normpath(decoded_path)
+    if not norm_path.startswith(prefix) or not _SAFE_PROXY_PATH_RE.fullmatch(norm_path):
+        return None
+
+    safe_query = urlencode(parse_qsl(parsed.query, keep_blank_values=True), doseq=True)
+    base_parsed = urlsplit(base_url)
+    upstream = urlunsplit((base_parsed.scheme, base_parsed.netloc, norm_path, safe_query, ""))
+    up_parsed = urlsplit(upstream)
+    if up_parsed.scheme != base_parsed.scheme or up_parsed.netloc != base_parsed.netloc:
+        return None
+    return upstream
+
+
+def _proxy_get(handler: http.server.SimpleHTTPRequestHandler, base_url: str, prefix: str) -> None:
+    upstream = _build_safe_upstream_url(base_url, handler.path, prefix)
+    if upstream is None:
+        handler.send_response(400)
+        handler.end_headers()
+        handler.wfile.write(b"Invalid proxy path")
+        return
+    try:
+        with httpx.Client(timeout=15.0, follow_redirects=False) as client:
+            r = client.get(upstream)
+        handler.send_response(r.status_code)
+        handler.send_header("Content-Type", r.headers.get("content-type", "application/octet-stream"))
+        handler.send_header("Content-Length", str(len(r.content)))
+        handler.end_headers()
+        handler.wfile.write(r.content)
+    except Exception as exc:
+        try:
+            handler.send_response(502)
+            handler.end_headers()
+            handler.wfile.write(str(exc).encode("utf-8"))
+        except OSError:
+            pass
+
+
+def _make_proxy_handler(tmpdir: Path) -> type[http.server.SimpleHTTPRequestHandler]:
+    class QuietHandler(http.server.SimpleHTTPRequestHandler):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, directory=str(tmpdir), **kwargs)
+
+        def do_GET(self):
+            if self.path.startswith("/api/"):
+                _proxy_get(self, BACKEND_URL, "/api/")
+                return
+            if self.path.startswith("/vendor/"):
+                _proxy_get(self, FRONTEND_URL, "/vendor/")
+                return
+            super().do_GET()
+
+        def log_message(self, format, *args):
+            # Intentionally suppress per-request HTTP access logs during headless CDP benchmarks.
+            pass
+
+    return QuietHandler
+
+
+def _build_gl_flags(use_gpu: bool) -> list[str]:
+    if use_gpu:
+        return [
+            "--use-gl=angle",
+            "--use-angle=d3d11",
+            "--enable-gpu-rasterization",
+            "--ignore-gpu-blocklist",
+        ]
+    return [
+        "--use-gl=angle",
+        "--use-angle=swiftshader-webgl",
+        "--enable-unsafe-swiftshader",
+        "--ignore-gpu-blocklist",
+    ]
+
+
+def _find_page_ws_url(targets: list[dict]) -> str | None:
+    for t in targets:
+        if t.get("type") == "page" and t.get("webSocketDebuggerUrl"):
+            return t["webSocketDebuggerUrl"]
+    return None
+
+
+async def _discover_cdp_ws_url(cdp_port: int) -> str:
     for _ in range(30):
         try:
             with httpx.Client(timeout=2.0) as client:
                 targets = client.get(f"http://127.0.0.1:{cdp_port}/json").json()
-                for t in targets:
-                    if t.get("type") == "page" and t.get("webSocketDebuggerUrl"):
-                        ws_url = t["webSocketDebuggerUrl"]
-                        break
+            ws_url = _find_page_ws_url(targets)
             if ws_url:
-                break
+                return ws_url
         except Exception:
             await asyncio.sleep(0.3)
-    if not ws_url:
-        raise RuntimeError("Không kết nối được CDP WebSocket của trình duyệt.")
+    raise RuntimeError("Không kết nối được CDP WebSocket của trình duyệt.")
 
+
+async def _cdp_send(ws, state: dict[str, int], method: str, params: dict | None = None) -> dict:
+    state["msg_id"] += 1
+    cid = state["msg_id"]
+    payload = {"id": cid, "method": method, "params": params or {}}
+    await ws.send(json.dumps(payload))
+    while True:
+        data = json.loads(await ws.recv())
+        if data.get("id") != cid:
+            continue
+        if "error" in data:
+            raise RuntimeError(f"CDP {method} error: {data['error']}")
+        return data.get("result", {})
+
+
+async def _wait_for_bench_ready(ws, state: dict[str, int]) -> None:
+    for _ in range(50):
+        r = await _cdp_send(
+            ws,
+            state,
+            "Runtime.evaluate",
+            {"expression": "typeof window.__runBench === 'function'", "returnByValue": True},
+        )
+        if r.get("result", {}).get("value") is True:
+            return
+        await asyncio.sleep(0.2)
+
+
+async def run_cdp_benchmark(page_url: str, cdp_port: int) -> dict:
+    ws_url = await _discover_cdp_ws_url(cdp_port)
     async with websockets.connect(ws_url, max_size=50 * 1024 * 1024) as ws:
-        msg_id = 0
+        state = {"msg_id": 0}
+        await _cdp_send(ws, state, "Page.enable")
+        await _cdp_send(ws, state, "Runtime.enable")
+        await _cdp_send(ws, state, "Page.navigate", {"url": page_url})
+        await _wait_for_bench_ready(ws, state)
 
-        async def send(method: str, params: dict | None = None):
-            nonlocal msg_id
-            msg_id += 1
-            cid = msg_id
-            payload = {"id": cid, "method": method, "params": params or {}}
-            await ws.send(json.dumps(payload))
-            while True:
-                raw = await ws.recv()
-                data = json.loads(raw)
-                if data.get("id") == cid:
-                    if "error" in data:
-                        raise RuntimeError(f"CDP {method} error: {data['error']}")
-                    return data.get("result", {})
-
-        await send("Page.enable")
-        await send("Runtime.enable")
-        await send("Page.navigate", {"url": page_url})
-
-        # Chờ window.__runBench sẵn sàng
-        for _ in range(50):
-            r = await send("Runtime.evaluate", {"expression": "typeof window.__runBench === 'function'", "returnByValue": True})
-            if r.get("result", {}).get("value") is True:
-                break
-            await asyncio.sleep(0.2)
-
-        result = await send(
+        result = await _cdp_send(
+            ws,
+            state,
             "Runtime.evaluate",
             {
                 "expression": "window.__runBench()",
@@ -397,16 +502,8 @@ def main():
     )
     args = parser.parse_args()
 
-    out_json = (
-        OUT_JSON.with_name(OUT_JSON.stem + "_gpu.json")
-        if args.gpu
-        else OUT_JSON
-    )
-    out_csv = (
-        OUT_CSV.with_name(OUT_CSV.stem + "_gpu.csv")
-        if args.gpu
-        else OUT_CSV
-    )
+    out_json = OUT_JSON.with_name(OUT_JSON.stem + "_gpu.json") if args.gpu else OUT_JSON
+    out_csv = OUT_CSV.with_name(OUT_CSV.stem + "_gpu.csv") if args.gpu else OUT_CSV
 
     browser_exe = find_browser_exe()
     lon, lat, faults = fetch_tn19_setup()
@@ -418,75 +515,14 @@ def main():
     html_file.write_text(build_benchmark_html(lon, lat, faults), encoding="utf-8")
 
     http_port = find_free_port()
-
-    class QuietHandler(http.server.SimpleHTTPRequestHandler):
-        def __init__(self, *args, **kwargs):
-            super().__init__(*args, directory=str(tmpdir), **kwargs)
-
-        def do_GET(self):
-            if self.path.startswith("/api/"):
-                upstream = f"{BACKEND_URL}{self.path}"
-                try:
-                    with httpx.Client(timeout=15.0) as client:
-                        r = client.get(upstream)
-                    self.send_response(r.status_code)
-                    self.send_header("Content-Type", r.headers.get("content-type", "application/octet-stream"))
-                    self.send_header("Content-Length", str(len(r.content)))
-                    self.end_headers()
-                    self.wfile.write(r.content)
-                except Exception as exc:
-                    try:
-                        self.send_response(502)
-                        self.end_headers()
-                        self.wfile.write(str(exc).encode("utf-8"))
-                    except OSError:
-                        pass
-                return
-            if self.path.startswith("/vendor/"):
-                upstream = f"{FRONTEND_URL}{self.path}"
-                try:
-                    with httpx.Client(timeout=15.0) as client:
-                        r = client.get(upstream)
-                    self.send_response(r.status_code)
-                    self.send_header("Content-Type", r.headers.get("content-type", "application/octet-stream"))
-                    self.send_header("Content-Length", str(len(r.content)))
-                    self.end_headers()
-                    self.wfile.write(r.content)
-                except Exception as exc:
-                    try:
-                        self.send_response(502)
-                        self.end_headers()
-                        self.wfile.write(str(exc).encode("utf-8"))
-                    except OSError:
-                        pass
-                return
-            super().do_GET()
-
-        def log_message(self, format, *args):
-            pass
-
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", http_port), QuietHandler)
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", http_port), _make_proxy_handler(tmpdir))
     th = threading.Thread(target=server.serve_forever, daemon=True)
     th.start()
 
     cdp_port = find_free_port()
     user_data_dir = tmpdir / "profile"
     user_data_dir.mkdir(exist_ok=True)
-    gl_flags = (
-        [
-            "--use-gl=angle",
-            "--use-angle=d3d11",
-            "--enable-gpu-rasterization",
-            "--ignore-gpu-blocklist",
-        ]
-        if args.gpu
-        else [
-            "--use-gl=angle",
-            "--use-angle=swiftshader-webgl",
-            "--enable-unsafe-swiftshader",
-            "--ignore-gpu-blocklist",
-        ]
-    )
+    gl_flags = _build_gl_flags(args.gpu)
 
     proc = subprocess.Popen(
         [
