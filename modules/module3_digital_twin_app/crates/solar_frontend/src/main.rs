@@ -27,6 +27,13 @@ use crate::map_bridge::{
 };
 use crate::state::{find_plant_preset, AppSignals, SseTimelineEntry};
 
+type StoredClosure<T> = StoredValue<Option<Closure<T>>>;
+type KeyboardCb = StoredClosure<dyn FnMut(web_sys::KeyboardEvent)>;
+type MessageCb = StoredClosure<dyn FnMut(web_sys::MessageEvent)>;
+type EventCb = StoredClosure<dyn FnMut(web_sys::Event)>;
+type MapClickCb = StoredClosure<dyn FnMut(wasm_bindgen::JsValue)>;
+type CursorMoveCb = StoredClosure<dyn FnMut(f64, f64, f64)>;
+
 fn apply_faults_to_webgl_and_cache(
     signals: AppSignals,
     is_latest: bool,
@@ -73,10 +80,7 @@ fn handle_global_keydown(ev: web_sys::KeyboardEvent, signals: AppSignals) {
     }
 }
 
-fn setup_global_keydown(
-    signals: AppSignals,
-    keydown_cb: StoredValue<Option<Closure<dyn FnMut(web_sys::KeyboardEvent)>>>,
-) {
+fn setup_global_keydown(signals: AppSignals, keydown_cb: KeyboardCb) {
     if !keydown_cb.with_value(|v| v.is_none()) {
         return;
     }
@@ -206,9 +210,9 @@ fn handle_sse_campaign_event(ev: web_sys::MessageEvent, signals: AppSignals) {
 #[derive(Clone, Copy)]
 struct SseHandles {
     source: StoredValue<Option<web_sys::EventSource>>,
-    message_cb: StoredValue<Option<Closure<dyn FnMut(web_sys::MessageEvent)>>>,
-    open_cb: StoredValue<Option<Closure<dyn FnMut(web_sys::Event)>>>,
-    error_cb: StoredValue<Option<Closure<dyn FnMut(web_sys::Event)>>>,
+    message_cb: MessageCb,
+    open_cb: EventCb,
+    error_cb: EventCb,
 }
 
 impl SseHandles {
@@ -453,12 +457,10 @@ fn SolarDigitalTwinApp() -> impl IntoView {
     provide_context(signals);
 
     // Giữ sống các JS Closures (Map click, Cursor move, SSE EventSource, Keyboard) và thu hồi khi unmount
-    let map_click_cb: StoredValue<Option<Closure<dyn FnMut(wasm_bindgen::JsValue)>>> =
-        store_value(None);
-    let cursor_cb: StoredValue<Option<Closure<dyn FnMut(f64, f64, f64)>>> = store_value(None);
+    let map_click_cb: MapClickCb = store_value(None);
+    let cursor_cb: CursorMoveCb = store_value(None);
     let sse_handles = SseHandles::new();
-    let keydown_cb: StoredValue<Option<Closure<dyn FnMut(web_sys::KeyboardEvent)>>> =
-        store_value(None);
+    let keydown_cb: KeyboardCb = store_value(None);
 
     on_cleanup(move || {
         sse_handles.close_and_clear();

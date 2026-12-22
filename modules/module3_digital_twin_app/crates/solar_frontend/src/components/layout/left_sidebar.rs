@@ -676,7 +676,7 @@ fn PipelinePanelBody() -> impl IntoView {
             // để bảo toàn Bidirectional Strip Anchoring & Multi-View Deduplication ở Module 2.
             let unified_strip_id = if strip_s.trim().is_empty() {
                 let short_id = cid.to_string();
-                format!("{}_{}_STRIP_01", plant, &short_id[..8].to_uppercase())
+                format!("{}_{}_STRIP_01", plant, short_id[..8].to_uppercase())
             } else {
                 strip_s.trim().to_string()
             };

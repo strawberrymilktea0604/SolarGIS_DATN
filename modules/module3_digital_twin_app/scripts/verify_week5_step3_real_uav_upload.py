@@ -18,6 +18,7 @@ import json
 import os
 import shutil
 import time
+import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
 from urllib.parse import quote_plus
@@ -165,6 +166,16 @@ def _wait_for_campaign_status(
     return status, log_count, round(time.perf_counter() - t0, 2)
 
 
+def _safe_rmtree_within(base_dir: Path, child_name: str) -> None:
+    """Safely remove a validated UUID subdirectory strictly inside `base_dir`."""
+    safe_name = str(uuid.UUID(child_name))
+    base_resolved = base_dir.resolve()
+    target_resolved = (base_resolved / safe_name).resolve()
+    if target_resolved == base_resolved or not target_resolved.is_relative_to(base_resolved):
+        raise ValueError(f"Refusing to remove path outside {base_resolved}: {target_resolved}")
+    shutil.rmtree(target_resolved, ignore_errors=True)
+
+
 def main() -> None:
     env_vals = _load_env()
     db_url = _load_db_url(env_vals)
@@ -198,7 +209,7 @@ def main() -> None:
         )
         r_create.raise_for_status()
         created = r_create.json()
-        campaign_id = created["campaign_id"]
+        campaign_id = str(uuid.UUID(str(created["campaign_id"])))
 
         try:
             multipart_files = []
@@ -280,10 +291,8 @@ def main() -> None:
             if campaign_id:
                 with psycopg.connect(db_url, connect_timeout=5) as conn, conn.cursor() as cur:
                     cur.execute("DELETE FROM flight_campaigns WHERE id = %s", (campaign_id,))
-                up_dir = ROOT / "data" / "uploads" / "TN19" / campaign_id
-                crop_dir = ROOT / "data" / "crops" / campaign_id
-                shutil.rmtree(up_dir, ignore_errors=True)
-                shutil.rmtree(crop_dir, ignore_errors=True)
+                _safe_rmtree_within(ROOT / "data" / "uploads" / "TN19", campaign_id)
+                _safe_rmtree_within(ROOT / "data" / "crops", campaign_id)
 
     OUT_JSON.parent.mkdir(parents=True, exist_ok=True)
     OUT_JSON.write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding="utf-8")
