@@ -1,0 +1,38 @@
+{
+  "step": "Week 5 Step 3 — Real DJI UAV Upload (SOF + XMP + dispatch_redis=true) & Retry Idempotency",
+  "pairs_uploaded": 5,
+  "total_payload_mb_decimal": 36.4,
+  "upload_http_ms": 545.13,
+  "upload_response": {
+    "campaign_id": "67c67388-889b-4fee-b854-e25214106bab",
+    "dewarp_applied_count": 5,
+    "elapsed_ms": 515.58,
+    "low_irradiance_warning": false,
+    "paired_count": 5,
+    "plant_code": "TN19",
+    "rtk_fixed_count": 5,
+    "status": "PROCESSING",
+    "strip_id": "TN19_W5_STEP3_REAL_STRIP",
+    "strips_dispatched": 1,
+    "throughput_pairs_per_sec": 9.7,
+    "uploaded_files": 10
+  },
+  "db_raw_image_pairs_check": {
+    "count": 5,
+    "with_lrf_distance": 5,
+    "rtk_fixed_50": 5,
+    "dewarp_in_camera": 5,
+    "sample_dewarp_params": null
+  },
+  "first_worker_run": {
+    "status": "COMPLETED",
+    "inspection_logs_count": 0,
+    "elapsed_wait_s": 19.07
+  },
+  "retry_replay_run": {
+    "status": "COMPLETED",
+    "inspection_logs_count": 0,
+    "elapsed_wait_s": 5.02,
+    "idempotent_no_duplicates": true
+  }
+}

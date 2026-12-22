@@ -1,0 +1,69 @@
+# Báo cáo Kiểm thử Xác minh Tuần 5 (4 Bước — Chạy trên Docker thật nhánh `fix/week4-audit-reconcile-and-docs-sync`)
+
+Tất cả 4 hạng mục kiểm thử ưu tiên sau kiểm toán Tuần 4 đã được thực thi trực tiếp trên hệ thống Docker đang chạy (`solargis_frontend`, `solargis_backend`, `solargis_ai_worker` chế độ `REAL_AI` + `DJI SDK Ready=True`, `solargis_redis`, `solargis_postgis`).
+
+---
+
+## Bước 1 — Kiểm tra trực quan `20` candidate điền khuyết (Module 1) & ma trận ngưỡng IEC
+
+- **Script:** [verify_week5_step1_gap_candidates.py](../../../modules/module1_ortho_pipeline/scripts/verify_week5_step1_gap_candidates.py)
+- **Minh chứng:** [step1_gap_candidates_contact_sheet.png](figures/step1_gap_candidates_contact_sheet.png) | [step1_gap_candidates_and_iec.json](metrics/step1_gap_candidates_and_iec.json) | [step1_gap_candidates_all.csv](metrics/step1_gap_candidates_all.csv)
+- **Kết quả candidate điền khuyết (từ bộ ONNX cục bộ `ai1_onnx_predictions`):**
+  - Tổng: **`77` candidate mới** (`TN19: 1`, `TNDL: 0`, `TT12: 73`, `BIM2: 3`). *(Lưu ý: `20` candidate trong README `task4_1` đến từ thư mục PyTorch `ai1_predictions` không lưu cục bộ).*
+  - Contact-sheet `20` mẫu đại diện (`TN19=1`, `BIM2=3`, `TT12=16` rải đều) đối chiếu trực tiếp trên nền `PMTiles z=21`:
+    - **`18/20` mẫu (`90%`)** (`#1` TN19, `#2–#4` BIM2, `#5–#15`, `#18–#20` TT12) rơi đúng vào **tấm pin thật bị thiếu** trong lưới `.gpkg` màu xanh lơ.
+    - **`2/20` mẫu (`10%`)** (`#16` `conf=0,60` vùng lóa/vũng nước seamline; `#17` `conf=0,44` mép mờ seamline) ở mức biên cần duyệt QC.
+- **Ma trận ngưỡng IEC TS 62446-3:2017 (Table 3 & Annex A.1 — `cos(30°) = 0,866`):**
+  - `DJI_ZH20T`: tại `30,0 m` đạt cả **nadir (`5,85 px/cell`)** lẫn **góc nghiêng `30°` (`5,07 px/cell`)**; tại `31,0 m` đạt nadir (`5,66`) nhưng hơi dưới ở `30°` (`4,90`); tại `35,0 m` sát biên nadir (`5,01`) và không đạt ở `30°` (`4,34`).
+  - `DJI_M2EA`: chỉ đạt đủ cả nadir & `30°` ở `20,0 m` (`5,85` / `5,07 px/cell`).
+  - Khoảng trống UI hiện tại đã ghi nhận rõ: `GsdIecBadge` chưa cảnh báo tốc độ gió `> 4 Bft (7,9 m/s)` và chưa xét hệ số `cos(30°)`.
+
+---
+
+## Bước 2 — Giải mã nhị phân MVT Protobuf & đối chiếu tương đương (`PostGIS` vs `Rust Axum`)
+
+- **Script:** [verify_week5_step2_mvt_equivalence.py](../../../modules/module3_digital_twin_app/scripts/verify_week5_step2_mvt_equivalence.py) (bộ giải mã MVT v2 thuần Python, không phụ thuộc thư viện ngoài)
+- **Minh chứng:** [step2_mvt_equivalence_audit.json](metrics/step2_mvt_equivalence_audit.json)
+
+| Ô Tile | `PostGIS` (B / SQL ms) | `Axum` (B / First / Warm Med ms) | Chênh byte | Feature (`PG` / `Axum`) | Lệch `mvt_id` | Lệch thuộc tính | `ETag 304` |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`Z18_TN19`** (`210335/122697`) | `658.498 B` / `700,99 ms` | `639.704 B` / `21,63 ms` / **`5,20 ms`** | `-18.794 B` (`-2,85%`) | **`8.384 / 8.384`** | **`0`** | **`0`** | `304` |
+| **`Z19_TN19`** (`420670/245394`) | `171.910 B` / `80,48 ms` | `171.910 B` / `84,76 ms` / **`2,29 ms`** | **`0 B` (trùng khớp từng byte)** | **`2.238 / 2.238`** | **`0`** | **`0`** | `304` |
+
+- **Kết luận giải mã:** Đã giải thích dứt điểm mức lệch byte `~2–3%` ở benchmark `4.3B` — `ST_AsMVT` trả **cùng tuyệt đối tập `mvt_id`, cùng số lượng feature (`8.384`) và `0` sai khác thuộc tính**; chênh lệch kích thước file nén đến từ thứ tự quét bản ghi khi đóng gói protobuf/zigzag.
+
+---
+
+## Bước 3 — Upload ảnh UAV DJI thật (`SOF + XMP + dispatch_redis=true`) & kiểm thử Retry/Idempotency
+
+- **Script:** [verify_week5_step3_real_uav_upload.py](../../../modules/module3_digital_twin_app/scripts/verify_week5_step3_real_uav_upload.py)
+- **Minh chứng:** [step3_real_uav_upload_idempotency.json](metrics/step3_real_uav_upload_idempotency.json)
+- **Kết quả thực thi end-to-end (5 cặp ảnh thật `TN19/31M T1`, tổng `36,40 MB`):**
+  - Upload HTTP: **`545,13 ms`** (server **`515,58 ms`**, thông lượng **`9,7 cặp/giây`** trên ảnh thật — thực tế hơn nhiều so với fixture `3,6 KB` ở Tuần 4).
+  - Bóc tách metadata vào `raw_image_pairs`: **`5/5`** có `lrf_target_distance_m`, **`5/5`** `rtk_fix_flag = 50`, **`5/5`** `dewarp_applied_in_camera = true`.
+  - Lần chạy Worker 1 (`REAL_AI + DJI SDK`): **`COMPLETED`** sau **`19,07 s`** (`0` bản ghi lỗi nhiệt trên 5 khung đầu).
+  - Lần chạy lại / Replay job vào Redis: **`COMPLETED`** sau **`5,02 s`**, **`idempotent_no_duplicates = true`**.
+  - Campaign tạm và tệp upload đã được dọn sạch sau kiểm thử.
+  - *Ghi chú mở rộng:* 5 khung đầu của dải `31M T1` không chứa điểm lỗi nhiệt (`logs=0`), vì vậy bước kiểm thử idempotency này xác nhận luồng replay job không lỗi; có thể bổ sung replay trên 1 dải có lỗi thật để kiểm chứng trực tiếp `ON CONFLICT DO UPDATE` trên bản ghi khác 0.
+
+---
+
+## Bước 4 — Đánh giá lại Task `4.2` trên Ground Truth độc lập (`UAV ↔ Orthomosaic .pmtiles z=21`)
+
+- **Script:** [verify_week5_step4_independent_gt_4_2.py](../../../modules/module2_uav_thermal_ai/mapping/verify_week5_step4_independent_gt_4_2.py)
+- **Minh chứng:** [step4_independent_gt_4_2.json](metrics/step4_independent_gt_4_2.json) | [step4_independent_gt_4_2.csv](metrics/step4_independent_gt_4_2.csv)
+- **Nguyên tắc:** Tạo GT (`H_uav_to_ortho_utm`) **TRƯỚC** khi chạy `project_strip()`, **không** lọc theo đầu ra projector hay `IoU >= 0,55`.
+
+| Kịch bản | Khung đăng ký độc lập | Số tấm đánh giá (`N`) | `Median` (cm) | `P95` (cm) | `RMSE_2D` (cm) | `Mean IoU` | `Unmatched >52,4 cm` | `PENDING_QC` |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`TN19_42M`** | `1 / 6` | `579` | **`19,55`** | `57,06` | `28,53` | **`0,6133`** | **`7,60%`** | `0,00%` |
+| **`BIM2_30M`** | `1 / 6` | `133` | `51,12` | `95,18` | `57,21` | `0,5551` | `47,37%` | `4,55%` |
+| **`TN19_31M`** | `2 / 6` | `592` | `375,66` | `410,69` | `288,30` | `0,1521` | `75,51%` | `17,39%` |
+| **`TN19_35M`** | `1 / 6` | `387` | `618,54` | `638,03` | `621,95` | `0,0000` | `100,00%` | `50,00%` |
+| **`TNDL_34M`** | `2 / 6` | `159` | `585,38` | `636,35` | `532,71` | `0,0059` | `100,00%` | `20,00%` |
+| **`TT12_39M`** | `0 / 6` | `0` | — | — | — | — | — | **`60,00%`** |
+
+- **Phát hiện quan trọng & trung thực học thuật:**
+  1. Phép đăng ký chéo tự động `UAV ↔ Orthomosaic` (khác mùa/chênh góc chụp) chỉ đăng ký được **`7 / 36` khung** lấy mẫu (`TT12`: `0/6`), và các khung `TN19_31M`, `TN19_35M`, `TNDL_34M` xuất hiện độ lệch nguyên **3,76–6,19 m** (tương ứng dịch đúng `1–3` hàng/lối đi hoặc sai số lever-arm giữa phép đăng ký NCC tự động khác mùa và đầu ra `strip_homography`).
+  2. Riêng `TN19_42M` đạt **`Median = 19,55 cm`**, `Mean IoU = 0,6133`, `Unmatched = 7,6%`.
+  3. **Kết luận cho báo cáo ĐATN:** Kết quả `Median = 10,30 cm` của Task `4.2` vẫn chỉ nên trình bày là **độ chính xác tái chiếu nội khung (`30% hold-out`)**; muốn khẳng định độ chính xác định danh tuyệt đối `0%` tự quy chiếu trên toàn bộ 4 nhà máy, cần gắn thêm **điểm GCP/tấm pin đánh dấu thủ công trực quan** (ví dụ `20–30` cặp `UAV ↔ Ortho` do con người xác nhận) thay vì chỉ tin cậy phép đăng ký NCC tự động.
