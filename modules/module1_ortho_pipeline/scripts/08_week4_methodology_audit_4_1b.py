@@ -473,14 +473,27 @@ def build_chapter2_dotav1_and_pmtiles_compression_tables() -> Tuple[pd.DataFrame
     ]
     df_dota = pd.DataFrame(dota_rows)
 
+    pmtiles_csv_path = ROOT / "docs" / "report" / "module-1" / "task1_3_ortho_tiles" / "metrics" / "pmtiles_summary.csv"
+    pmtiles_tile_map: Dict[str, Tuple[int, int, int, float, float]] = {}
+    if pmtiles_csv_path.exists():
+        df_pm = pd.read_csv(pmtiles_csv_path)
+        for row in df_pm.itertuples(index=False):
+            pmtiles_tile_map[str(row.plant_code).upper()] = (
+                int(row.raw_tiles_z14_22_no_exclude),
+                int(row.bbox_tiles_z15_21_no_exclude),
+                int(row.actual_pmtiles_tiles_z15_21),
+                float(row.empty_border_dropped_pct),
+                float(row.total_tiles_saved_vs_z14_22_pct),
+            )
+
     tif_specs = [
-        ("TN19", "TN19_SonarPanel.tif", "tn19_ortho.pmtiles", 2047, 497),
-        ("TNDL", "TNDL_SonarPanelOrthoGeoTIFF.tif", "tndl_ortho.pmtiles", 4625, 884),
-        ("TT12", "TT12_SonarPanelOrthoGeoTIFF.tif", "tt12_ortho.pmtiles", 2635, 599),
-        ("BIM2", "BIM2_SonarPanelOrthoGeoTIFF.tif", "bim2_ortho.pmtiles", 1322, 302),
+        ("TN19", "TN19_SonarPanel.tif", "tn19_ortho.pmtiles"),
+        ("TNDL", "TNDL_SonarPanelOrthoGeoTIFF.tif", "tndl_ortho.pmtiles"),
+        ("TT12", "TT12_SonarPanelOrthoGeoTIFF.tif", "tt12_ortho.pmtiles"),
+        ("BIM2", "BIM2_SonarPanelOrthoGeoTIFF.tif", "bim2_ortho.pmtiles"),
     ]
     comp_rows = []
-    for code, tif_fn, pm_fn, raw_tiles, kept_tiles in tif_specs:
+    for code, tif_fn, pm_fn in tif_specs:
         tp = RAW_DIR / tif_fn
         pp = ART_DIR / pm_fn
         tif_bytes = tp.stat().st_size if tp.exists() else 0
@@ -490,6 +503,9 @@ def build_chapter2_dotav1_and_pmtiles_compression_tables() -> Tuple[pd.DataFrame
         pm_mb_dec = round(pm_bytes / 1e6, 2)
         ratio_x = round(tif_bytes / max(pm_bytes, 1), 1)
         saved_pct = round((1.0 - pm_bytes / max(tif_bytes, 1)) * 100.0, 2)
+        raw_tiles, bbox_z15_21, kept_tiles, border_drop_pct, total_saved_pct = pmtiles_tile_map.get(
+            code, (0, 0, 0, 0.0, 0.0)
+        )
         comp_rows.append({
             "plant_code": code,
             "raw_geotiff_file": tif_fn,
@@ -500,8 +516,10 @@ def build_chapter2_dotav1_and_pmtiles_compression_tables() -> Tuple[pd.DataFrame
             "compression_ratio_x": ratio_x,
             "storage_saved_pct": saved_pct,
             "raw_tiles_z14_22": raw_tiles,
+            "bbox_tiles_z15_21_no_exclude": bbox_z15_21,
             "kept_tiles_z15_21_exclude": kept_tiles,
-            "empty_tiles_eliminated_pct": round((1.0 - kept_tiles / raw_tiles) * 100.0, 2),
+            "empty_border_dropped_pct": border_drop_pct,
+            "total_tiles_saved_vs_z14_22_pct": total_saved_pct,
         })
     df_comp = pd.DataFrame(comp_rows)
     return df_dota, df_comp

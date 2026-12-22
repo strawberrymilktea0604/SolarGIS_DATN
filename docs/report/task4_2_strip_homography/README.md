@@ -35,7 +35,7 @@
 ## 2. Thiết lập Thực nghiệm Kiểm chứng trên 4 Nhà máy Ninh Thuận
 
 - **Quy mô thực nghiệm:** `06` dải bay liên tiếp thực tế (`120` khung ảnh RGB gốc `_W.JPG`, **10.313 Điểm kiểm tra giữ lại nội khung — 30% Hold-out Intra-frame Geometric Check Points (ICPs)** bị cách ly hoàn toàn khỏi tập 70% Control Points giải `Affine / Hartley 8-DoF DLT`), phủ đủ `04` nhà máy, `02` dòng cảm biến (`DJI_ZH20T` có RTK Fix và `DJI_M2EA` non-RTK) và `03` tầng độ cao (`31m`, `35m`, `42m` trên `TN19`; `34m` `TNDL`; `39m / LRF 35m` `TT12`; `30m` `BIM2`).
-- **Biên giới phương pháp luận của `30% ICPs`:** Tập `10.313` điểm kiểm tra nội khung đo chuẩn xác độ chính xác tái chiếu hình học, độ ổn định nghiệm Hartley SVD và mức độ chống *Perspective Scale Drift* (do cách ly 100% khỏi ma trận $H_t$); còn kiểm định chống trượt hàng/cột toàn cục **0% tự quy chiếu** được kết hợp thực hiện song song qua bộ chỉ số Không gian Âm (`Aisle-Intrusion`, `GPKG Hole`, `CF-ID Agreement`) ở Mục 4 và Bộ Hạt giống Vàng độc lập `UAV ↔ Orthomosaic` tại Đầu việc `5.2`.
+- **Biên giới phương pháp luận của `30% ICPs`:** Tập `10.313` điểm kiểm tra nội khung (`70/30` split) được trích sau bước lọc tham chiếu ban đầu của `project_strip()` (chỉ giữ các điểm đã khớp candidate `.gpkg` với `IoU ≥ 0,55`). Do đó, kết quả này đo chuẩn xác độ chính xác tái chiếu hình học nội khung, độ ổn định nghiệm Hartley SVD và mức độ chống *Perspective Scale Drift*, nhưng **chưa phải tập ground truth độc lập theo nghĩa mạnh** (cần kiểm chứng lại ở Tuần 5 trên ground truth tạo độc lập trước khi chạy projector); kiểm định chống trượt hàng/cột **0% tự quy chiếu** được thực hiện song song qua bộ chỉ số Không gian Âm (`Aisle-Intrusion`, `GPKG Hole`, `CF-ID Agreement`) ở Mục 4 và Bộ Hạt giống Vàng `UAV ↔ Orthomosaic` tại Đầu việc `5.2`.
 - **Tất cả 6/6 dải bay** đều tự động phát hiện và khóa cứng thành công ở chế độ **`BIDIRECTIONAL`** (`3–5` khung neo/dải).
 
 ---
@@ -54,7 +54,8 @@
 
 > **Nhận xét then chốt:**
 > - **M5 Đề xuất** giảm **`93,30%` `RMSE_2D`** so với GPS/RTK thô (`M1`), giảm **`99,26%`** so với nối chuỗi 8-DoF đơn hướng (`M3`) và giảm **`79,01%`** so với `6-DoF Affine` cục bộ (`M2`).
-> - Trên toàn bộ **10.313 ICPs**, M5 đạt **`Median = 10,30 cm`** (`< 12 cm`), **`P95 = 30,83 cm`** (`< 52,4 cm` nửa bước tấm), **`Mean IoU = 0,7473`** và tỷ lệ vượt ngưỡng nửa bước (`Aliasing ≥ 52,4 cm`) chỉ còn **`2,72%`**.
+> - Trên toàn bộ **10.313 ICPs**, M5 đạt **`Median = 10,30 cm`** (`< 12 cm`), **`P95 = 30,83 cm`** (`< 52,4 cm` nửa bước tấm), **`Mean IoU = 0,7473`** và tỷ lệ vượt ngưỡng nửa bước (`Aliasing ≥ 52,4 cm`) chỉ còn **`2,72%`**. *(Lưu ý minh bạch: số tổng hợp trên che hai ca yếu cục bộ ở Bảng 3.2 — `TT12_39M` có `P95 = 109,96 cm`, `Mean IoU = 0,6606` và `BIM2_30M` có `P95 = 94,09 cm`, đều vượt ngưỡng `P95` `45–50 cm`; hai vùng này được cổng QC đẩy duyệt tay thay vì tự động chốt).*
+> - **Giới hạn chế độ suy giảm RTH (`Aux_Unidir_RTH_Clamped`):** Trên toàn bộ `10.313 ICPs`, chế độ đơn hướng RTH có `RMSE_2D = 406,35 cm` (cao hơn GPS thô `385,40 cm`; riêng `TN19_35M` đạt `709,72 cm`). Vì vậy chế độ RTH chỉ mang tính ***fail-safe* bắt buộc duyệt tay** (`117/120` khung bị gắn cờ `PENDING_QC`), **không** dùng cho gán mã tự động.
 
 ### 3.2. Kết quả Chi tiết của Phương pháp Đề xuất (`M5`) theo Từng Nhà máy & Tầng Độ cao
 

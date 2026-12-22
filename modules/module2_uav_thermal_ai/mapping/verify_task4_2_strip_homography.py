@@ -915,7 +915,7 @@ def plot_ablation_5methods_4plants(results: Sequence[Dict[str, Any]], out_path: 
             for rect, val in zip(b1, rmses):
                 ax1.text(rect.get_x() + rect.get_width() / 2.0, val * 1.12, f"{val:.1f}", ha="center", va="bottom", fontsize=7.5, fontweight="bold", color="#065f46")
 
-    ax1.axhline(12.0, color="#047857", ls="--", lw=1.3, label="Chỉ tiêu ĐATN (12 cm)")
+    ax1.axhline(12.0, color="#047857", ls="--", lw=1.3, label="Ngưỡng tham chiếu Median 2D (12 cm; M5 = 10,30 cm)")
     ax1.set_yscale("log")
     ax1.set_xticks(x)
     ax1.set_xticklabels(labels, fontsize=9, fontweight="bold")
