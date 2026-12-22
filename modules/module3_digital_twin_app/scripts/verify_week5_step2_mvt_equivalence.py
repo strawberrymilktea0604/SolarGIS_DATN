@@ -11,7 +11,9 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import statistics
+import subprocess
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
@@ -110,25 +112,37 @@ def _decode_mvt_value(buf: bytes) -> Any:
     return None
 
 
-def _decode_mvt_feature(buf: bytes) -> Tuple[int, List[int]]:
+def _read_packed_varints(buf: bytes, pos: int) -> Tuple[List[int], int]:
+    ln, pos = _read_varint(buf, pos)
+    end = pos + ln
+    vals: List[int] = []
+    while pos < end:
+        v, pos = _read_varint(buf, pos)
+        vals.append(v)
+    return vals, pos
+
+
+def _decode_mvt_feature(buf: bytes) -> Tuple[int, List[int], int, Tuple[int, ...]]:
     pos = 0
     end = len(buf)
     feat_id = 0
+    geom_type = 0
     tags: List[int] = []
+    geometry: List[int] = []
     while pos < end:
         tag, pos = _read_varint(buf, pos)
         field_num, wire_type = tag >> 3, tag & 7
         if field_num == 1 and wire_type == 0:
             feat_id, pos = _read_varint(buf, pos)
         elif field_num == 2 and wire_type == 2:
-            ln, pos = _read_varint(buf, pos)
-            t_end = pos + ln
-            while pos < t_end:
-                tv, pos = _read_varint(buf, pos)
-                tags.append(tv)
+            tags, pos = _read_packed_varints(buf, pos)
+        elif field_num == 3 and wire_type == 0:
+            geom_type, pos = _read_varint(buf, pos)
+        elif field_num == 4 and wire_type == 2:
+            geometry, pos = _read_packed_varints(buf, pos)
         else:
             pos = _skip_field(buf, pos, wire_type)
-    return feat_id, tags
+    return feat_id, tags, geom_type, tuple(geometry)
 
 
 def decode_mvt_layers(data: bytes) -> Dict[str, Dict[int, Dict[str, Any]]]:
@@ -156,7 +170,7 @@ def _decode_single_layer(buf: bytes) -> Tuple[str, Dict[int, Dict[str, Any]]]:
     layer_name = ""
     keys: List[str] = []
     values: List[Any] = []
-    raw_features: List[Tuple[int, List[int]]] = []
+    raw_features: List[Tuple[int, List[int], int, Tuple[int, ...]]] = []
     while pos < end:
         tag, pos = _read_varint(buf, pos)
         field_num, wire_type = tag >> 3, tag & 7
@@ -180,13 +194,17 @@ def _decode_single_layer(buf: bytes) -> Tuple[str, Dict[int, Dict[str, Any]]]:
             pos = _skip_field(buf, pos, wire_type)
 
     feat_map: Dict[int, Dict[str, Any]] = {}
-    for fid, tags in raw_features:
+    for fid, tags, geom_type, geometry in raw_features:
         props: Dict[str, Any] = {}
         for i in range(0, len(tags) - 1, 2):
             k_idx, v_idx = tags[i], tags[i + 1]
             if k_idx < len(keys) and v_idx < len(values):
                 props[keys[k_idx]] = values[v_idx]
-        feat_map[fid] = props
+        feat_map[fid] = {
+            "props": props,
+            "geom_type": geom_type,
+            "geometry": geometry,
+        }
     return layer_name, feat_map
 
 
@@ -201,13 +219,19 @@ def _compare_tile_payloads(pg_bytes: bytes, axum_bytes: bytes) -> Dict[str, Any]
 
     common_ids = pg_ids & ax_ids
     prop_mismatches = 0
+    geom_mismatches = 0
     mismatch_examples: List[Dict[str, Any]] = []
     for fid in sorted(common_ids):
-        if pg_feats[fid] != ax_feats[fid]:
+        pg_item = pg_feats[fid]
+        ax_item = ax_feats[fid]
+        if pg_item["props"] != ax_item["props"]:
             prop_mismatches += 1
             if len(mismatch_examples) < 3:
-                mismatch_examples.append({"mvt_id": fid, "postgis": pg_feats[fid], "axum": ax_feats[fid]})
+                mismatch_examples.append({"mvt_id": fid, "postgis": pg_item["props"], "axum": ax_item["props"]})
+        if pg_item["geom_type"] != ax_item["geom_type"] or pg_item["geometry"] != ax_item["geometry"]:
+            geom_mismatches += 1
 
+    sample_item = next(iter(ax_feats.values()), None)
     return {
         "exact_bytes_equal": pg_bytes == axum_bytes,
         "postgis_bytes": len(pg_bytes),
@@ -218,10 +242,11 @@ def _compare_tile_payloads(pg_bytes: bytes, axum_bytes: bytes) -> Dict[str, Any]
         "only_in_postgis_ids": len(pg_ids - ax_ids),
         "only_in_axum_ids": len(ax_ids - pg_ids),
         "property_mismatches": prop_mismatches,
+        "geometry_mismatches": geom_mismatches,
         "mismatch_examples": mismatch_examples,
         "layers_postgis": sorted(pg_layers.keys()),
         "layers_axum": sorted(ax_layers.keys()),
-        "sample_properties": next(iter(ax_feats.values()), {}),
+        "sample_properties": sample_item["props"] if sample_item else {},
     }
 
 
@@ -273,6 +298,22 @@ def _audit_single_tile(
     }
 
 
+def _get_git_commit_sha() -> str:
+    git_bin = shutil.which("git")
+    if not git_bin:
+        return "unknown"
+    try:
+        out = subprocess.check_output(
+            [git_bin, "rev-parse", "--short", "HEAD"],
+            text=True,
+            stderr=subprocess.DEVNULL,
+            timeout=5,
+        )
+        return out.strip() or "unknown"
+    except (subprocess.SubprocessError, OSError):
+        return "unknown"
+
+
 def main() -> None:
     db_url = _load_db_url()
     axum_base = os.getenv("AXUM_BASE_URL", DEFAULT_AXUM_URL)
@@ -282,6 +323,7 @@ def main() -> None:
     ]
     payload = {
         "step": "Week 5 Step 2 — MVT Protobuf Decode & Equivalence Audit (PostGIS vs Rust Axum)",
+        "git_commit_sha": _get_git_commit_sha(),
         "historical_note_week4_3b": (
             "Tại benchmark 4.3B ngày 10/12/2026 (week4_3b_comparison_benchmark.json), ô Z18 có "
             "axum=655551 B, fastapi_cached=655851 B, postgis_direct=640608 B (~2.3% lệch) do "

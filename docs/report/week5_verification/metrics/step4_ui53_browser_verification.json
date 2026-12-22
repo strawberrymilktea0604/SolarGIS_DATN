@@ -1,0 +1,36 @@
+{
+  "step": "Week 5 UI 5.3 — Live Browser Verification (http://localhost, 1440x900)",
+  "git_commit_sha": "55be6bb",
+  "origin_verified": "http://localhost",
+  "console_errors": 0,
+  "initial_load": {
+    "plant": "TN19",
+    "modules_displayed": 36739,
+    "db_latency_ms": 0.6,
+    "sse_status": "SSE Live",
+    "default_campaign": "Hiện trạng mới nhất (MVT)",
+    "campaigns_visible": 21
+  },
+  "campaign_switch": {
+    "from": "Hiện trạng mới nhất (MVT)",
+    "to": "M2 REAL_AI E2E (TN19 stride=1)",
+    "api_fault_states_ms": 49,
+    "webgl_sync_latency_ms": 1.2,
+    "ui_update_total_ms": 83,
+    "switch_back_api_ms": 40,
+    "switch_back_ui_ms": 102,
+    "ghost_state_detected": false,
+    "banner_shown": "LỊCH SỬ · Ghost-Free"
+  },
+  "wasm_filters": {
+    "COA_3": { "count": 9, "wasm_latency_ms": 2.0 },
+    "COA_2": { "count": 106, "wasm_latency_ms": 0.0 },
+    "ALL_1_3": { "wasm_latency_ms": 0.0 }
+  },
+  "inspector_drawer": {
+    "metadata_and_iec_rendered": true,
+    "qc_buttons_rendered": ["Xác nhận", "Gán lại ID", "Bác bỏ"],
+    "historical_crop_files_note": "Old pre-seeded campaigns (4a01fc62-..., 19ebc8f8-...) returned HTTP 404 for /data/crops/... because crop files were absent on disk; fresh Step 3 faulty run confirmed NGINX serves live crop files with HTTP 200 (4/4)."
+  },
+  "screenshot_evidence": "C:/Users/minhk/.gemini/antigravity/brain/5d568f7d-3ec6-49cf-b422-2f4ec8af6772/browser_evidence/817046c9-d0b1-4d93-81cb-35171c4d0700/final_step_51.png"
+}

@@ -329,6 +329,23 @@ def _load_crop_source_image(
     return img
 
 
+def _compute_normalized_pct_in_crop(
+    raw_box: Tuple[float, float, float, float],
+    crop_box: Tuple[int, int, int, int],
+) -> Dict[str, Any]:
+    x1, y1, x2, y2 = raw_box
+    ix1, iy1, ix2, iy2 = crop_box
+    cw = max(float(ix2 - ix1), 1.0)
+    ch = max(float(iy2 - iy1), 1.0)
+    return {
+        "normalized_pct": True,
+        "x": round(max(0.0, (x1 - ix1) / cw * 100.0), 2),
+        "y": round(max(0.0, (y1 - iy1) / ch * 100.0), 2),
+        "w": round(max(1.0, (x2 - x1) / cw * 100.0), 2),
+        "h": round(max(1.0, (y2 - y1) / ch * 100.0), 2),
+    }
+
+
 def _write_nadir_crop(
     img_path: Optional[str],
     corners: Optional[np.ndarray],
@@ -340,12 +357,12 @@ def _write_nadir_crop(
     url_prefix: str,
     pad_ratio: float,
     image_cache: Optional[Dict[str, Optional[np.ndarray]]],
-) -> Optional[str]:
+) -> Tuple[Optional[str], Optional[Dict[str, Any]]]:
     if not img_path or corners is None:
-        return None
+        return None, None
     img = _load_crop_source_image(img_path, image_cache)
     if img is None or img.size == 0:
-        return None
+        return None, None
     h_img, w_img = img.shape[:2]
     pts = np.asarray(corners, dtype=np.float64).reshape(-1, 2)
     x1, y1 = float(pts[:, 0].min()), float(pts[:, 1].min())
@@ -357,17 +374,18 @@ def _write_nadir_crop(
     ix2 = min(w_img, int(math.ceil(x2 + pw)))
     iy2 = min(h_img, int(math.ceil(y2 + ph)))
     if ix2 <= ix1 or iy2 <= iy1:
-        return None
+        return None, None
     crop = img[iy1:iy2, ix1:ix2]
     ok, buf = cv2.imencode(".jpg", crop, [int(cv2.IMWRITE_JPEG_QUALITY), 90])
     if not ok:
-        return None
+        return None, None
     fname = f"{base_name}_{suffix}.jpg"
     target_path = (out_root / fname).resolve()
     if not target_path.is_relative_to(out_root):
         raise ValueError(f"Path Jail violation cho tệp crop: {target_path}")
     target_path.write_bytes(buf.tobytes())
-    return f"{url_prefix.rstrip('/')}/{safe_camp}/{fname}"
+    pct_box = _compute_normalized_pct_in_crop((x1, y1, x2, y2), (ix1, iy1, ix2, iy2))
+    return f"{url_prefix.rstrip('/')}/{safe_camp}/{fname}", pct_box
 
 
 def save_nadir_fault_crops(
@@ -400,12 +418,24 @@ def save_nadir_fault_crops(
         "pad_ratio": pad_ratio,
         "image_cache": image_cache,
     }
-    rgb_url = _write_nadir_crop(record.best_rgb_path, record.best_rgb_corners_px, "rgb", **crop_kwargs)
-    therm_url = _write_nadir_crop(record.best_thermal_path, record.best_thermal_corners_px, "thermal", **crop_kwargs)
+    rgb_url, _ = _write_nadir_crop(record.best_rgb_path, record.best_rgb_corners_px, "rgb", **crop_kwargs)
+    therm_url, therm_pct_box = _write_nadir_crop(record.best_thermal_path, record.best_thermal_corners_px, "thermal", **crop_kwargs)
     if rgb_url:
         record.crop_rgb_url = rgb_url
     if therm_url:
         record.crop_thermal_url = therm_url
+    if therm_pct_box is not None and isinstance(record.bbox_thermal_px, dict):
+        # Preserve original thermal pixel coords under raw_px while exposing clipped crop-relative %
+        raw_px = {
+            k: record.bbox_thermal_px[k]
+            for k in ("x", "y", "w", "h")
+            if k in record.bbox_thermal_px and not record.bbox_thermal_px.get("normalized_pct")
+        }
+        updated_bbox = dict(record.bbox_thermal_px)
+        if raw_px:
+            updated_bbox["raw_px"] = raw_px
+        updated_bbox.update(therm_pct_box)
+        record.bbox_thermal_px = updated_bbox
     return rgb_url, therm_url
 
 

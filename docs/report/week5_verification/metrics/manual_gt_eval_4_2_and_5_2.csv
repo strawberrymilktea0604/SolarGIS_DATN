@@ -1,0 +1,6 @@
+scenario_id,plant_code,n_points,median_2d_cm,p95_2d_cm,rmse_2d_cm,max_err_cm,mean_iou,exact_id_match_count,exact_id_top1_pct,auto_verified_count,auto_verified_exact_pct,pending_qc_count
+TN19_31M,TN19,3,16.63,44.82,30.43,47.95,0.576,3,100.0,0,,3
+TN19_42M,TN19,4,314.67,621.35,438.5,621.92,0.6922,2,50.0,4,50.0,0
+BIM2_30M,BIM2,12,10.84,108.89,56.21,182.14,0.7585,11,91.67,11,90.91,1
+TNDL_34M,TNDL,9,522.96,538.18,440.87,542.2,0.0372,0,0.0,0,,9
+TT12_39M,TT12,8,124.67,328.33,212.61,330.55,0.6957,4,50.0,5,80.0,3

@@ -972,6 +972,7 @@ def _evaluate_greedy_on_golden(
         "pending_qc_count": g_unmatched,
         "pending_qc_rate_pct": round(100.0 * g_unmatched / max(n_gold, 1), 2),
         "aliasing_rate_pct": round(100.0 * g_aliased / max(n_gold - g_unmatched, 1), 2),
+        "aliasing_rate_all_pct": round(100.0 * g_aliased / max(n_gold, 1), 2),
         "global_duplicate_conflict_rate_pct": round(100.0 * global_greedy_dups / max(global_greedy_total, 1), 3),
     }
 
@@ -1136,7 +1137,7 @@ def run_golden_audit_and_margin_ablation(
         {
             **greedy_summary,
             "aliasing_rate_auto_pct": greedy_summary["aliasing_rate_pct"],
-            "aliasing_rate_all_pct": greedy_summary["aliasing_rate_pct"],
+            "aliasing_rate_all_pct": greedy_summary["aliasing_rate_all_pct"],
             "errors_caught_by_qc": 0,
         },
         *margin_rows,

@@ -1,26 +1,28 @@
 {
   "step": "Week 5 Step 2 — MVT Protobuf Decode & Equivalence Audit (PostGIS vs Rust Axum)",
+  "git_commit_sha": "55be6bb",
   "historical_note_week4_3b": "Tại benchmark 4.3B ngày 10/12/2026 (week4_3b_comparison_benchmark.json), ô Z18 có axum=655551 B, fastapi_cached=655851 B, postgis_direct=640608 B (~2.3% lệch) do chênh thời điểm snapshot trạng thái lỗi (current_coa_class / current_health_status) và khác biệt thứ tự đóng gói protobuf. Audit trực tiếp hôm nay xác nhận tập mvt_id & thuộc tính.",
   "tiles": [
     {
       "tile_label": "Z18_TN19",
       "url": "http://127.0.0.1:8080/api/tiles/1/18/210335/122697.mvt",
-      "postgis_sql_ms": 700.99,
-      "axum_first_call_ms": 21.63,
-      "axum_warm_median_ms": 5.2,
-      "axum_warm_mean_ms": 7.68,
-      "etag": "\"mvt-128887d4c47e2f92-639704\"",
+      "postgis_sql_ms": 271.24,
+      "axum_first_call_ms": 123.89,
+      "axum_warm_median_ms": 4.37,
+      "axum_warm_mean_ms": 4.99,
+      "etag": "\"mvt-b1933f8016c26311-656788\"",
       "etag_304_status": 304,
       "equivalence": {
         "exact_bytes_equal": false,
-        "postgis_bytes": 658498,
-        "axum_bytes": 639704,
-        "byte_delta": -18794,
+        "postgis_bytes": 659266,
+        "axum_bytes": 656788,
+        "byte_delta": -2478,
         "postgis_feature_count": 8384,
         "axum_feature_count": 8384,
         "only_in_postgis_ids": 0,
         "only_in_axum_ids": 0,
         "property_mismatches": 0,
+        "geometry_mismatches": 0,
         "mismatch_examples": [],
         "layers_postgis": [
           "solar_modules_layer"
@@ -42,10 +44,10 @@
     {
       "tile_label": "Z19_TN19",
       "url": "http://127.0.0.1:8080/api/tiles/1/19/420670/245394.mvt",
-      "postgis_sql_ms": 80.48,
-      "axum_first_call_ms": 84.76,
-      "axum_warm_median_ms": 2.29,
-      "axum_warm_mean_ms": 2.29,
+      "postgis_sql_ms": 51.5,
+      "axum_first_call_ms": 55.32,
+      "axum_warm_median_ms": 2.06,
+      "axum_warm_mean_ms": 2.33,
       "etag": "\"mvt-b25e4993dcfc8546-171910\"",
       "etag_304_status": 304,
       "equivalence": {
@@ -58,6 +60,7 @@
         "only_in_postgis_ids": 0,
         "only_in_axum_ids": 0,
         "property_mismatches": 0,
+        "geometry_mismatches": 0,
         "mismatch_examples": [],
         "layers_postgis": [
           "solar_modules_layer"
