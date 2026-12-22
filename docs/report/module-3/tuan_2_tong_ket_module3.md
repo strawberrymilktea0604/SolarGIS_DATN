@@ -39,7 +39,7 @@ Trong Tuần 2 (`23/11/2026` – `29/11/2026`), Thành viên 3 đã hoàn thành
 - Nếu lập trình viên lười tạo khóa số nguyên mà ép MapLibre dùng cột chuỗi `"module_id"` làm ID bằng cấu hình `promoteId: "module_id"`, thì mỗi khi tải 1 ô bản đồ chứa hàng nghìn tấm pin, trình duyệt phải:
   1. Giải mã toàn bộ chuỗi văn bản `"tn19_block1_string4_00458"`.
   2. Băm (Hash) chuỗi văn bản đó và xây dựng một bảng ánh xạ chuỗi $\leftrightarrow$ đối tượng đồ họa trong bộ nhớ JavaScript.
-  3. Khi có 36.739 – 50.825 tấm pin trên màn hình, bảng ánh xạ chuỗi này làm tốn thêm hàng chục MB RAM trên trình duyệt và gây khựng khung hình (frame drop xuống `< 35 FPS`) khi cuộn bản đồ nhanh!
+  3. Khi có 36.739 – 50.825 tấm pin trên màn hình, bảng ánh xạ chuỗi này buộc JS Worker phải giữ thêm bảng băm ánh xạ chuỗi nghiệp vụ ↔ ID đồ họa nội bộ thay vì dùng trực tiếp số nguyên `uint64` theo chuẩn MVT. *(Lưu ý: phép đo thực tế bằng CDP ở bảng dưới cho thấy trên `TN19` `36.911` feature, cả hai chế độ đều giữ tốc độ `setFeatureState` rất nhanh và đạt `144,01–144,02 FPS` trên GPU tích hợp D3D11).*
 
 #### 2. Giải pháp chuẩn hóa của Module 3 trong Đồ án:
 1. **Tại tầng CSDL PostGIS (`01_schema.sql` & `03_mvt_funcs.sql`):**
@@ -48,7 +48,7 @@ Trong Tuần 2 (`23/11/2026` – `29/11/2026`), Thành viên 3 đã hoàn thành
    - Đồng thời trong câu `SELECT`, ta lấy kèm `m.mvt_id AS mvt_id_prop, m.module_id` để khi người dùng click chuột vào tấm pin, giao diện vẫn hiển thị được cả mã chữ `tn19_block1_string4_00458` lẫn mã số `mvt_id`.
 - **Tại tầng Frontend `Leptos WASM + MapLibre` (`crates/solar_frontend/js/maplibre_bridge.js`):**
    - Khai báo nguồn `solargis-mvt` **không cần `promoteId`**.
-   - **Kết quả đo thực tế trên trình duyệt Microsoft Edge (`MapLibre GL JS 4.7.1`, `SwiftShader WebGL`, `36.911` đa giác `TN19`, `120` lỗi thật — log tại [week2_mvt_id_vs_promoteid_benchmark.json](metrics/week2_mvt_id_vs_promoteid_benchmark.json)):** Cả hai chế độ đều gọi `setFeatureState` rất nhanh (`< 0,2 ms` API-only; `~35,5–35,8 ms` gồm 1 frame vẽ lại). Như vậy **không còn khẳng định `mvt_id` nhanh hơn `10×` ở bước `setFeatureState`**; lợi ích thực chất của `mvt_id` là tuân thủ trực tiếp đặc tả MVT `uint64` Feature ID và tránh phải cấu hình `promoteId` / giữ khóa chuỗi nghiệp vụ ở tầng tile WebWorker. *(Lưu ý: dưới SwiftShader không tăng tốc GPU, pan/zoom liên tục đạt `~24,9–25,8 FPS`; cần đo trên GPU phần cứng thật để xác nhận mốc `60 FPS`).*
+   - **Kết quả đo thực tế trên trình duyệt Microsoft Edge (`MapLibre GL JS 4.7.1`, `36.911` đa giác `TN19`, `120` lỗi thật — tách riêng 2 tệp log [SwiftShader CPU JSON](metrics/week2_mvt_id_vs_promoteid_benchmark.json) & [Hardware GPU D3D11 JSON](metrics/week2_mvt_id_vs_promoteid_benchmark_gpu.json)):** Cả hai chế độ đều gọi `setFeatureState` rất nhanh (`< 0,3 ms` API-only trên cả 2 môi trường). Như vậy **không còn khẳng định `mvt_id` nhanh hơn `10×` ở bước `setFeatureState`**; lợi ích thực chất của `mvt_id` là tuân thủ trực tiếp đặc tả MVT `uint64` Feature ID và tránh phải cấu hình `promoteId` / giữ khóa chuỗi nghiệp vụ ở tầng tile WebWorker. Dưới **GPU phần cứng thật (`Intel UHD Graphics D3D11`)**, pan/zoom liên tục 5s đạt **`144,01–144,02 FPS`** (vượt xa mục tiêu `60 FPS`, kịch trần màn hình `144 Hz`); riêng dưới trình giả lập phần mềm `SwiftShader CPU` đạt `~24,9–25,8 FPS`.
 
 | Tiêu chí đo thực tế trên `TN19` (`36.911` feature, `zoom = 16,5`, `Edge / MapLibre 4.7.1`) | `promoteId: "module_id"` (chuỗi) | Khóa nguyên `mvt_id` (không `promoteId`) |
 | :--- | :---: | :---: |

@@ -302,7 +302,8 @@ def _plot_ablation_subplot(
 ) -> None:
     for i, (m_id, m_label, color) in enumerate(methods):
         vals = [lookup[(m_id, a)][m_key] for a in alts]
-        bars = ax.bar(x + (i - 1) * width, vals, width, label=m_label, color=color, edgecolor="black", linewidth=0.5)
+        offset = (i - (len(methods) - 1) / 2.0) * width
+        bars = ax.bar(x + offset, vals, width, label=m_label, color=color, edgecolor="black", linewidth=0.5)
         for b, v in zip(bars, vals):
             fmt, y_off = _format_ablation_bar_label(m_key, v)
             ax.text(
@@ -311,8 +312,9 @@ def _plot_ablation_subplot(
                 fmt,
                 ha="center",
                 va="bottom",
-                fontsize=7.5,
+                fontsize=6.6,
                 fontweight="bold",
+                rotation=0 if len(methods) <= 3 else 45,
             )
     ax.set_xticks(x)
     ax.set_xticklabels(["31m", "35m", "42m", "Tổng 3 tầng"], fontsize=9.5, fontweight="bold")
@@ -324,22 +326,23 @@ def _plot_ablation_subplot(
 
 
 def render_ablation_chart(ablation_rows: List[Dict[str, Any]], out_path: Path) -> None:
-    """Biểu đồ so sánh 3 phương pháp (M1 Fixed+NoDewarp vs M3 Fixed+Dewarp vs M4 MultiAlt+Dewarp)."""
+    """Biểu đồ so sánh 4 phương pháp (M1, M3, M3b Multi-Alt Static β=0, M4 Multi-Alt + β)."""
     alts = ["31M", "35M", "42M", "ALL"]
     methods = [
         ("M1_FixedH_NoDewarp", "M1: Fixed H (Chưa khử méo)", "#dc2626"),
         ("M3_FixedH_Dewarp_PK", "M3: Fixed H + Dewarp (P=K)", "#f59e0b"),
-        ("M4_MultiAltH_Dewarp_PK", "M4: Multi-Alt H (31/35/42m) + Dewarp (P=K)", "#16a34a"),
+        ("M3b_MultiAltH_Static_NoBeta", "M3b: Multi-Alt H (β=0) + Dewarp", "#3b82f6"),
+        ("M4_MultiAltH_Dewarp_PK", "M4: Multi-Alt H + β + Dewarp", "#16a34a"),
     ]
     lookup = {(r["method"], r["altitude_band"]): r for r in ablation_rows}
 
-    fig, axes = plt.subplots(1, 3, figsize=(16.5, 5.2), dpi=180)
+    fig, axes = plt.subplots(1, 3, figsize=(18.5, 5.6), dpi=180)
     x = np.arange(len(alts))
-    width = 0.25
+    width = 0.20
 
     metrics_cfg = [
-        ("match_rate_pct", "Tỷ lệ Ghép cặp Đúng (Skew-IoU >= 0.50)", "Match Rate (%)", (0, 108)),
-        ("mean_skew_iou", "Chỉ số Chồng lấn Xoay Trung bình (Mean Skew-IoU)", "Mean Skew-IoU", (0, 1.05)),
+        ("match_rate_pct", "Tỷ lệ Ghép cặp Đúng (Skew-IoU >= 0.50)", "Match Rate (%)", (0, 112)),
+        ("mean_skew_iou", "Chỉ số Chồng lấn Xoay Trung bình (Mean Skew-IoU)", "Mean Skew-IoU", (0, 1.08)),
         ("centroid_err_rmse_cm", "Sai số Tâm Chiếu (Centroid RMSE, cm)", "RMSE (cm)", None),
     ]
 
@@ -347,12 +350,12 @@ def render_ablation_chart(ablation_rows: List[Dict[str, Any]], out_path: Path) -
         _plot_ablation_subplot(ax, x, width, alts, methods, lookup, m_key, title, ylabel, ylim)
 
     handles, labels = axes[0].get_legend_handles_labels()
-    fig.legend(handles, labels, loc="upper center", bbox_to_anchor=(0.5, 1.01), ncol=3, frameon=True, fontsize=9.5)
+    fig.legend(handles, labels, loc="upper center", bbox_to_anchor=(0.5, 1.02), ncol=4, frameon=True, fontsize=9.2)
     fig.suptitle(
         "Khảo sát Định lượng Ghép cặp Nội tại RGB–Nhiệt (Tập Test Cách ly 15m — Thuận Nam 19)",
         fontsize=12.5,
         fontweight="bold",
-        y=1.07,
+        y=1.08,
     )
     plt.tight_layout()
     fig.savefig(out_path, bbox_inches="tight", dpi=180)
@@ -517,6 +520,9 @@ def _calibrate_tn19_profiles(
             n_iterations=4,
             ransac_reproj_threshold_px=8.0,
             fit_motion_beta=True,
+            # Giữ 8-DoF cho ZH20T (tầng 42M có 60 inliers trong JSON đã khóa);
+            # riêng M2EA (BIM2, 57 inliers) giữ mặc định 80 để tránh méo keystone.
+            affine_inlier_threshold=50,
         )
         profiles[alt] = prof
         print(
@@ -584,6 +590,18 @@ def _align_ablation_item(
             h_override=h_fixed,
             options=FaultAlignmentOptions(dewarp_applied_in_camera=False, dewarp_params=SYNTHETIC_DEWARP_PARAMS),
         )
+    if m_id == "M3b_MultiAltH_Static_NoBeta":
+        return aligner.align_faults_to_rgb_panels(
+            t_boxes,
+            t_classes,
+            [1.0] * len(t_boxes),
+            r_dist,
+            r_confs,
+            altitude_band=alt,
+            recorded_agl_m=item["recorded_agl_m"],
+            d_along_m=0.0,
+            options=FaultAlignmentOptions(dewarp_applied_in_camera=False, dewarp_params=SYNTHETIC_DEWARP_PARAMS),
+        )
     return aligner.align_faults_to_rgb_panels(
         t_boxes,
         t_classes,
@@ -610,6 +628,7 @@ def _run_ablation_suite(
         "M1_FixedH_NoDewarp",
         "M2_FixedH_Dewarp_NoPK",
         "M3_FixedH_Dewarp_PK",
+        "M3b_MultiAltH_Static_NoBeta",
         "M4_MultiAltH_Dewarp_PK",
     ]
     for m_id in method_ids:
@@ -753,6 +772,7 @@ def main() -> None:
     m1_all = lookup[("M1_FixedH_NoDewarp", "ALL")]
     m2_all = lookup[("M2_FixedH_Dewarp_NoPK", "ALL")]
     m3_all = lookup[("M3_FixedH_Dewarp_PK", "ALL")]
+    m3b_all = lookup[("M3b_MultiAltH_Static_NoBeta", "ALL")]
     m4_all = lookup[("M4_MultiAltH_Dewarp_PK", "ALL")]
 
     reloaded = DualSensorAligner.from_json(artifact_json)
@@ -787,6 +807,7 @@ def main() -> None:
             "M1_FixedH_NoDewarp": m1_all,
             "M2_FixedH_Dewarp_NoPK": m2_all,
             "M3_FixedH_Dewarp_PK": m3_all,
+            "M3b_MultiAltH_Static_NoBeta": m3b_all,
             "M4_MultiAltH_Dewarp_PK": m4_all,
             "E2E_AI2B_to_AI2A_MultiAltH": e2e_ai2b_rows[-1],
         },

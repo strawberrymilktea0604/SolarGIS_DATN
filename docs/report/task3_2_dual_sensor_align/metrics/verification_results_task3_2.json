@@ -58,6 +58,21 @@
       "centroid_err_rmse_cm": 60.1,
       "mean_dist_to_center_px": 574.4
     },
+    "M3b_MultiAltH_Static_NoBeta": {
+      "method": "M3b_MultiAltH_Static_NoBeta",
+      "altitude_band": "ALL",
+      "n_faults": 265,
+      "n_matched": 120,
+      "match_rate_pct": 45.28,
+      "mean_skew_iou": 0.4937,
+      "median_skew_iou": 0.4665,
+      "centroid_err_mean_px": 46.91,
+      "centroid_err_rmse_px": 55.32,
+      "centroid_err_p95_px": 91.1,
+      "centroid_err_mean_cm": 53.76,
+      "centroid_err_rmse_cm": 61.92,
+      "mean_dist_to_center_px": 578.8
+    },
     "M4_MultiAltH_Dewarp_PK": {
       "method": "M4_MultiAltH_Dewarp_PK",
       "altitude_band": "ALL",

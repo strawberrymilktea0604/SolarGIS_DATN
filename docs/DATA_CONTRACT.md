@@ -142,7 +142,7 @@ class ModuleCandidate:
 @dataclass(frozen=True)
 class BoundaryLandmark:
     landmark_id: str
-    landmark_type: Literal["TABLE_CORNER", "AISLE_GAP_EDGE", "BLOCK_BOUNDARY"]
+    landmark_type: Literal["TABLE_CORNER", "AISLE_GAP_EDGE", "BLOCK_BOUNDARY"]  # Thực tế index.py hiện sinh TABLE_CORNER & AISLE_GAP_EDGE (BLOCK_BOUNDARY dự phòng)
     block_code: str
     string_code: str
     pin_index_anchor: int        # Cột pin sát biên dùng để khóa cứng chỉ số cột tuyệt đối
