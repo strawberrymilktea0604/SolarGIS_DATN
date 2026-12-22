@@ -32,7 +32,7 @@
      2. $\text{centroid\_error\_cm} < 52,4\text{ cm}$;
      3. $\text{hungarian\_margin} = C_{2\text{nd}} - C_{1\text{st}} \ge 0,15$;
      4. Khung ảnh vượt cổng `Aisle-Intrusion Rate ≤ 8%` và không bị cờ RTH `PENDING_QC` từ Đầu việc 4.2, đồng thời bức xạ $G_{\text{POA}} \ge 600\text{ W/m}^2$;
-     5. Quỹ đạo lỗi vật lý nhìn thấy trên $\ge 2$ khung liên tiếp đồng thuận về cùng 1 `module_id` ở chế độ bay tiêu chuẩn (cấu hình mặc định trong code `min_observations_for_auto_verify = 1` cho phép linh hoạt với dải ngắn/biên; nếu xảy ra xung đột `CROSS_FRAME_ID_CONFLICT` $\rightarrow$ gộp về mã thắng đa số và ép `PENDING_QC`). *(Lưu ý đọc đúng mẫu số: `81,48%` là độ chính xác trên nhóm `AUTO_VERIFIED` (`22/27`), `13/40` chuyển `PENDING_QC`, còn Top-1 tổng thể trên toàn bộ `N = 40` là `60%`; ở phần `5.2B`, CSV đo trực tiếp trên `ONNX CPU FP32/INT8`, còn mốc `~12,6 ms/cặp` GPU là ước lượng cộng lý thuyết từ PyTorch L4).*
+     5. Quỹ đạo lỗi vật lý nhìn thấy trên $\ge 2$ khung liên tiếp đồng thuận về cùng 1 `module_id` (quy ước thống nhất: mặc định vận hành đặt **`MIN_OBS_AUTO_VERIFY=1`** để giữ tải duyệt O&M hợp lý trên dải ngắn/biên, còn **`MIN_OBS_AUTO_VERIFY=2`** là chế độ siết chặt tùy chọn qua biến môi trường — đổi `1 → 2` làm `AUTO` giảm `94 → 61` trên TN19, `6 → 3` trên BIM2, `4 → 4` trên TNDL; nếu xảy ra xung đột `CROSS_FRAME_ID_CONFLICT` $\rightarrow$ gộp về mã thắng đa số và ép `PENDING_QC`). *(Lưu ý đọc đúng mẫu số: `81,48%` là độ chính xác trên nhóm `AUTO_VERIFIED` (`22/27`), `13/40` chuyển `PENDING_QC`, còn Top-1 tổng thể trên toàn bộ `N = 40` là `60%`; ở phần `5.2B`, CSV đo trực tiếp trên `ONNX CPU FP32/INT8`, còn mốc `~12,6 ms/cặp` GPU là ước lượng cộng lý thuyết từ PyTorch L4).*
 3. **Bước 3 — Hợp nhất Khử Trùng lặp Đa Góc nhìn (`multiview_agg.py`) & Trigger PostGIS An toàn Thời gian:**
    - Gom nhóm toàn bộ quan sát theo khóa duy nhất `UNIQUE (campaign_id, module_id, fault_class)`:
      - Chọn bức ảnh **gần tâm quang học nadir nhất** (`MIN(dist_to_image_center_px)`) làm `best_image_pair_id` và ảnh cắt minh chứng RGB/Nhiệt.
@@ -122,7 +122,7 @@ Toàn bộ **6/6 bất biến** đã vượt qua kiểm thử trực tiếp trê
 
 ### 5.1. Nén & Tăng tốc `ONNX Runtime` trên CPU Laptop Trạm Mặt đất (`Intel Core i5-11400H`, không GPU)
 
-| Mô hình | Định dạng | Dung lượng (MB) | Độ trễ CPU (ms/ảnh) | Tốc độ (FPS) | Tăng tốc vs PyTorch | `mAP@50` mẫu Valid (%) | $\Delta\text{mAP@50}$ (%) |
+| Mô hình | Định dạng | Dung lượng (MiB) | Độ trễ CPU (ms/ảnh) | Tốc độ (FPS) | Tăng tốc vs PyTorch | `mAP@50` mẫu Valid (%) | $\Delta\text{mAP@50}$ (%) |
 | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
 | **AI 2A RGB OBB** (`1024×1024`) | `PyTorch FP32` (`.pt`) | 18,91 | 847,85 | 1,18 | 1,00× | 77,22% | +0,00% |
 | **AI 2A RGB OBB** (`1024×1024`) | **`ONNX Runtime FP32`** | 37,11 | **705,02** | **1,42** | **1,20×** | **77,22%** | **+0,00%** |
@@ -151,7 +151,7 @@ Toàn bộ **6/6 bất biến** đã vượt qua kiểm thử trực tiếp trê
 | **`16-bit libdirp Dynamic Ironbow` (`p_low=35%`, dải 12–32°C)** | 14,84% | **30,67%** | 20,00% | 13,68% | **`23 / 132 / 52`** | **+11,20% (`5,52×`)** |
 | **Hybrid (`8-bit AGC + 16-bit Dynamic Ironbow`)** | 16,98% | 24,00% | 19,89% | 11,97% | `18 / 88 / 57` | +9,49% (`4,83×`) |
 
-> **Kết luận học thuật cho Chương 5 & Chương 7:** Chỉ bằng tái tạo ảnh `Ironbow` động từ ma trận nhiệt độ bức xạ 16-bit của `DJI Thermal SDK (dirp)` (không cần huấn luyện lại mô hình `AI 2B`), `Recall` trên tập điện mặt trời nổi `HardAGC_39M_TT12` tăng vọt **6,0×–7,7×** (`4,00%` $\rightarrow$ `24,00%–30,67%`) và `mAP@50` tăng **5,61×** (`2,48%` $\rightarrow$ `13,91%`). Tuy nhiên, do phân bố phổ màu `COLORMAP_INFERNO` vẫn còn độ lệch miền (domain shift) so với ảnh Ironbow gốc lúc huấn luyện và độ cao `39m` vi phạm ngưỡng $5 \times 5\text{ px/cell}$ của IEC TS 62446-3, việc fine-tune `AI 2B` trực tiếp trên tensor nhiệt độ 16-bit chuẩn hóa $\Delta T$ là hướng phát triển trọng tâm ở Chương 7.
+> **Kết luận học thuật cho Chương 5 & Chương 7:** Chỉ bằng tái tạo ảnh `Ironbow` động từ ma trận nhiệt độ bức xạ 16-bit của `DJI Thermal SDK (dirp)` (không cần huấn luyện lại mô hình `AI 2B`), `Recall` trên tập khó bão hòa AGC `HardAGC_39M_TT12` tăng vọt **6,0×–7,7×** (`4,00%` $\rightarrow$ `24,00%–30,67%`) và `mAP@50` tăng **5,61×** (`2,48%` $\rightarrow$ `13,91%`), **đồng thời lưu ý đây là cải thiện trên tập khó cụ thể đi kèm Precision còn thấp (`14,84%–18,00%`) và FP cao (`82–132`)** chứ không phải cải thiện tổng quát cho mọi điều kiện bay. Do phân bố phổ màu `COLORMAP_INFERNO` vẫn còn độ lệch miền (domain shift) so với ảnh Ironbow gốc lúc huấn luyện và độ cao `39m` vi phạm ngưỡng $5 \times 5\text{ px/cell}$ của IEC TS 62446-3, việc fine-tune `AI 2B` trực tiếp trên tensor nhiệt độ 16-bit chuẩn hóa $\Delta T$ là hướng phát triển trọng tâm ở Chương 7.
 
 ---
 

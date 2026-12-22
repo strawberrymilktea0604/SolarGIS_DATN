@@ -13,6 +13,7 @@ import json
 import os
 import shutil
 import statistics
+import struct
 import subprocess
 import time
 from pathlib import Path
@@ -82,33 +83,34 @@ def _skip_field(buf: bytes, pos: int, wire_type: int) -> int:
     raise ValueError(f"Unsupported protobuf wire type: {wire_type}")
 
 
+def _decode_mvt_value_field(buf: bytes, pos: int, field_num: int, wire_type: int) -> Tuple[bool, Any, int]:
+    if field_num == 1 and wire_type == 2:
+        ln, pos = _read_varint(buf, pos)
+        return True, buf[pos : pos + ln].decode("utf-8", errors="replace"), pos + ln
+    if field_num == 2 and wire_type == 5:
+        return True, struct.unpack("<f", buf[pos : pos + 4])[0], pos + 4
+    if field_num == 3 and wire_type == 1:
+        return True, struct.unpack("<d", buf[pos : pos + 8])[0], pos + 8
+    if field_num in (4, 5) and wire_type == 0:
+        v, pos = _read_varint(buf, pos)
+        return True, v, pos
+    if field_num == 6 and wire_type == 0:
+        v, pos = _read_varint(buf, pos)
+        return True, (v >> 1) ^ -(v & 1), pos
+    if field_num == 7 and wire_type == 0:
+        v, pos = _read_varint(buf, pos)
+        return True, bool(v), pos
+    return False, None, _skip_field(buf, pos, wire_type)
+
+
 def _decode_mvt_value(buf: bytes) -> Any:
     pos = 0
     end = len(buf)
     while pos < end:
         tag, pos = _read_varint(buf, pos)
-        field_num, wire_type = tag >> 3, tag & 7
-        if field_num == 1 and wire_type == 2:
-            ln, pos = _read_varint(buf, pos)
-            return buf[pos : pos + ln].decode("utf-8", errors="replace")
-        if field_num == 2 and wire_type == 5:
-            import struct
-
-            return struct.unpack("<f", buf[pos : pos + 4])[0]
-        if field_num == 3 and wire_type == 1:
-            import struct
-
-            return struct.unpack("<d", buf[pos : pos + 8])[0]
-        if field_num in (4, 5) and wire_type == 0:
-            v, pos = _read_varint(buf, pos)
-            return v
-        if field_num == 6 and wire_type == 0:
-            v, pos = _read_varint(buf, pos)
-            return (v >> 1) ^ -(v & 1)
-        if field_num == 7 and wire_type == 0:
-            v, pos = _read_varint(buf, pos)
-            return bool(v)
-        pos = _skip_field(buf, pos, wire_type)
+        found, value, pos = _decode_mvt_value_field(buf, pos, tag >> 3, tag & 7)
+        if found:
+            return value
     return None
 
 
@@ -164,6 +166,31 @@ def decode_mvt_layers(data: bytes) -> Dict[str, Dict[int, Dict[str, Any]]]:
     return layers
 
 
+def _read_length_delimited(buf: bytes, pos: int) -> Tuple[bytes, int]:
+    ln, pos = _read_varint(buf, pos)
+    return buf[pos : pos + ln], pos + ln
+
+
+def _build_feature_map(
+    raw_features: List[Tuple[int, List[int], int, Tuple[int, ...]]],
+    keys: List[str],
+    values: List[Any],
+) -> Dict[int, Dict[str, Any]]:
+    feat_map: Dict[int, Dict[str, Any]] = {}
+    for fid, tags, geom_type, geometry in raw_features:
+        props: Dict[str, Any] = {
+            keys[tags[i]]: values[tags[i + 1]]
+            for i in range(0, len(tags) - 1, 2)
+            if tags[i] < len(keys) and tags[i + 1] < len(values)
+        }
+        feat_map[fid] = {
+            "props": props,
+            "geom_type": geom_type,
+            "geometry": geometry,
+        }
+    return feat_map
+
+
 def _decode_single_layer(buf: bytes) -> Tuple[str, Dict[int, Dict[str, Any]]]:
     pos = 0
     end = len(buf)
@@ -174,38 +201,20 @@ def _decode_single_layer(buf: bytes) -> Tuple[str, Dict[int, Dict[str, Any]]]:
     while pos < end:
         tag, pos = _read_varint(buf, pos)
         field_num, wire_type = tag >> 3, tag & 7
-        if field_num == 1 and wire_type == 2:
-            ln, pos = _read_varint(buf, pos)
-            layer_name = buf[pos : pos + ln].decode("utf-8", errors="replace")
-            pos += ln
-        elif field_num == 2 and wire_type == 2:
-            ln, pos = _read_varint(buf, pos)
-            raw_features.append(_decode_mvt_feature(buf[pos : pos + ln]))
-            pos += ln
-        elif field_num == 3 and wire_type == 2:
-            ln, pos = _read_varint(buf, pos)
-            keys.append(buf[pos : pos + ln].decode("utf-8", errors="replace"))
-            pos += ln
-        elif field_num == 4 and wire_type == 2:
-            ln, pos = _read_varint(buf, pos)
-            values.append(_decode_mvt_value(buf[pos : pos + ln]))
-            pos += ln
-        else:
+        if wire_type != 2 or field_num not in (1, 2, 3, 4):
             pos = _skip_field(buf, pos, wire_type)
+            continue
+        payload, pos = _read_length_delimited(buf, pos)
+        if field_num == 1:
+            layer_name = payload.decode("utf-8", errors="replace")
+        elif field_num == 2:
+            raw_features.append(_decode_mvt_feature(payload))
+        elif field_num == 3:
+            keys.append(payload.decode("utf-8", errors="replace"))
+        else:
+            values.append(_decode_mvt_value(payload))
 
-    feat_map: Dict[int, Dict[str, Any]] = {}
-    for fid, tags, geom_type, geometry in raw_features:
-        props: Dict[str, Any] = {}
-        for i in range(0, len(tags) - 1, 2):
-            k_idx, v_idx = tags[i], tags[i + 1]
-            if k_idx < len(keys) and v_idx < len(values):
-                props[keys[k_idx]] = values[v_idx]
-        feat_map[fid] = {
-            "props": props,
-            "geom_type": geom_type,
-            "geometry": geometry,
-        }
-    return layer_name, feat_map
+    return layer_name, _build_feature_map(raw_features, keys, values)
 
 
 def _compare_tile_payloads(pg_bytes: bytes, axum_bytes: bytes) -> Dict[str, Any]:

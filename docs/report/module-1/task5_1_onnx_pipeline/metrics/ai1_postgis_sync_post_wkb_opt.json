@@ -1,0 +1,13 @@
+{
+  "note": "Post-WKB-optimization PostGIS sync timings referenced in task5_1 README Table 4 (historical pre-optimization values remain preserved in ai1_onnx_autocomplete_summary.json).",
+  "optimization": "Decode WKB once into temp table before ST_DWithin(..., 0.524) checks in postgis_sync.py",
+  "plants": [
+    { "plant_code": "TN19", "postgis_sync_ms": 2801.4 },
+    { "plant_code": "BIM2", "postgis_sync_ms": 1771.3 },
+    { "plant_code": "TNDL", "postgis_sync_ms": 3998.5 },
+    { "plant_code": "TT12", "postgis_sync_ms": 2860.4 }
+  ],
+  "total_postgis_sync_ms": 11431.6,
+  "previous_total_postgis_sync_ms": 61784.43,
+  "speedup_x": 5.4
+}

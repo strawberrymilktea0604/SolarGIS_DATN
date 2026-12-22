@@ -59,7 +59,7 @@ Khi người dùng chuyển từ đợt bay mới nhất (ví dụ tháng 10) sa
      - Khi `is_latest == false` (đợt lịch sử): **`['coalesce', ['feature-state', 'coa_class'], 1]`** — cắt đứt hoàn toàn đường đọc `['get', 'current_coa_class']` từ MVT, đảm bảo 100% tấm khỏe ở đợt lịch sử mang giá trị `1` (`CoA 1`) cả ở lớp nền `modules-coa-fill`, lớp viền `modules-outline`, lẫn lớp `modules-coa3-heatmap` (`syncHeatmapLayer` dùng `['in', ['id'], ['literal', faultHeatmapIds]]`).
 3. **Lớp 3 — Backend & PostGIS (`get_campaign_fault_states` + `DISTINCT ON`):**
    - API `GET /api/campaigns/{campaign_id}/fault_states` tính tường minh cờ `is_latest`, loại bỏ `qc_status = 'QC_REJECTED'`, và dùng `DISTINCT ON (m.mvt_id)` sắp theo `iec_coa_class DESC`, thứ tự mức độ nặng `fault_class` (`ModuleOpenCircuit > Bypass > MultiHotSpot > SingleHotSpot`), `temp_delta_measured_c DESC` để 1 tấm mắc đa lỗi không bao giờ bị ghi đè màu thấp hơn.
-   - Ở phía Frontend (`fetch_plant_campaigns_and_blocks` trong [solar_frontend/src/main.rs](../../../modules/module3_digital_twin_app/crates/solar_frontend/src/main.rs#L247-L257)), ngay khi mở trang ở chế độ mặc định (`selected_campaign_id == None`), hệ thống tự động nạp đầy đủ `fault_states` của đợt bay mới nhất vào `fault_cache` trước khi ghép các gói SSE lẻ qua `upsert_single_module_state`, tránh lỗi bộ lọc bỏ sót tấm pin lỗi cũ.
+   - Ở phía Frontend (`fetch_plant_campaigns_and_blocks` trong [solar_frontend/src/main.rs](../../../modules/module3_digital_twin_app/crates/solar_frontend/src/main.rs#L346-L376)), ngay khi mở trang ở chế độ mặc định (`selected_campaign_id == None`), hệ thống tự động nạp đầy đủ `fault_states` của đợt bay mới nhất vào `fault_cache` trước khi ghép các gói SSE lẻ qua `upsert_single_module_state`, tránh lỗi bộ lọc bỏ sót tấm pin lỗi cũ.
 
 ### 3.3. Bộ lọc Tuyến tính WASM Linear Memory (`filter_modules_on_webgl`)
 Theo [MapLibre GL JS Issue #6213](https://github.com/maplibre/maplibre-gl-js/issues/6213), `map.setFilter(...)` không hỗ trợ biểu thức `['feature-state', ...]`. Để khắc phục dứt điểm trên kiến trúc WebAssembly:
@@ -86,6 +86,13 @@ Trích từ [week4_upload_and_history_benchmark.json](metrics/week4_upload_and_h
 | **1. Cô lập thứ tự thời gian Trigger PostGIS (`MAX(flight_date)`)** | Tạo đợt `T2` (`2027-01-15`, `5` module `CoA 3`) **trước**, sau đó chèn ngược đợt cũ `T1` (`2026-04-15`, `5` module khác `CoA 2`) | - `T1` bị chặn không ghi đè `solar_modules` (`t1_blocked_from_overwriting_master = true`)<br>- `T2` giữ nguyên trạng thái `CoA 3` trên bảng gốc | **ĐẠT `100%`** |
 | **2. Chuyển đổi lịch sử không Ghost State trên `/fault_states`** | Gọi `GET /api/campaigns/{id}/fault_states` cho `T1` và `T2` | - `t1_is_latest_flag = false`, `t2_is_latest_flag = true`<br>- Thời gian truy vấn: **`29,91 ms`**<br>- Tập `mvt_id` của `T1` và `T2` hoàn toàn rời nhau (`t1_t2_mvt_ids_disjoint = true`, **`0%` Ghost State**) | **ĐẠT `100%`** |
 | **3. Hoàn trả trạng thái `CoA 1` khi xóa bản ghi kiểm tra** | Xóa các bản ghi lỗi trong `module_inspection_logs` rồi xóa đợt bay test | `after_delete_trigger_restored_coa1 = true` (`solar_modules` tự trả về `NORMAL` / `CoA 1`) | **ĐẠT `100%`** |
+
+### 4.1B. Kết quả Kiểm chứng Trình duyệt Thật Tuần 5 (`http://localhost`, `1440×900`, commit `55be6bb`)
+Trích từ [step4_ui53_browser_verification.json](../week5_verification/metrics/step4_ui53_browser_verification.json):
+- **Tải trang & ổn định:** `TN19 · 36.739 tấm`, `DB 0,6 ms`, `SSE Live`, **`0` lỗi console JS**.
+- **Chuyển đợt bay (tách rõ 2 chỉ số):** HTTP `/fault_states` **`49 ms` / `40 ms`**; **lát đồng bộ WebGL = `1,20 ms` (`< 16 ms`)**; **tổng thời gian cập nhật UI = `83 ms` / `102 ms`**; hiện nhãn `LỊCH SỬ · Ghost-Free`, **`0` Ghost State**.
+- **Bộ lọc tuyến tính WASM:** `CoA 3 (9 tấm)` **`2,0 ms`**, `CoA 2 (106 tấm)` **`0,0 ms`**, `Tất cả CoA 1–3` **`0,0 ms`**.
+- **Ghi nhận ảnh crop:** Các campaign cũ đã seed sẵn trả `HTTP 404` do tệp ảnh không còn trên đĩa, trong khi lô lỗi mới sinh ở Bước 3 trả `4/4 HTTP 200`.
 
 ### 4.2. Ghi nhận Edge Case để chuyển sang Gia cố Đầu việc 6.0 (Tuần 6)
 Trong quá trình kiểm thử xóa chiến dịch ở cuối Tuần 5, nhóm phát hiện một điểm biên quan trọng tại tầng PostgreSQL:
