@@ -1,0 +1,31 @@
+{
+  "step": "Week 5 Step 5b — MIN_OBS_AUTO_VERIFY=1 vs 2 impact on real stride=1 campaigns in PostGIS",
+  "source_table": "module_inspection_logs (M2 REAL_AI E2E * stride=1)",
+  "note": "Exact counterfactual query of existing stride=1 REAL_AI campaigns showing AUTO_VERIFIED coverage vs PENDING_QC review load when enforcing min_observations_for_auto_verify=2.",
+  "campaigns": [
+    {
+      "campaign_name": "M2 REAL_AI E2E (BIM2 stride=1)",
+      "total_logs": 12,
+      "avg_obs": 2.42,
+      "min_obs_1": { "auto_verified": 6, "pending_qc": 6, "auto_coverage_pct": 50.0 },
+      "min_obs_2": { "auto_verified": 3, "pending_qc": 9, "auto_coverage_pct": 25.0 },
+      "moved_to_pending_by_min2": 3
+    },
+    {
+      "campaign_name": "M2 REAL_AI E2E (TN19 stride=1)",
+      "total_logs": 118,
+      "avg_obs": 1.97,
+      "min_obs_1": { "auto_verified": 94, "pending_qc": 24, "auto_coverage_pct": 79.66 },
+      "min_obs_2": { "auto_verified": 61, "pending_qc": 57, "auto_coverage_pct": 51.69 },
+      "moved_to_pending_by_min2": 33
+    },
+    {
+      "campaign_name": "M2 REAL_AI E2E (TNDL stride=1)",
+      "total_logs": 5,
+      "avg_obs": 2.0,
+      "min_obs_1": { "auto_verified": 4, "pending_qc": 1, "auto_coverage_pct": 80.0 },
+      "min_obs_2": { "auto_verified": 4, "pending_qc": 1, "auto_coverage_pct": 80.0 },
+      "moved_to_pending_by_min2": 0
+    }
+  ]
+}

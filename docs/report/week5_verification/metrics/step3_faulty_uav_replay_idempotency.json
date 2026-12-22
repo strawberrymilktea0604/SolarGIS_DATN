@@ -1,0 +1,507 @@
+{
+  "step": "Week 5 Step 3 (Faulty Pairs) — Real DJI UAV Upload & ON CONFLICT DO UPDATE Idempotency",
+  "git_commit_sha": "55be6bb",
+  "campaign_id": "5703d3e5-9523-4155-87c7-8dcb5763ec43",
+  "kept_for_ui_demo": true,
+  "selected_sequences": [
+    "0315",
+    "0316",
+    "0317",
+    "0318",
+    "0319"
+  ],
+  "selected_files": [
+    [
+      "DJI_20260411083858_0315_W.JPG",
+      "DJI_20260411083858_0315_T.JPG"
+    ],
+    [
+      "DJI_20260411083900_0316_W.JPG",
+      "DJI_20260411083900_0316_T.JPG"
+    ],
+    [
+      "DJI_20260411083902_0317_W.JPG",
+      "DJI_20260411083902_0317_T.JPG"
+    ],
+    [
+      "DJI_20260411083904_0318_W.JPG",
+      "DJI_20260411083904_0318_T.JPG"
+    ],
+    [
+      "DJI_20260411083906_0319_W.JPG",
+      "DJI_20260411083906_0319_T.JPG"
+    ]
+  ],
+  "total_payload_mb_decimal": 57.67,
+  "upload_http_ms": 597.3,
+  "first_worker_run": {
+    "status": "COMPLETED",
+    "inspection_logs_count": 37,
+    "observation_count_sum": 43,
+    "observation_count_max": 2,
+    "samples": [
+      {
+        "log_id": "0121a3c7-b1c0-465d-a8e2-aed4c2b909c2",
+        "module_id": "tn19_block2_string6_06179",
+        "fault_class": "MultiHotSpot",
+        "iec_coa_class": 2,
+        "observation_count": 1,
+        "bbox_thermal_px": {
+          "h": 58.54,
+          "w": 57.93,
+          "x": 21.1,
+          "y": 20.5,
+          "raw_px": {
+            "h": 69.66,
+            "w": 35.34,
+            "x": 83.87,
+            "y": 47.39
+          },
+          "corners": [
+            [
+              83.87,
+              117.0
+            ],
+            [
+              119.09,
+              117.06
+            ],
+            [
+              119.21,
+              47.45
+            ],
+            [
+              83.99,
+              47.39
+            ]
+          ],
+          "angle_deg": 0.1,
+          "normalized_pct": true
+        },
+        "crop_thermal_url": "/data/crops/5703d3e5-9523-4155-87c7-8dcb5763ec43/tn19_block2_string6_06179_MultiHotSpot_thermal.jpg",
+        "crop_rgb_url": "/data/crops/5703d3e5-9523-4155-87c7-8dcb5763ec43/tn19_block2_string6_06179_MultiHotSpot_rgb.jpg",
+        "qc_status": "PENDING_QC"
+      },
+      {
+        "log_id": "0aa8b02a-f2de-4f30-b996-c48b7c013d94",
+        "module_id": "tn19_block2_string6_06175",
+        "fault_class": "SingleHotSpot",
+        "iec_coa_class": 2,
+        "observation_count": 1,
+        "bbox_thermal_px": {
+          "h": 58.44,
+          "w": 57.68,
+          "x": 20.63,
+          "y": 21.09,
+          "raw_px": {
+            "h": 71.3,
+            "w": 36.34,
+            "x": 87.0,
+            "y": 334.73
+          },
+          "corners": [
+            [
+              87.69,
+              406.03
+            ],
+            [
+              123.33,
+              405.69
+            ],
+            [
+              122.64,
+              334.73
+            ],
+            [
+              87.0,
+              335.08
+            ]
+          ],
+          "angle_deg": -0.56,
+          "normalized_pct": true
+        },
+        "crop_thermal_url": "/data/crops/5703d3e5-9523-4155-87c7-8dcb5763ec43/tn19_block2_string6_06175_SingleHotSpot_thermal.jpg",
+        "crop_rgb_url": "/data/crops/5703d3e5-9523-4155-87c7-8dcb5763ec43/tn19_block2_string6_06175_SingleHotSpot_rgb.jpg",
+        "qc_status": "PENDING_QC"
+      },
+      {
+        "log_id": "0bd9dffd-33c7-46af-8a99-e6171dbc5bda",
+        "module_id": "tn19_block2_string6_06358",
+        "fault_class": "SingleHotSpot",
+        "iec_coa_class": 2,
+        "observation_count": 1,
+        "bbox_thermal_px": {
+          "h": 58.35,
+          "w": 58.28,
+          "x": 20.8,
+          "y": 21.03,
+          "raw_px": {
+            "h": 70.61,
+            "w": 35.55,
+            "x": 160.69,
+            "y": 115.44
+          },
+          "corners": [
+            [
+              160.95,
+              186.05
+            ],
+            [
+              196.24,
+              185.92
+            ],
+            [
+              195.98,
+              115.44
+            ],
+            [
+              160.69,
+              115.57
+            ]
+          ],
+          "angle_deg": -0.21,
+          "normalized_pct": true
+        },
+        "crop_thermal_url": "/data/crops/5703d3e5-9523-4155-87c7-8dcb5763ec43/tn19_block2_string6_06358_SingleHotSpot_thermal.jpg",
+        "crop_rgb_url": "/data/crops/5703d3e5-9523-4155-87c7-8dcb5763ec43/tn19_block2_string6_06358_SingleHotSpot_rgb.jpg",
+        "qc_status": "PENDING_QC"
+      },
+      {
+        "log_id": "0c0035fc-7f13-48ba-b24d-a1debc02cbff",
+        "module_id": "tn19_block2_string6_06268",
+        "fault_class": "SingleHotSpot",
+        "iec_coa_class": 2,
+        "observation_count": 2,
+        "bbox_thermal_px": {
+          "h": 58.06,
+          "w": 57.94,
+          "x": 20.34,
+          "y": 20.89,
+          "raw_px": {
+            "h": 72.58,
+            "w": 36.5,
+            "x": 270.81,
+            "y": 244.12
+          },
+          "corners": [
+            [
+              271.96,
+              316.7
+            ],
+            [
+              307.31,
+              316.14
+            ],
+            [
+              306.17,
+              244.12
+            ],
+            [
+              270.81,
+              244.68
+            ]
+          ],
+          "angle_deg": -0.91,
+          "normalized_pct": true
+        },
+        "crop_thermal_url": "/data/crops/5703d3e5-9523-4155-87c7-8dcb5763ec43/tn19_block2_string6_06268_SingleHotSpot_thermal.jpg",
+        "crop_rgb_url": "/data/crops/5703d3e5-9523-4155-87c7-8dcb5763ec43/tn19_block2_string6_06268_SingleHotSpot_rgb.jpg",
+        "qc_status": "PENDING_QC"
+      },
+      {
+        "log_id": "0d7b59bf-c30c-4550-b81e-faf34c31e685",
+        "module_id": "tn19_block2_string5_05991",
+        "fault_class": "SingleHotSpot",
+        "iec_coa_class": 2,
+        "observation_count": 1,
+        "bbox_thermal_px": {
+          "h": 58.04,
+          "w": 58.1,
+          "x": 21.27,
+          "y": 21.08,
+          "raw_px": {
+            "h": 70.8,
+            "w": 36.6,
+            "x": 78.4,
+            "y": 177.72
+          },
+          "corners": [
+            [
+              79.24,
+              248.53
+            ],
+            [
+              115.0,
+              248.1
+            ],
+            [
+              114.16,
+              177.72
+            ],
+            [
+              78.4,
+              178.15
+            ]
+          ],
+          "angle_deg": -0.68,
+          "normalized_pct": true
+        },
+        "crop_thermal_url": "/data/crops/5703d3e5-9523-4155-87c7-8dcb5763ec43/tn19_block2_string5_05991_SingleHotSpot_thermal.jpg",
+        "crop_rgb_url": "/data/crops/5703d3e5-9523-4155-87c7-8dcb5763ec43/tn19_block2_string5_05991_SingleHotSpot_rgb.jpg",
+        "qc_status": "PENDING_QC"
+      }
+    ],
+    "elapsed_wait_s": 12.08
+  },
+  "crop_http_checks_via_nginx": [
+    {
+      "field": "crop_thermal_url",
+      "url": "/data/crops/5703d3e5-9523-4155-87c7-8dcb5763ec43/tn19_block2_string6_06179_MultiHotSpot_thermal.jpg",
+      "status_code": 200,
+      "content_type": "image/jpeg",
+      "bytes": 3445
+    },
+    {
+      "field": "crop_rgb_url",
+      "url": "/data/crops/5703d3e5-9523-4155-87c7-8dcb5763ec43/tn19_block2_string6_06179_MultiHotSpot_rgb.jpg",
+      "status_code": 200,
+      "content_type": "image/jpeg",
+      "bytes": 25231
+    },
+    {
+      "field": "crop_thermal_url",
+      "url": "/data/crops/5703d3e5-9523-4155-87c7-8dcb5763ec43/tn19_block2_string6_06175_SingleHotSpot_thermal.jpg",
+      "status_code": 200,
+      "content_type": "image/jpeg",
+      "bytes": 3458
+    },
+    {
+      "field": "crop_rgb_url",
+      "url": "/data/crops/5703d3e5-9523-4155-87c7-8dcb5763ec43/tn19_block2_string6_06175_SingleHotSpot_rgb.jpg",
+      "status_code": 200,
+      "content_type": "image/jpeg",
+      "bytes": 26031
+    }
+  ],
+  "retry_replay_run": {
+    "status": "COMPLETED",
+    "inspection_logs_count": 37,
+    "observation_count_sum": 43,
+    "observation_count_max": 2,
+    "samples": [
+      {
+        "log_id": "0121a3c7-b1c0-465d-a8e2-aed4c2b909c2",
+        "module_id": "tn19_block2_string6_06179",
+        "fault_class": "MultiHotSpot",
+        "iec_coa_class": 2,
+        "observation_count": 1,
+        "bbox_thermal_px": {
+          "h": 58.54,
+          "w": 57.93,
+          "x": 21.1,
+          "y": 20.5,
+          "raw_px": {
+            "h": 69.66,
+            "w": 35.34,
+            "x": 83.87,
+            "y": 47.39
+          },
+          "corners": [
+            [
+              83.87,
+              117.0
+            ],
+            [
+              119.09,
+              117.06
+            ],
+            [
+              119.21,
+              47.45
+            ],
+            [
+              83.99,
+              47.39
+            ]
+          ],
+          "angle_deg": 0.1,
+          "normalized_pct": true
+        },
+        "crop_thermal_url": "/data/crops/5703d3e5-9523-4155-87c7-8dcb5763ec43/tn19_block2_string6_06179_MultiHotSpot_thermal.jpg",
+        "crop_rgb_url": "/data/crops/5703d3e5-9523-4155-87c7-8dcb5763ec43/tn19_block2_string6_06179_MultiHotSpot_rgb.jpg",
+        "qc_status": "PENDING_QC"
+      },
+      {
+        "log_id": "0aa8b02a-f2de-4f30-b996-c48b7c013d94",
+        "module_id": "tn19_block2_string6_06175",
+        "fault_class": "SingleHotSpot",
+        "iec_coa_class": 2,
+        "observation_count": 1,
+        "bbox_thermal_px": {
+          "h": 58.44,
+          "w": 57.68,
+          "x": 20.63,
+          "y": 21.09,
+          "raw_px": {
+            "h": 71.3,
+            "w": 36.34,
+            "x": 87.0,
+            "y": 334.73
+          },
+          "corners": [
+            [
+              87.69,
+              406.03
+            ],
+            [
+              123.33,
+              405.69
+            ],
+            [
+              122.64,
+              334.73
+            ],
+            [
+              87.0,
+              335.08
+            ]
+          ],
+          "angle_deg": -0.56,
+          "normalized_pct": true
+        },
+        "crop_thermal_url": "/data/crops/5703d3e5-9523-4155-87c7-8dcb5763ec43/tn19_block2_string6_06175_SingleHotSpot_thermal.jpg",
+        "crop_rgb_url": "/data/crops/5703d3e5-9523-4155-87c7-8dcb5763ec43/tn19_block2_string6_06175_SingleHotSpot_rgb.jpg",
+        "qc_status": "PENDING_QC"
+      },
+      {
+        "log_id": "0bd9dffd-33c7-46af-8a99-e6171dbc5bda",
+        "module_id": "tn19_block2_string6_06358",
+        "fault_class": "SingleHotSpot",
+        "iec_coa_class": 2,
+        "observation_count": 1,
+        "bbox_thermal_px": {
+          "h": 58.35,
+          "w": 58.28,
+          "x": 20.8,
+          "y": 21.03,
+          "raw_px": {
+            "h": 70.61,
+            "w": 35.55,
+            "x": 160.69,
+            "y": 115.44
+          },
+          "corners": [
+            [
+              160.95,
+              186.05
+            ],
+            [
+              196.24,
+              185.92
+            ],
+            [
+              195.98,
+              115.44
+            ],
+            [
+              160.69,
+              115.57
+            ]
+          ],
+          "angle_deg": -0.21,
+          "normalized_pct": true
+        },
+        "crop_thermal_url": "/data/crops/5703d3e5-9523-4155-87c7-8dcb5763ec43/tn19_block2_string6_06358_SingleHotSpot_thermal.jpg",
+        "crop_rgb_url": "/data/crops/5703d3e5-9523-4155-87c7-8dcb5763ec43/tn19_block2_string6_06358_SingleHotSpot_rgb.jpg",
+        "qc_status": "PENDING_QC"
+      },
+      {
+        "log_id": "0c0035fc-7f13-48ba-b24d-a1debc02cbff",
+        "module_id": "tn19_block2_string6_06268",
+        "fault_class": "SingleHotSpot",
+        "iec_coa_class": 2,
+        "observation_count": 2,
+        "bbox_thermal_px": {
+          "h": 58.06,
+          "w": 57.94,
+          "x": 20.34,
+          "y": 20.89,
+          "raw_px": {
+            "h": 72.58,
+            "w": 36.5,
+            "x": 270.81,
+            "y": 244.12
+          },
+          "corners": [
+            [
+              271.96,
+              316.7
+            ],
+            [
+              307.31,
+              316.14
+            ],
+            [
+              306.17,
+              244.12
+            ],
+            [
+              270.81,
+              244.68
+            ]
+          ],
+          "angle_deg": -0.91,
+          "normalized_pct": true
+        },
+        "crop_thermal_url": "/data/crops/5703d3e5-9523-4155-87c7-8dcb5763ec43/tn19_block2_string6_06268_SingleHotSpot_thermal.jpg",
+        "crop_rgb_url": "/data/crops/5703d3e5-9523-4155-87c7-8dcb5763ec43/tn19_block2_string6_06268_SingleHotSpot_rgb.jpg",
+        "qc_status": "PENDING_QC"
+      },
+      {
+        "log_id": "0d7b59bf-c30c-4550-b81e-faf34c31e685",
+        "module_id": "tn19_block2_string5_05991",
+        "fault_class": "SingleHotSpot",
+        "iec_coa_class": 2,
+        "observation_count": 1,
+        "bbox_thermal_px": {
+          "h": 58.04,
+          "w": 58.1,
+          "x": 21.27,
+          "y": 21.08,
+          "raw_px": {
+            "h": 70.8,
+            "w": 36.6,
+            "x": 78.4,
+            "y": 177.72
+          },
+          "corners": [
+            [
+              79.24,
+              248.53
+            ],
+            [
+              115.0,
+              248.1
+            ],
+            [
+              114.16,
+              177.72
+            ],
+            [
+              78.4,
+              178.15
+            ]
+          ],
+          "angle_deg": -0.68,
+          "normalized_pct": true
+        },
+        "crop_thermal_url": "/data/crops/5703d3e5-9523-4155-87c7-8dcb5763ec43/tn19_block2_string5_05991_SingleHotSpot_thermal.jpg",
+        "crop_rgb_url": "/data/crops/5703d3e5-9523-4155-87c7-8dcb5763ec43/tn19_block2_string5_05991_SingleHotSpot_rgb.jpg",
+        "qc_status": "PENDING_QC"
+      }
+    ],
+    "elapsed_wait_s": 12.09,
+    "idempotent_log_count_equal": true,
+    "idempotent_obs_sum_equal": true
+  }
+}

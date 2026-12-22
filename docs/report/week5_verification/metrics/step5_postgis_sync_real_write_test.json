@@ -1,0 +1,33 @@
+{
+  "step": "Week 5 Step 5a — Real PostGIS Write Test (dry_run=False) on isolated DB",
+  "test_db": "solargis_test_sync",
+  "production_db_untouched": true,
+  "gpkg": "data/artifacts/ai1_onnx_completed/tn19_onnx_completed.gpkg",
+  "run1_initial_insert": {
+    "plant_code": "TN19",
+    "gpkg_path": "c:\\Users\\minhk\\Downloads\\SolarGIS_DATN\\data\\artifacts\\ai1_onnx_completed\\tn19_onnx_completed.gpkg",
+    "replace_existing": false,
+    "dry_run": false,
+    "gpkg_rows": 36702,
+    "recovered_in_gpkg": 158,
+    "updated_existing": 0,
+    "inserted_new": 36702,
+    "db_total_after": 36702,
+    "db_recovered_after": 158,
+    "elapsed_ms": 75547.21
+  },
+  "run2_idempotent_upsert": {
+    "plant_code": "TN19",
+    "gpkg_path": "c:\\Users\\minhk\\Downloads\\SolarGIS_DATN\\data\\artifacts\\ai1_onnx_completed\\tn19_onnx_completed.gpkg",
+    "replace_existing": false,
+    "dry_run": false,
+    "gpkg_rows": 36702,
+    "recovered_in_gpkg": 158,
+    "updated_existing": 36702,
+    "inserted_new": 0,
+    "db_total_after": 36702,
+    "db_recovered_after": 158,
+    "elapsed_ms": 8136.65
+  },
+  "idempotent_check_passed": true
+}

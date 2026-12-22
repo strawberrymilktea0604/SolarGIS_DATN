@@ -42,6 +42,12 @@ DEFAULT_ONNX_WEIGHTS = os.environ.get(
     "AI1_ONNX_WEIGHTS", "data/artifacts/weights/module1/ai1_ortho_obb_fp32.onnx"
 )
 DEFAULT_DEVICE = os.environ.get("AI1_ONNX_DEVICE", "cuda")
+PLANT_CODE_TO_ID: Dict[str, int] = {
+    "TN19": 1,
+    "BIM2": 2,
+    "TNDL": 3,
+    "TT12": 4,
+}
 
 _running = True
 
@@ -105,9 +111,13 @@ def process_ortho_job(pipeline: OrthoAutoCompletePipeline, job: Dict[str, Any]) 
         replace_existing=replace_existing,
         dry_run=dry_run,
     )
+    plant_id = job.get("plant_id")
+    if plant_id is None:
+        plant_id = PLANT_CODE_TO_ID.get(plant_code)
     event = {
         "event_type": "ORTHO_GPKG_COMPLETED",
         "job_id": job.get("job_id"),
+        "plant_id": int(plant_id) if plant_id is not None else None,
         "plant_code": plant_code,
         "output_gpkg": str(output_gpkg),
         "recovered_new_modules": stats.recovered_new_modules,
