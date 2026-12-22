@@ -53,7 +53,7 @@ Chi tiết số liệu: [metrics/topological_snapping_4plants.csv](metrics/topol
 ---
 
 ### 2.3. Đối chứng độ phức tạp giải thuật `Sparse CG` ($O(I \cdot M)$) vs `L-BFGS` ($O(I \cdot M)$) vs `Dense np.linalg.solve` ($O(M^3)$)
-*(Kết hợp cùng benchmark `cKDTree` `5,000` truy vấn đạt `0.0496s – 0.0764s`, nhanh gấp `491× – 1,619×` vét cạn $O(M \times N)$ đã hoàn thành tại [task3_1_spatial_index/README.md](../task3_1_spatial_index/README.md)).*
+*(Kết hợp cùng benchmark `cKDTree` `5,000` truy vấn `median 5 lượt` đạt `0.0555s – 0.0685s`, nhanh gấp `3.1× – 11.4×` vét cạn NumPy C / `676× – 1,437×` vòng `for` Python $O(M \times N)$ đã hoàn thành tại [task3_1_spatial_index/README.md](../task3_1_spatial_index/README.md)).*
 
 | Kịch bản đám mây tấm pin | Số tấm (`M`) | Số cạnh lò xo (`|E|`) | `Sparse CG` (`ms` / vòng lặp) | `Sparse L-BFGS-B` (`ms` / vòng lặp) | `Dense np.linalg.solve` $O(M^3)$ (`ms`) | Tăng tốc `CG` vs `Dense` | RAM `CSR` $O(M)$ vs `Dense` $O(M^2)$ | Sai số $\|\mathbf{p}_{\text{CG}} - \mathbf{p}_{\text{Dense}}\|_\infty$ |
 | :--- | ---: | ---: | :---: | :---: | :---: | :---: | :---: | :---: |
