@@ -3,7 +3,7 @@
   "total_pca_recovered_4plants": 5955,
   "non_iid_dimensions": {
     "geometric_layout_shift": "TN19 su dung bo tri Landscape (du=1.904m, dv=0.960m) trong khi BIM2/TNDL/TT12 dung Portrait (du~1.04m, dv~2.02m)",
-    "sensor_and_altitude_shift": "BIM2 dung DJI_P1 (100m, 1.25 cm/px) + M2EA Non-RTK (20/30m); TN19/TNDL/TT12 dung ZH20T (87m, 1.05 cm/px) + RTK (31-42m)",
+    "sensor_and_altitude_shift": "BIM2 dung DJI_P1 (100m, 1.25 cm/px) + M2EA Non-RTK (20/30m); TN19/TNDL/TT12 dung ZH20T (87m, 2.94 cm/px) + RTK (31-42m)",
     "seamline_distortion_shift": "TT12 chiem 14.11% meo duong ghep (gap ~27x so voi TNDL 0.51%)",
     "label_quantity_skew_w6": {
       "TN19": 118,

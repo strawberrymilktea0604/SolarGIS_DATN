@@ -517,7 +517,7 @@ def main() -> None:
         },
         "recommended_dual_tier_architecture": {
             "tier1_ortho_mapping": (
-                f"87m (DJI_ZH20T, 1.05 cm/px, {ortho_zh20t_rgb['survey_rate_ha_per_hr']:.2f} ha/hr, eta=0.85) "
+                f"87m (DJI_ZH20T, 2.94 cm/px, {ortho_zh20t_rgb['survey_rate_ha_per_hr']:.2f} ha/hr, eta=0.85) "
                 f"hoặc 100m (DJI_P1, 1.25 cm/px, {ortho_p1_rgb['survey_rate_ha_per_hr']:.2f} ha/hr, eta=0.85)"
             ),
             "tier2_thermal_inspection_zh20t": "31m – 35m (2.75 – 3.11 cm/px, 5.02 – 5.66 px/cell >= 5x5 IEC)",

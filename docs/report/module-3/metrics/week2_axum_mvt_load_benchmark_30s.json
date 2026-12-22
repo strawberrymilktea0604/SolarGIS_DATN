@@ -1,0 +1,62 @@
+[
+  {
+    "target_rps": 100,
+    "mode": "Axum_MVT_HotCache",
+    "total_requests": 3000,
+    "completed_ok": 3000,
+    "error_rate_pct": 0.0,
+    "achieved_rps": 100.0,
+    "avg_latency_ms": 2.48,
+    "p50_latency_ms": 2.42,
+    "p95_latency_ms": 3.33,
+    "p99_latency_ms": 4.05,
+    "avg_tile_kb": 37.97,
+    "rust_ram_mb": 15.96,
+    "duration_sec": 30.0
+  },
+  {
+    "target_rps": 250,
+    "mode": "Axum_MVT_HotCache",
+    "total_requests": 7500,
+    "completed_ok": 7500,
+    "error_rate_pct": 0.0,
+    "achieved_rps": 249.9,
+    "avg_latency_ms": 3.15,
+    "p50_latency_ms": 2.99,
+    "p95_latency_ms": 4.52,
+    "p99_latency_ms": 5.82,
+    "avg_tile_kb": 37.97,
+    "rust_ram_mb": 17.15,
+    "duration_sec": 30.0
+  },
+  {
+    "target_rps": 500,
+    "mode": "Axum_MVT_HotCache",
+    "total_requests": 15000,
+    "completed_ok": 15000,
+    "error_rate_pct": 0.0,
+    "achieved_rps": 499.9,
+    "avg_latency_ms": 148.69,
+    "p50_latency_ms": 37.94,
+    "p95_latency_ms": 624.59,
+    "p99_latency_ms": 1181.02,
+    "avg_tile_kb": 37.97,
+    "rust_ram_mb": 18.79,
+    "duration_sec": 30.0
+  },
+  {
+    "target_rps": 100,
+    "mode": "PostGIS_Direct_GIST",
+    "total_requests": 3000,
+    "completed_ok": 3000,
+    "error_rate_pct": 0.0,
+    "achieved_rps": 100.0,
+    "avg_latency_ms": 8.75,
+    "p50_latency_ms": 8.69,
+    "p95_latency_ms": 11.52,
+    "p99_latency_ms": 16.2,
+    "avg_tile_kb": 37.97,
+    "rust_ram_mb": 19.61,
+    "duration_sec": 30.0
+  }
+]

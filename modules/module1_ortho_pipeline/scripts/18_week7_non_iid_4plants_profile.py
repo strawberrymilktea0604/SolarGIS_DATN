@@ -160,7 +160,7 @@ def build_non_iid_dataframe() -> tuple[pd.DataFrame, dict[str, object]]:
         "total_pca_recovered_4plants": int(out_df["pca_recovered_modules"].sum()),
         "non_iid_dimensions": {
             "geometric_layout_shift": "TN19 su dung bo tri Landscape (du=1.904m, dv=0.960m) trong khi BIM2/TNDL/TT12 dung Portrait (du~1.04m, dv~2.02m)",
-            "sensor_and_altitude_shift": "BIM2 dung DJI_P1 (100m, 1.25 cm/px) + M2EA Non-RTK (20/30m); TN19/TNDL/TT12 dung ZH20T (87m, 1.05 cm/px) + RTK (31-42m)",
+            "sensor_and_altitude_shift": "BIM2 dung DJI_P1 (100m, 1.25 cm/px) + M2EA Non-RTK (20/30m); TN19/TNDL/TT12 dung ZH20T (87m, 2.94 cm/px) + RTK (31-42m)",
             "seamline_distortion_shift": f"TT12 chiem {float(out_df.loc[out_df['plant_code']=='TT12', 'seamline_distortion_pct'].iloc[0]):.2f}% meo duong ghep (gap ~27x so voi TNDL 0.51%)",
             "label_quantity_skew_w6": {
                 row["plant_code"]: int(row["w6_real_ai_unique_faults"]) for _, row in out_df.iterrows()
