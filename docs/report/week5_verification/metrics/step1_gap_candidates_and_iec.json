@@ -1,0 +1,163 @@
+{
+  "step": "Week 5 Step 1 — Gap-Filled Candidates Visual Audit & IEC Threshold Matrix",
+  "prediction_source": "data/artifacts/ai1_onnx_predictions/*_ai1_onnx_preds.gpkg",
+  "note_vs_task4_1_pytorch": "Task 4.1 README ghi 20 candidate (TN19=1, TT12=17, BIM2=2) từ thư mục PyTorch ai1_predictions (không lưu cục bộ). Kiểm thử này trích từ bộ ONNX local (tổng 77 candidate) và lấy đủ TN19=1, BIM2=3 cùng 16 mẫu đại diện đều trên TT12 thành contact-sheet 20 mẫu.",
+  "per_plant_onnx_stats": {
+    "TN19": {
+      "in_aoi_detections": 36644,
+      "known_gt_matched": 36639,
+      "new_gap_candidates": 1
+    },
+    "TNDL": {
+      "in_aoi_detections": 50828,
+      "known_gt_matched": 50814,
+      "new_gap_candidates": 0
+    },
+    "TT12": {
+      "in_aoi_detections": 37664,
+      "known_gt_matched": 36322,
+      "new_gap_candidates": 73
+    },
+    "BIM2": {
+      "in_aoi_detections": 21422,
+      "known_gt_matched": 21394,
+      "new_gap_candidates": 3
+    }
+  },
+  "total_onnx_gap_candidates": 77,
+  "contact_sheet_samples": 20,
+  "contact_sheet_png": "docs/report/week5_verification/figures/step1_gap_candidates_contact_sheet.png",
+  "iec_threshold_audit": {
+    "iec_standard": "IEC TS 62446-3:2017 (Table 3 & Annex A.1)",
+    "min_irradiance_wm2": 600.0,
+    "max_wind_4bft_ms": 7.9,
+    "oblique_angle_deg": 30.0,
+    "current_ui_gap": [
+      "GsdIecBadge kiểm tra irradiance < 600 W/m2 và 5x5 px/cell theo độ cao danh nghĩa (nadir).",
+      "Chưa có cảnh báo tự động khi wind_speed_ms > 7.9 m/s (4 Bft).",
+      "Chưa có hệ số suy giảm cos(30°)=0.866 cho góc nhìn bất lợi 30°."
+    ],
+    "camera_altitude_matrix": [
+      {
+        "camera": "DJI_ZH20T",
+        "altitude_m": 20.0,
+        "gsd_nadir_cm": 1.78,
+        "px_per_cell_nadir": 8.77,
+        "pass_5x5_nadir": true,
+        "gsd_oblique_30deg_cm": 2.05,
+        "px_per_cell_30deg": 7.6,
+        "pass_5x5_30deg": true
+      },
+      {
+        "camera": "DJI_ZH20T",
+        "altitude_m": 23.0,
+        "gsd_nadir_cm": 2.04,
+        "px_per_cell_nadir": 7.63,
+        "pass_5x5_nadir": true,
+        "gsd_oblique_30deg_cm": 2.36,
+        "px_per_cell_30deg": 6.61,
+        "pass_5x5_30deg": true
+      },
+      {
+        "camera": "DJI_ZH20T",
+        "altitude_m": 30.0,
+        "gsd_nadir_cm": 2.67,
+        "px_per_cell_nadir": 5.85,
+        "pass_5x5_nadir": true,
+        "gsd_oblique_30deg_cm": 3.08,
+        "px_per_cell_30deg": 5.07,
+        "pass_5x5_30deg": true
+      },
+      {
+        "camera": "DJI_ZH20T",
+        "altitude_m": 31.0,
+        "gsd_nadir_cm": 2.76,
+        "px_per_cell_nadir": 5.66,
+        "pass_5x5_nadir": true,
+        "gsd_oblique_30deg_cm": 3.18,
+        "px_per_cell_30deg": 4.9,
+        "pass_5x5_30deg": false
+      },
+      {
+        "camera": "DJI_ZH20T",
+        "altitude_m": 35.0,
+        "gsd_nadir_cm": 3.11,
+        "px_per_cell_nadir": 5.01,
+        "pass_5x5_nadir": true,
+        "gsd_oblique_30deg_cm": 3.59,
+        "px_per_cell_30deg": 4.34,
+        "pass_5x5_30deg": false
+      },
+      {
+        "camera": "DJI_ZH20T",
+        "altitude_m": 42.0,
+        "gsd_nadir_cm": 3.73,
+        "px_per_cell_nadir": 4.18,
+        "pass_5x5_nadir": false,
+        "gsd_oblique_30deg_cm": 4.31,
+        "px_per_cell_30deg": 3.62,
+        "pass_5x5_30deg": false
+      },
+      {
+        "camera": "DJI_M2EA",
+        "altitude_m": 20.0,
+        "gsd_nadir_cm": 2.67,
+        "px_per_cell_nadir": 5.85,
+        "pass_5x5_nadir": true,
+        "gsd_oblique_30deg_cm": 3.08,
+        "px_per_cell_30deg": 5.07,
+        "pass_5x5_30deg": true
+      },
+      {
+        "camera": "DJI_M2EA",
+        "altitude_m": 23.0,
+        "gsd_nadir_cm": 3.07,
+        "px_per_cell_nadir": 5.09,
+        "pass_5x5_nadir": true,
+        "gsd_oblique_30deg_cm": 3.54,
+        "px_per_cell_30deg": 4.41,
+        "pass_5x5_30deg": false
+      },
+      {
+        "camera": "DJI_M2EA",
+        "altitude_m": 30.0,
+        "gsd_nadir_cm": 4.0,
+        "px_per_cell_nadir": 3.9,
+        "pass_5x5_nadir": false,
+        "gsd_oblique_30deg_cm": 4.62,
+        "px_per_cell_30deg": 3.38,
+        "pass_5x5_30deg": false
+      },
+      {
+        "camera": "DJI_M2EA",
+        "altitude_m": 31.0,
+        "gsd_nadir_cm": 4.13,
+        "px_per_cell_nadir": 3.77,
+        "pass_5x5_nadir": false,
+        "gsd_oblique_30deg_cm": 4.77,
+        "px_per_cell_30deg": 3.27,
+        "pass_5x5_30deg": false
+      },
+      {
+        "camera": "DJI_M2EA",
+        "altitude_m": 35.0,
+        "gsd_nadir_cm": 4.67,
+        "px_per_cell_nadir": 3.34,
+        "pass_5x5_nadir": false,
+        "gsd_oblique_30deg_cm": 5.39,
+        "px_per_cell_30deg": 2.89,
+        "pass_5x5_30deg": false
+      },
+      {
+        "camera": "DJI_M2EA",
+        "altitude_m": 42.0,
+        "gsd_nadir_cm": 5.6,
+        "px_per_cell_nadir": 2.79,
+        "pass_5x5_nadir": false,
+        "gsd_oblique_30deg_cm": 6.47,
+        "px_per_cell_30deg": 2.41,
+        "pass_5x5_30deg": false
+      }
+    ]
+  }
+}

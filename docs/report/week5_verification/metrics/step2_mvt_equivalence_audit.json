@@ -1,0 +1,80 @@
+{
+  "step": "Week 5 Step 2 — MVT Protobuf Decode & Equivalence Audit (PostGIS vs Rust Axum)",
+  "historical_note_week4_3b": "Tại benchmark 4.3B ngày 10/12/2026 (week4_3b_comparison_benchmark.json), ô Z18 có axum=655551 B, fastapi_cached=655851 B, postgis_direct=640608 B (~2.3% lệch) do chênh thời điểm snapshot trạng thái lỗi (current_coa_class / current_health_status) và khác biệt thứ tự đóng gói protobuf. Audit trực tiếp hôm nay xác nhận tập mvt_id & thuộc tính.",
+  "tiles": [
+    {
+      "tile_label": "Z18_TN19",
+      "url": "http://127.0.0.1:8080/api/tiles/1/18/210335/122697.mvt",
+      "postgis_sql_ms": 700.99,
+      "axum_first_call_ms": 21.63,
+      "axum_warm_median_ms": 5.2,
+      "axum_warm_mean_ms": 7.68,
+      "etag": "\"mvt-128887d4c47e2f92-639704\"",
+      "etag_304_status": 304,
+      "equivalence": {
+        "exact_bytes_equal": false,
+        "postgis_bytes": 658498,
+        "axum_bytes": 639704,
+        "byte_delta": -18794,
+        "postgis_feature_count": 8384,
+        "axum_feature_count": 8384,
+        "only_in_postgis_ids": 0,
+        "only_in_axum_ids": 0,
+        "property_mismatches": 0,
+        "mismatch_examples": [],
+        "layers_postgis": [
+          "solar_modules_layer"
+        ],
+        "layers_axum": [
+          "solar_modules_layer"
+        ],
+        "sample_properties": {
+          "mvt_id_prop": 6143,
+          "module_id": "tn19_block2_string6_06179",
+          "row_id": 4,
+          "pin_index": 27,
+          "is_distorted_recovered": false,
+          "current_health_status": "NORMAL",
+          "current_coa_class": 1
+        }
+      }
+    },
+    {
+      "tile_label": "Z19_TN19",
+      "url": "http://127.0.0.1:8080/api/tiles/1/19/420670/245394.mvt",
+      "postgis_sql_ms": 80.48,
+      "axum_first_call_ms": 84.76,
+      "axum_warm_median_ms": 2.29,
+      "axum_warm_mean_ms": 2.29,
+      "etag": "\"mvt-b25e4993dcfc8546-171910\"",
+      "etag_304_status": 304,
+      "equivalence": {
+        "exact_bytes_equal": true,
+        "postgis_bytes": 171910,
+        "axum_bytes": 171910,
+        "byte_delta": 0,
+        "postgis_feature_count": 2238,
+        "axum_feature_count": 2238,
+        "only_in_postgis_ids": 0,
+        "only_in_axum_ids": 0,
+        "property_mismatches": 0,
+        "mismatch_examples": [],
+        "layers_postgis": [
+          "solar_modules_layer"
+        ],
+        "layers_axum": [
+          "solar_modules_layer"
+        ],
+        "sample_properties": {
+          "mvt_id_prop": 6117,
+          "module_id": "tn19_block2_string6_06359",
+          "row_id": 2,
+          "pin_index": 27,
+          "is_distorted_recovered": false,
+          "current_health_status": "NORMAL",
+          "current_coa_class": 1
+        }
+      }
+    }
+  ]
+}

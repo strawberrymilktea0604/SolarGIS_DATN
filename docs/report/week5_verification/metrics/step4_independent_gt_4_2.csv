@@ -1,0 +1,7 @@
+scenario_id,plant_code,status,n_frames_total,n_frames_ortho_registered,n_panels_evaluated,unmatched_gt_52cm_count,unmatched_rate_pct,pending_qc_frames,pending_qc_rate_pct,rmse_2d_cm,mae_2d_cm,median_2d_cm,p95_2d_cm,mean_iou
+TN19_31M,TN19,OK,23,2,592.0,447.0,75.51,4,17.39,288.3,234.74,375.66,410.69,0.1521
+TN19_35M,TN19,OK,22,1,387.0,387.0,100.0,11,50.0,621.95,621.9,618.54,638.03,0.0
+TN19_42M,TN19,OK,18,1,579.0,44.0,7.6,0,0.0,28.53,23.95,19.55,57.06,0.6133
+TNDL_34M,TNDL,OK,20,2,159.0,159.0,100.0,4,20.0,532.71,498.36,585.38,636.35,0.0059
+TT12_39M,TT12,NO_ORTHO_REGISTRATION,15,0,,,,9,60.0,,,,,
+BIM2_30M,BIM2,OK,22,1,133.0,63.0,47.37,1,4.55,57.21,49.1,51.12,95.18,0.5551
