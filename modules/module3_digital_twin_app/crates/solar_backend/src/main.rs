@@ -844,15 +844,15 @@ async fn fetch_plant_rows(
     plant_key: &str,
     sql: &str,
     ctx: &'static str,
-) -> Result<(i32, Vec<sqlx::postgres::PgRow>), Response> {
+) -> Result<(i32, Vec<sqlx::postgres::PgRow>), Box<Response>> {
     let Some(plant_id) = resolve_plant_id(state, plant_key).await else {
-        return Err((StatusCode::NOT_FOUND, Json(json!({ "error": "Plant not found" }))).into_response());
+        return Err(Box::new((StatusCode::NOT_FOUND, Json(json!({ "error": "Plant not found" }))).into_response()));
     };
     let rows = sqlx::query(sql)
         .bind(plant_id)
         .fetch_all(&state.db_pool)
         .await
-        .map_err(|e| AppError::internal(ctx, e).into_response())?;
+        .map_err(|e| Box::new(AppError::internal(ctx, e).into_response()))?;
     Ok((plant_id, rows))
 }
 
@@ -887,7 +887,7 @@ async fn get_sample_fault_mvt_ids(
     "#;
     let (plant_id, recs) = match fetch_plant_rows(&state, &plant_key, SQL, "get_sample_fault_mvt_ids").await {
         Ok(r) => r,
-        Err(resp) => return resp,
+        Err(resp) => return *resp,
     };
     let faults: Vec<serde_json::Value> = recs
         .into_iter()
@@ -1198,7 +1198,7 @@ async fn list_plant_campaigns(
     "#;
     let (_plant_id, recs) = match fetch_plant_rows(&state, &plant_key, SQL, "list_plant_campaigns").await {
         Ok(r) => r,
-        Err(resp) => return resp,
+        Err(resp) => return *resp,
     };
     let items: Vec<serde_json::Value> = recs
         .into_iter()
@@ -1457,7 +1457,7 @@ fn parse_dji_xmp_metadata(
         .unwrap_or_else(|| default_rgb_dimensions_for_camera(camera_model, is_thermal));
 
     let dewarp_params = extract_xmp_value(&xml_slice, "DewarpData").and_then(|raw| {
-        let nums_part = raw.split(';').last().unwrap_or(&raw);
+        let nums_part = raw.split(';').next_back().unwrap_or(&raw);
         let vals: Vec<f64> = nums_part
             .split(',')
             .filter_map(|s| s.trim().parse::<f64>().ok())
@@ -2075,7 +2075,7 @@ async fn upload_campaign_images(
         format!(
             "{}_{}_STRIP_01",
             ctx.plant_code,
-            &campaign_id.to_string()[..8].to_uppercase()
+            campaign_id.to_string()[..8].to_uppercase()
         )
     });
 
