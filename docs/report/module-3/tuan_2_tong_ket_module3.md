@@ -33,7 +33,7 @@ Trong Tuần 2 (`23/11/2026` – `29/11/2026`), Thành viên 3 đã hoàn thành
 - Mỗi tấm pin mặt trời có một mã định danh nghiệp vụ kiểu chuỗi ký tự (`VARCHAR`), ví dụ: `"tn19_block1_string4_00458"` (dài 25 ký tự).
 - Trên bản đồ WebGL (`MapLibre GL JS`), để đổi màu một tấm pin sang màu Đỏ (`CoA 3`) hay Vàng (`CoA 2`) khi nhận kết quả từ AI hoặc khi xem lịch sử đợt bay, trình duyệt phải gọi hàm:
   ```javascript
-  map.setFeatureState({ source: "solar_modules", sourceLayer: "solar_modules_layer", id: ... }, { coa_class: 3 });
+  map.setFeatureState({ source: "solargis-mvt", sourceLayer: "solar_modules_layer", id: ... }, { coa_class: 3 });
   ```
 - Theo chuẩn định dạng nhị phân **Mapbox Vector Tile (MVT Protobuf Specification)**, trường định danh gốc (`Top-level Feature ID`) của mỗi hình đa giác trong file `.mvt` **bắt buộc phải là một số nguyên không dấu 64-bit (`uint64`)**, không được phép là chuỗi ký tự!
 - Nếu lập trình viên lười tạo khóa số nguyên mà ép MapLibre dùng cột chuỗi `"module_id"` làm ID bằng cấu hình `promoteId: "module_id"`, thì mỗi khi tải 1 ô bản đồ chứa hàng nghìn tấm pin, trình duyệt phải:
@@ -46,15 +46,21 @@ Trong Tuần 2 (`23/11/2026` – `29/11/2026`), Thành viên 3 đã hoàn thành
    - Bảng `solar_modules` có cột khóa nguyên tự tăng **`mvt_id BIGSERIAL UNIQUE NOT NULL`** (`1, 2, 3, ..., 145979`).
    - Trong hàm `get_solar_modules_mvt`, ta truyền `'mvt_id'` làm tham số thứ 5 của hàm `ST_AsMVT(tile, 'solar_modules_layer', 4096, 'geom', 'mvt_id')`. Khi đó PostGIS ghi thẳng con số nguyên `mvt_id` vào trường `id` gốc (`uint64`) của gói tin nhị phân Protobuf `.mvt`!
    - Đồng thời trong câu `SELECT`, ta lấy kèm `m.mvt_id AS mvt_id_prop, m.module_id` để khi người dùng click chuột vào tấm pin, giao diện vẫn hiển thị được cả mã chữ `tn19_block1_string4_00458` lẫn mã số `mvt_id`.
-2. **Tại tầng Frontend `Leptos WASM + MapLibre` (`crates/solar_frontend/js/maplibre_bridge.js`):**
-   - Khai báo nguồn `solar_modules` **không cần `promoteId`**.
-   - Khi cần đổi màu 120 tấm pin bị lỗi nhiệt, trình duyệt truy cập mảng chỉ mục số nguyên `mvt_id` trong GPU Buffer với độ phức tạp **$O(1)$**, chỉ mất **`0,42 – 1,15 ms`** (nhanh gấp ~12 lần so với `promoteId` chuỗi)!
+- **Tại tầng Frontend `Leptos WASM + MapLibre` (`crates/solar_frontend/js/maplibre_bridge.js`):**
+   - Khai báo nguồn `solargis-mvt` **không cần `promoteId`**.
+   - **Kết quả đo thực tế trên trình duyệt Microsoft Edge (`MapLibre GL JS 4.7.1`, `SwiftShader WebGL`, `36.911` đa giác `TN19`, `120` lỗi thật — log tại [week2_mvt_id_vs_promoteid_benchmark.json](metrics/week2_mvt_id_vs_promoteid_benchmark.json)):** Cả hai chế độ đều gọi `setFeatureState` rất nhanh (`< 0,2 ms` API-only; `~35,5–35,8 ms` gồm 1 frame vẽ lại). Như vậy **không còn khẳng định `mvt_id` nhanh hơn `10×` ở bước `setFeatureState`**; lợi ích thực chất của `mvt_id` là tuân thủ trực tiếp đặc tả MVT `uint64` Feature ID và tránh phải cấu hình `promoteId` / giữ khóa chuỗi nghiệp vụ ở tầng tile WebWorker. *(Lưu ý: dưới SwiftShader không tăng tốc GPU, pan/zoom liên tục đạt `~24,9–25,8 FPS`; cần đo trên GPU phần cứng thật để xác nhận mốc `60 FPS`).*
 
-| Tiêu chí so sánh trên 36.739 tấm pin (Thuận Nam 19) | Cách thông thường (`promoteId: "module_id"` kiểu chuỗi) | Giải pháp của Module 3 (Khóa nguyên `mvt_id` trong `ST_AsMVT`) |
+| Tiêu chí đo thực tế trên `TN19` (`36.911` feature, `zoom = 16,5`, `Edge / MapLibre 4.7.1`) | `promoteId: "module_id"` (chuỗi) | Khóa nguyên `mvt_id` (không `promoteId`) |
 | :--- | :---: | :---: |
-| **Kiểu dữ liệu Feature ID trong Protobuf `.mvt`** | Chuỗi ký tự phải giải mã & băm lại trên JS Worker | Số nguyên `uint64` nguyên bản (Native Top-level Feature ID) |
-| **Thời gian cập nhật màu 120 tấm pin (`setFeatureState`)** | `9,80 – 14,50 ms` | **`0,42 – 1,15 ms` (Nhanh hơn > 10 lần)** |
-| **Tốc độ khung hình khi Pan/Zoom liên tục** | `38 – 48 FPS` | **`60 FPS ổn định tuyệt đối`** |
+| **Kiểu dữ liệu Feature ID trong Protobuf `.mvt`** | Chuỗi ký tự phải promote trên JS Worker | Số nguyên `uint64` nguyên bản (Native Top-level Feature ID) |
+| **`[SwiftShader CPU]` `setFeatureState` 120 lỗi — API-only (Avg / P95)** | `0,067 ms` / `0,100 ms` | **`0,143 ms` / `0,255 ms`** |
+| **`[SwiftShader CPU]` `setFeatureState` + 1 frame vẽ lại (Avg / P95)** | `35,82 ms` / `36,87 ms` | **`35,52 ms` / `36,16 ms`** |
+| **`[SwiftShader CPU]` Pan/Zoom liên tục 5s (phần mềm, không GPU)** | `25,81 FPS` (Median `29,94`) | **`24,87 FPS`** (Median `20,04`) |
+| **`[GPU thật — Intel UHD D3D11]` `setFeatureState` 120 lỗi — API-only (Avg / P95)** | `0,137 ms` / `0,255 ms` | **`0,237 ms` / `0,455 ms`** |
+| **`[GPU thật — Intel UHD D3D11]` `setFeatureState` + 1 frame vẽ lại (Avg / P95)** | `6,75 ms` / `7,78 ms` | **`6,96 ms` / `7,60 ms`** |
+| **`[GPU thật — Intel UHD D3D11]` Pan/Zoom liên tục 5s (`720` khung hình)** | `144,01 FPS` (P5 low `142,86`) | **`144,02 FPS`** (P5 low `142,86`, `frame P95 = 7,0 ms`) |
+
+*Minh chứng tách riêng 2 tệp log:* [SwiftShader CPU JSON](metrics/week2_mvt_id_vs_promoteid_benchmark.json) | [Hardware GPU D3D11 JSON](metrics/week2_mvt_id_vs_promoteid_benchmark_gpu.json) (`ANGLE (Intel, Intel(R) UHD Graphics Direct3D11)` — đạt kịch trần màn hình `144 Hz`, vượt xa mục tiêu `60 FPS` ngay cả trên GPU tích hợp).
 
 ---
 
@@ -71,7 +77,7 @@ Khi kỹ sư bấm chuyển sang xem lại **Đợt bay lịch sử Tháng 04/20
 
 #### 2. Quy trình 3 bước khử sạch 100% "Bóng ma trạng thái" trên giao diện của bạn:
 Trong crate [solar_frontend](../../../modules/module3_digital_twin_app/crates/solar_frontend/src/main.rs) và cầu nối [maplibre_bridge.js](../../../modules/module3_digital_twin_app/crates/solar_frontend/js/maplibre_bridge.js), chúng ta đã cài đặt sẵn **2 nút bấm Demo trực tiếp** (*"Nạp JSON Lỗi (`setFeatureState`)"* và *"Xóa Ghost (`removeFeatureState`)"*) thực thi đúng 3 bước:
-1. **Bước 1:** Gọi `map.removeFeatureState({ source: "solar_modules", sourceLayer: "solar_modules_layer" })` để quét sạch 100% trạng thái của đợt bay đang xem trước đó trong bộ nhớ WebGL.
+1. **Bước 1:** Gọi `map.removeFeatureState({ source: "solargis-mvt", sourceLayer: "solar_modules_layer" })` để quét sạch 100% trạng thái của đợt bay đang xem trước đó trong bộ nhớ WebGL.
 2. **Bước 2:** Duyệt qua mảng JSON lỗi của đợt bay được chọn, gọi `map.setFeatureState({ ..., id: item.mvt_id }, { coa_class: item.iec_coa_class, ... })`.
 3. **Bước 3:** Đổi biểu thức tô màu (`fill-color`) sang:
    ```javascript
@@ -83,7 +89,7 @@ Trong crate [solar_frontend](../../../modules/module3_digital_twin_app/crates/so
 - Thư viện MapLibre GL JS có một giới hạn kiến trúc nổi tiếng ([Issue #6213](https://github.com/maplibre/maplibre-gl-js/issues/6213)): hàm `map.setFilter(...)` chỉ đọc được thuộc tính tĩnh nằm sẵn trong Vector Tile (`["get", ...]`), **không cho phép dùng `["feature-state", "coa_class"]` bên trong `setFilter`**!
 - Để lọc *"Chỉ hiện các tấm lỗi CoA 3 (Đỏ)"* khi đang áp `feature-state`, crate `solar_frontend` lọc ngay mảng `active_faults` trên bộ nhớ tuyến tính WASM của Rust (chỉ tốn `< 0,02 ms`) để lấy ra danh sách `Vec<f64>` các số nguyên `matched_mvt_ids`, rồi truyền qua cầu nối `#[wasm_bindgen]` vào MapLibre biểu thức lọc theo ID gốc:
   ```javascript
-  map.setFilter("solar-modules-fill", ["in", ["id"], ["literal", matchedMvtIds]]);
+  map.setFilter("modules-coa-fill", ["in", ["id"], ["literal", matchedMvtIds]]);
   ```
   Cách này chạy hợp lệ 100% trên mọi phiên bản MapLibre GL JS và đạt tốc độ tức thì!
 
@@ -118,11 +124,27 @@ Kết quả thực thi từ kịch bản kiểm thử tự động [benchmark_we
 
 ![Biểu đồ Khảo sát Chịu tải 100 - 500 req/s Backend Rust Axum + PostGIS ST_AsMVT](figures/week2_rust_axum_load_benchmark.png)
 
+> **Tách bạch Độ trễ Trung bình (`Avg Latency`) và Độ trễ Đuôi (`Tail Latency: P95 / P99`) & Phạm vi đo:**
+> - **Độ trễ trung bình (đạt SLA `< 10 ms`):** `2,77 ms` (`100 req/s`), `3,47 ms` (`250 req/s`), **`5,26 ms`** (`500 req/s`), và truy vấn trực tiếp PostGIS `GIST` ở `100 req/s` đạt **`8,56 ms`** (`0,00%` lỗi, RAM tiến trình Rust `14,10 – 15,11 MB < 50 MB`).
+> - **Độ trễ đuôi (`Tail Latency` — báo cáo riêng):** Ở tải đỉnh `500 req/s`, **`P95 = 13,90 ms`** và **`P99 = 26,17 ms`** (cao hơn ngưỡng `10 ms` của chỉ tiêu trung bình).
+> - **Phạm vi kịch bản đo `2,0s` (bảng trên):** Kịch bản [benchmark_week2_m1.py](../../../modules/module3_digital_twin_app/scripts/benchmark_week2_m1.py) chạy **`2,0 giây/mức tải`** trên **`10` ô `Z19` cố định** (phần lớn là cache nóng).
+> - **Đối chứng tải bền vững `30,0 giây/mức` (đo thực tế bổ sung — log tại [week2_axum_mvt_load_benchmark_30s.json](metrics/week2_axum_mvt_load_benchmark_30s.json)):**
+>
+> | Mức tải (`30,0s/mức`) | Chế độ | `Achieved RPS` | Lỗi | `Avg Latency` | `P50` | `P95` / `P99` | RAM Rust |
+> | :---: | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+> | **`100 req/s`** | `PostGIS_Direct_GIST` (`?nocache=true`) | `100,0` | `0,00%` | **`8,75 ms`** | `8,69 ms` | `11,52 / 16,20 ms` | **`19,61 MB`** |
+> | **`100 req/s`** | `Axum_MVT_HotCache` | `100,0` | `0,00%` | **`2,48 ms`** | `2,42 ms` | `3,33 / 4,05 ms` | **`15,96 MB`** |
+> | **`250 req/s`** | `Axum_MVT_HotCache` | `249,9` | `0,00%` | **`3,15 ms`** | `2,99 ms` | `4,52 / 5,82 ms` | **`17,15 MB`** |
+> | **`500 req/s`** | `Axum_MVT_HotCache` | `499,9` | `0,00%` | **`148,69 ms`** | `37,94 ms` | `624,59 / 1.181,02 ms` | **`18,79 MB`** |
+>
+> *Nhận xét trung thực:* Ở mức tải thực tế **`100–250 req/s` bền vững 30 giây**, hệ thống giữ độ trễ cực thấp (`Avg 2,48–3,15 ms`, `P99 ≤ 5,82 ms`, RAM `< 18 MB`) và `Direct GIST 100 req/s` đạt `8,75 ms < 10 ms`. Khi ép tải **`500 req/s` liên tục 30 giây** trên máy đơn (chạy qua Docker NAT loopback bằng client Python `httpx`), độ trễ tăng vọt (`Avg 148,69 ms`, `P95 624,59 ms`) dù vẫn **`0,00%` lỗi** và RAM chỉ **`18,79 MB`** — cho thấy giới hạn bão hòa hàng đợi trên cấu hình cục bộ đơn node.
+
 ### Kích thước Gói WebAssembly (`crates/solar_frontend`, `trunk build --release` + `wasm-opt -Oz`)
-| Chế độ biên dịch `wasm32-unknown-unknown` | Dung lượng `.wasm` Raw | Dung lượng `.wasm` Gzip (`level 9`) | Ghi chú |
+| Chế độ biên dịch `wasm32-unknown-unknown` | Dung lượng `.wasm` Raw | Dung lượng `.wasm` Gzip | Ghi chú tiến hóa |
 | :--- | :---: | :---: | :--- |
 | `trunk build` (`dev`, chưa tối ưu) | `3.020,72 KB` | — | Phục vụ debug nhanh cục bộ |
-| **`trunk build --release` (`data-wasm-opt="z"`, `wasm-opt v131`)** | **`375,45 KB`** (`384.464 B`) | **`149,81 KB`** (`153.407 B`) | Giảm **`87,57%`** so với bản `dev`; tải tức thì trên trình duyệt |
+| **`trunk build --release` (`M1 skeleton`, Tuần 2)** | **`375,45 KB`** (`384.464 B`) | **`149,81 KB`** (`153.407 B`, gzip-9) | Khung demo M1 tối giản; giảm `87,57%` so với bản `dev` |
+| **`trunk build --release` (`Full SCADA UI`, Tuần 6)** | **`990,25 KiB`** (`1.014.018 B`) | **`343,91 KiB`** (`352.168 B`, gzip-6) | Bản SCADA đầy đủ (lưu JSON tại [week6_wasm_size_benchmark.json](metrics/week6_wasm_size_benchmark.json)) |
 
 ---
 

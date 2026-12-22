@@ -20,7 +20,7 @@ database "PostGIS 16-3.4\n(7 Bảng + Trigger + ST_AsMVT)" as DB #F8FAFC
 User -> Web : Mở Bản đồ Trang trại (VD: Thuận Nam 19 - plant_id=1)
 Web -> Axum : GET /api/tiles/1/{z}/{x}/{y}.mvt
 Axum -> DB : SELECT get_solar_modules_mvt(z, x, y, 1)\n[ST_AsMVT(..., 'mvt_id') + margin 64/4096]
-DB --> Axum : Binary MVT (< 30 KB, Feature ID = mvt_id nguyên dương)
+DB --> Axum : Binary MVT (Z19 ~38 KB/tile, Feature ID = mvt_id nguyên dương)
 Axum --> Web : 200 OK (application/vnd.mapbox-vector-tile)
 Web -> Web : Render 36.739 tấm pin ở 60 FPS chồng khít nền PMTiles WebP
 

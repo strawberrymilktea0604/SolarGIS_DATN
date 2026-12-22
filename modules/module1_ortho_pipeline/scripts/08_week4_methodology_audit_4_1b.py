@@ -147,7 +147,7 @@ def _audit_plant_split_row(
         "dataset": ds_label,
         "split": sp,
         "plant_code": pcode,
-        "sensor": "DJI_P1 (100m, 1.25 cm/px)" if pcode == "BIM2" else "DJI_ZH20T (87m, 1.05 cm/px)",
+        "sensor": "DJI_P1 (100m, 1.25 cm/px)" if pcode == "BIM2" else "DJI_ZH20T (87m, 2.94 cm/px)",
         "total_images": len(p_imgs),
         "orig_positive_images": len(orig_imgs),
         "seamaug_images": len(seam_imgs),

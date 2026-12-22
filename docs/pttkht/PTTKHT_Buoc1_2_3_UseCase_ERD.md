@@ -75,7 +75,7 @@
 #### **UC06: Tương tác Bản đồ số 60 FPS & Chuyển đổi Lịch sử các Đợt bay qua JSON Delta**
 - **Tác nhân chính:** `O&M Technician`, `UAV / AI Engineer`, `System Admin`.
 - **Luồng sự kiện chính:**
-  1. Trình duyệt tải luồng Vector Tiles nhị phân (`GET /api/tiles/{plant_id}/{z}/{x}/{y}.mvt`, `< 30 KB/tile`) chồng khít lên lớp nền `PMTiles / XYZ WebP`.
+  1. Trình duyệt tải luồng Vector Tiles nhị phân (`GET /api/tiles/{plant_id}/{z}/{x}/{y}.mvt`, `Z19 ≈ 37,97 KB/tile` trung bình trên 10 ô thực tế) chồng khít lên lớp nền `PMTiles / XYZ WebP`.
   2. Khi người dùng chuyển sang xem một đợt bay lịch sử (`campaign_id`):
      - Trình duyệt gọi `map.removeFeatureState({ source: 'solargis-mvt', sourceLayer: 'solar_modules_layer' })` để xóa sạch "bóng ma trạng thái" cũ.
      - Nạp gói JSON lỗi siêu nhẹ (`GET /api/campaigns/{campaign_id}/fault_states`, `~20 KB`) qua `map.setFeatureState` theo khóa nguyên `mvt_id`.
@@ -230,7 +230,7 @@
 ## 4. BƯỚC 4: SƠ ĐỒ HOẠT ĐỘNG (ACTIVITY) & SƠ ĐỒ TUẦN TỰ (SEQUENCE)
 - **Sơ đồ Hoạt động (Activity Diagram):** [03_activity_diagrams.puml](./03_activity_diagrams.puml) — Mô tả luồng phân làn (Swimlanes) giữa `Leptos WASM + MapLibre WebGL`, `Rust Axum`, `Python AI Worker` và `PostGIS`: kiểm tra ngưỡng bức xạ $G_{\text{POA}} \ge 600\text{ W/m}^2$, xử lý song song 2 nhánh AI 2A (kiểm tra `DewarpFlag` + dự phòng `P=K`) & AI 2B (DJI SDK 4 tham số $\varepsilon=0,85$), định vị dải bay 2 chế độ (`BIDIRECTIONAL` / `UNIDIRECTIONAL_RTK_CLAMPED`), ghép cặp Hungarian hai ngưỡng, khử trùng lặp đa góc nhìn (chọn ảnh gần tâm quang học nadir nhất) và đồng bộ qua Trigger PostGIS.
 - **Sơ đồ Tuần tự (Sequence Diagram):** [04_sequence_diagrams.puml](./04_sequence_diagrams.puml) — Mô tả chi tiết 4 giai đoạn giao tiếp bất đồng bộ:
-  1. Tải Vector Tiles động `ST_AsMVT` (`< 30 KB/tile`) ở 60 FPS.
+  1. Tải Vector Tiles động `ST_AsMVT` (`Z19 ≈ 37,97 KB/tile`) chồng nền `PMTiles`.
   2. Khởi tạo đợt bay (`POST /api/campaigns`), upload cặp ảnh (`POST /api/campaigns/{id}/upload`), đẩy job qua `queue:solargis:strip_inspection_jobs` và bắn sự kiện realtime qua `pubsub:solargis:campaign_events` $\rightarrow$ SSE về `Leptos WASM`.
   3. Chuyển đổi xem đợt bay lịch sử sạch 100% không bị "bóng ma trạng thái" qua cầu nối `#[wasm_bindgen]` (`map.removeFeatureState` + gói JSON Delta `~20 KB` khớp `solar_shared` + fallback `1 = CoA 1` + lọc `Vec<f64>` trên bộ nhớ tuyến tính WASM truyền vào `['in', ['id'], ['literal', matchedMvtIds]]`).
   4. Duyệt hậu kiểm QC và kết xuất biên bản bảo trì PDF bằng `Typst` bên trong `tokio::task::spawn_blocking`.
