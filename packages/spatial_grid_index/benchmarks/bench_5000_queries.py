@@ -29,6 +29,7 @@ PLANTS = [
 
 N_QUERIES = 5000
 N_BRUTE_SAMPLE = 250   # Đo trực tiếp 250 truy vấn vét cạn rồi quy đổi tuyến tính ra 5.000 truy vấn
+N_SGI_REPEATS = 5      # Chạy 5 lượt lặp lấy trung vị (Median) chống nhiễu CPU nền
 RADIUS_M = 0.524
 SEED = 42
 
@@ -43,6 +44,19 @@ def bench_brute_force(cx: list, cy: list, qx: np.ndarray, qy: np.ndarray, radius
             dy = y - py
             if dx * dx + dy * dy <= r2:
                 total_hits += 1
+    dt = time.perf_counter() - t0
+    return dt * (N_QUERIES / len(qx)) if total_hits >= 0 else 0.0
+
+
+def bench_numpy_brute_force(cx: np.ndarray, cy: np.ndarray, qx: np.ndarray, qy: np.ndarray, radius_m: float) -> float:
+    """Vét cạn O(M × N) vector hóa bằng NumPy C (so sánh công bằng với cKDTree C++)."""
+    r2 = radius_m * radius_m
+    t0 = time.perf_counter()
+    total_hits = 0
+    for x, y in zip(qx, qy):
+        dx = cx - x
+        dy = cy - y
+        total_hits += int(np.count_nonzero(dx * dx + dy * dy <= r2))
     dt = time.perf_counter() - t0
     return dt * (N_QUERIES / len(qx)) if total_hits >= 0 else 0.0
 
@@ -64,17 +78,26 @@ def _benchmark_plant(sgi: SpatialGridIndex, rng: np.random.Generator, code: str,
     _ = sgi.get_candidates_in_radius(code, float(qx[0]), float(qy[0]), radius_m=RADIUS_M)
     warm_dt = time.perf_counter() - t_warm0
 
-    # 1) Đo thuần thời gian 5.000 truy vấn O(M log N) khi chỉ mục đã nằm trên RAM
-    t0 = time.perf_counter()
+    # 1) Đo thuần thời gian 5.000 truy vấn O(M log N) khi chỉ mục đã nằm trên RAM (trung vị 5 lượt)
+    sgi_runs: list[float] = []
     total_hits = 0
-    for x, y in zip(qx, qy):
-        cands = sgi.get_candidates_in_radius(code, float(x), float(y), radius_m=RADIUS_M)
-        total_hits += len(cands)
-    t_sgi = time.perf_counter() - t0
+    for _ in range(N_SGI_REPEATS):
+        t0 = time.perf_counter()
+        run_hits = 0
+        for x, y in zip(qx, qy):
+            cands = sgi.get_candidates_in_radius(code, float(x), float(y), radius_m=RADIUS_M)
+            run_hits += len(cands)
+        sgi_runs.append(time.perf_counter() - t0)
+        total_hits = run_hits
+    t_sgi = float(np.median(sgi_runs))
 
-    # 2) Đo vòng lặp vét cạn O(M * N)
+    # 2a) Đo vòng lặp vét cạn O(M * N) thuần Python
     t_naive = bench_brute_force(
         cx.tolist(), cy.tolist(), qx[:N_BRUTE_SAMPLE], qy[:N_BRUTE_SAMPLE], RADIUS_M
+    )
+    # 2b) Đo vét cạn O(M * N) vector hóa bằng NumPy C (so sánh công bằng với cKDTree C++)
+    t_numpy = bench_numpy_brute_force(
+        cx, cy, qx[:N_BRUTE_SAMPLE], qy[:N_BRUTE_SAMPLE], RADIUS_M
     )
 
     # 3) Đo tốc độ tra cứu điểm neo biên (100 khung ảnh UAV 60m x 45m)
@@ -87,12 +110,15 @@ def _benchmark_plant(sgi: SpatialGridIndex, rng: np.random.Generator, code: str,
     t_lm_ms = (time.perf_counter() - lm_t0) * 1000.0 / 100.0
 
     speedup = t_naive / max(t_sgi, 1e-6)
+    speedup_numpy = t_numpy / max(t_sgi, 1e-6)
     row = {
         "plant_code": code,
         "num_modules": n_mod,
         "queries": N_QUERIES,
         "sgi_time_s": round(t_sgi, 4),
         "sgi_us_per_query": round(t_sgi * 1e6 / N_QUERIES, 2),
+        "numpy_brute_time_s": round(t_numpy, 4),
+        "speedup_vs_numpy_x": round(speedup_numpy, 1),
         "naive_time_s": round(t_naive, 2),
         "speedup_x": round(speedup, 1),
         "avg_candidates": round(total_hits / N_QUERIES, 2),
@@ -100,31 +126,33 @@ def _benchmark_plant(sgi: SpatialGridIndex, rng: np.random.Generator, code: str,
         "avg_landmarks_per_frame": round(lm_total / 100.0, 1),
     }
     print(
-        f"[{code}] N={n_mod:,} | spatial_grid_index: {t_sgi:.4f}s ({t_sgi*1e6/N_QUERIES:.1f} µs/q) | "
-        f"Vét cạn O(M*N): {t_naive:.1f}s | Tăng tốc: {speedup:,.0f}x | Landmark/frame: {t_lm_ms:.2f}ms"
+        f"[{code}] N={n_mod:,} | cKDTree (med5): {t_sgi:.4f}s ({t_sgi*1e6/N_QUERIES:.1f} µs/q) | "
+        f"NumPy O(MN): {t_numpy:.3f}s ({speedup_numpy:,.1f}x) | "
+        f"Python O(MN): {t_naive:.1f}s ({speedup:,.0f}x) | Landmark/frame: {t_lm_ms:.2f}ms"
     )
     return row, warm_dt
 
 
 def _plot_latency_chart(df_bench: pd.DataFrame) -> None:
-    fig, ax = plt.subplots(figsize=(9.0, 5.0), dpi=180)
+    fig, ax = plt.subplots(figsize=(9.6, 5.2), dpi=180)
     x = np.arange(len(df_bench))
-    w = 0.36
-    b1 = ax.bar(x - w / 2, df_bench["naive_time_s"], w, label="Vét cạn O(M × N)", color="#dc2626")
-    b2 = ax.bar(x + w / 2, df_bench["sgi_time_s"], w, label="spatial_grid_index O(M log N)", color="#16a34a")
+    w = 0.26
+    b1 = ax.bar(x - w, df_bench["naive_time_s"], w, label="Vét cạn Python O(M × N)", color="#dc2626")
+    b2 = ax.bar(x, df_bench["numpy_brute_time_s"], w, label="Vét cạn NumPy C O(M × N)", color="#f59e0b")
+    b3 = ax.bar(x + w, df_bench["sgi_time_s"], w, label="spatial_grid_index cKDTree O(M log N)", color="#16a34a")
     ax.axhline(0.2, color="#2563eb", linestyle="--", linewidth=1.3, label="Ngưỡng mục tiêu (< 0.2s)")
     ax.set_yscale("log")
-    ax.set_ylim(0.015, float(df_bench["naive_time_s"].max()) * 3.8)
+    ax.set_ylim(0.015, float(df_bench["naive_time_s"].max()) * 4.2)
     ax.set_xticks(x)
     ax.set_xticklabels(df_bench["plant_code"], fontsize=10, fontweight="bold")
     ax.set_ylabel("Thời gian thực thi 5.000 truy vấn (giây - thang log)")
     ax.set_title(
-        "Đầu việc 3.1: So sánh tốc độ tra cứu 5.000 hộp dự đoán trên 4 nhà máy (r = 0.524m)",
-        fontsize=11,
+        "Đầu việc 3.1: So sánh tốc độ tra cứu 5.000 hộp dự đoán trên 4 nhà máy (r = 0.524m, median 5 lượt)",
+        fontsize=10.6,
         fontweight="bold",
         pad=10,
     )
-    ax.legend(loc="center right", fontsize=9)
+    ax.legend(loc="center right", fontsize=8.4)
     ax.grid(axis="y", linestyle="--", alpha=0.35)
     for rect, val in zip(b1, df_bench["naive_time_s"]):
         ax.text(
@@ -133,18 +161,29 @@ def _plot_latency_chart(df_bench: pd.DataFrame) -> None:
             f"{val:.1f}s",
             ha="center",
             va="bottom",
-            fontsize=8.5,
+            fontsize=8.0,
             fontweight="bold",
             color="#991b1b",
         )
-    for rect, val, sp in zip(b2, df_bench["sgi_time_s"], df_bench["speedup_x"]):
+    for rect, val, sp in zip(b2, df_bench["numpy_brute_time_s"], df_bench["speedup_vs_numpy_x"]):
+        ax.text(
+            rect.get_x() + rect.get_width() / 2,
+            val * 1.18,
+            f"{val:.2f}s\n({sp:,.1f}x)",
+            ha="center",
+            va="bottom",
+            fontsize=7.3,
+            fontweight="bold",
+            color="#92400e",
+        )
+    for rect, val, sp in zip(b3, df_bench["sgi_time_s"], df_bench["speedup_x"]):
         ax.text(
             rect.get_x() + rect.get_width() / 2,
             val * 1.22,
             f"{val:.3f}s\n({sp:,.0f}x)",
             ha="center",
             va="bottom",
-            fontsize=8.2,
+            fontsize=7.3,
             fontweight="bold",
             color="#14532d",
         )
@@ -238,7 +277,7 @@ Chi tiết số liệu: [metrics/ai1_4plants_summary.csv](metrics/ai1_4plants_su
     )
     summary_bullets.insert(
         1,
-        f"- Tỷ lệ khớp thực tế 1-đối-1 với bộ lưới chuẩn V3 (`{tot_gt:,}` tấm, bán kính khớp tâm `r <= 0.524m` của `spatial_grid_index`) đạt tổng cộng **`{tot_r_pct:.2f}%` (`{tot_m_r:,}/{tot_gt:,}` tấm)**; đặc biệt tại **`TT12`** đạt **`{tt12_row['gt_recall_r0524_pct']:.2f}%` (`{int(tt12_row['gt_matched_r0524']):,}/{int(tt12_row['gt_completed']):,}`)** — cải thiện rõ rệt so với mức `95.62%` trước khi chuẩn hóa PCA khóa hướng V3 và tăng cường `SeamlineShift + ElasticTransform`.",
+        f"- Tỷ lệ khớp tâm GT trong bán kính `r <= 0.524m` (truy vấn `k=1` KD-Tree — **không phải** Precision hay mAP; còn **`{tot_gt - tot_m_r:,}` tấm GT chưa khớp**) đạt **`{tot_r_pct:.2f}%` (`{tot_m_r:,}/{tot_gt:,}` tấm)** và đối chứng `Skew-IoU >= 0.50` đạt **`{tot_iou_pct:.2f}%`**; riêng tại **`TT12`** đạt **`{tt12_row['gt_recall_r0524_pct']:.2f}%` (`{int(tt12_row['gt_matched_r0524']):,}/{int(tt12_row['gt_completed']):,}`)**.",
     )
 
     ai1_rows_md = [
@@ -268,7 +307,11 @@ Chi tiết số liệu: [metrics/ai1_4plants_summary.csv](metrics/ai1_4plants_su
 | :---: | :---: | ---: | ---: | ---: | ---: | ---: | :---: | :---: | ---: |
 {ai1_lines}
 
-> *Ghi chú tại `TT12`:* Đa giác bao `aoi_boundary` trong tệp gốc bao trùm thêm một số cụm bàn pin thực tế ở rìa chưa số hóa tay trong lớp `modules` (nên tổng số hộp AI 1 phát hiện trong AOI là `37,860` so với `36,997` tấm GT, tức `102.33%`), trong khi độ phủ khớp tâm 1-đối-1 trực tiếp trên `36,997` tấm GT chuẩn đạt **`{tt12_row['gt_recall_r0524_pct']:.2f}%`**.
+> *Ghi chú diễn giải quan trọng:*
+> - **Tỷ lệ `{tot_r_pct:.2f}%` là tỷ lệ khớp tâm với lưới GT (`k=1` KD-Tree, `r ≤ 0.524m`)**, không phải Precision hay mAP (còn `{tot_gt - tot_m_r:,}` tấm GT chưa khớp). Kiểm chứng đối chứng `Skew-IoU ≥ 0.50` đạt `{tot_iou_pct:.2f}%` khẳng định chất lượng chồng lấn hình học.
+> - **Ngoài AOI (`{tot_out:,}` hộp):** chủ yếu nằm ở các vùng tấm pin thực tế chưa vẽ tay tại `TT12` và `BIM2`, cần lọc/đánh dấu ngoài AOI trước khi đưa vào báo cáo vận hành chính thức.
+> - **Tại `TN19` (`gt_matched_r0524 = 36,705 > inside_aoi = 36,702`):** do 3 tấm sát ranh giới `aoi_boundary` có tâm dự đoán lệch vài cm ra ngoài biên AOI nhưng vẫn nằm trong bán kính khớp `r ≤ 0.524m` so với tâm GT.
+> - **Tại `TT12`:** đa giác `aoi_boundary` gốc bao trùm thêm một số cụm bàn pin ở rìa chưa số hóa tay trong lớp `modules` (nên số hộp trong AOI là `37,860` so với `36,997` GT, `102.33%`).
 
 Chi tiết số liệu: [metrics/ai1_4plants_summary.csv](metrics/ai1_4plants_summary.csv).
 
@@ -310,12 +353,13 @@ def main():
         "max_5000_queries_s": float(df_bench["sgi_time_s"].max()),
         "target_lt_0_2s_passed": bool((df_bench["sgi_time_s"] < 0.2).all()),
         "mean_speedup_x": round(float(df_bench["speedup_x"].mean()), 1),
+        "mean_speedup_vs_numpy_x": round(float(df_bench["speedup_vs_numpy_x"].mean()), 1),
     }
 
     ai1_section = _build_ai1_report_section(summary_bullets, verify_payload)
 
     summary_bullets.append(
-        f"- Truy vấn lân cận `5,000` hộp dự đoán (`r = 0.524m`) qua `spatial_grid_index` đạt **`{df_bench['sgi_time_s'].min():.4f}s – {df_bench['sgi_time_s'].max():.4f}s`** (~`{df_bench['sgi_us_per_query'].mean():.1f} µs/truy vấn`, vượt xa mục tiêu `< 0.2s`), nhanh gấp **`{df_bench['speedup_x'].min():,.0f}× – {df_bench['speedup_x'].max():,.0f}×`** so với vòng lặp vét cạn $O(M \\times N)$."
+        f"- Truy vấn lân cận `5,000` hộp dự đoán (`r = 0.524m`, trung vị `{N_SGI_REPEATS}` lượt) qua `spatial_grid_index` đạt **`{df_bench['sgi_time_s'].min():.4f}s – {df_bench['sgi_time_s'].max():.4f}s`** (~`{df_bench['sgi_us_per_query'].mean():.1f} µs/truy vấn`, vượt mục tiêu `< 0.2s`), nhanh gấp **`{df_bench['speedup_vs_numpy_x'].min():,.1f}× – {df_bench['speedup_vs_numpy_x'].max():,.1f}×`** so với **vét cạn NumPy C** $O(M \\times N)$ và **`{df_bench['speedup_x'].min():,.0f}× – {df_bench['speedup_x'].max():,.0f}×`** so với vòng `for` Python thuần."
     )
 
     (MET_DIR / "verification_results_task3_1.json").write_text(
@@ -323,7 +367,7 @@ def main():
     )
 
     bench_lines = "\n".join(
-        f"| **{r['plant_code']}** | `{int(r['num_modules']):,}` | **`{r['sgi_time_s']:.4f}s`** | `{r['sgi_us_per_query']:.1f} µs` | `{r['naive_time_s']:.1f}s` | **`{r['speedup_x']:,.0f}×`** | `{r['landmark_ms_per_frame']:.2f} ms` |"
+        f"| **{r['plant_code']}** | `{int(r['num_modules']):,}` | **`{r['sgi_time_s']:.4f}s`** | `{r['sgi_us_per_query']:.1f} µs` | `{r['numpy_brute_time_s']:.3f}s` (**`{r['speedup_vs_numpy_x']:,.1f}×`**) | `{r['naive_time_s']:.1f}s` (**`{r['speedup_x']:,.0f}×`**) | `{r['landmark_ms_per_frame']:.2f} ms` |"
         for _, r in df_bench.iterrows()
     )
 
@@ -334,10 +378,10 @@ def main():
 {chr(10).join(summary_bullets)}
 
 {ai1_section}
-## 3. Benchmark Thư viện `spatial_grid_index` (`5,000` truy vấn, `r = 0.524m`)
+## 3. Benchmark Thư viện `spatial_grid_index` (`5,000` truy vấn, `r = 0.524m`, median `{N_SGI_REPEATS}` lượt)
 
-| Mã nhà máy | Số tấm pin (`N`) | `spatial_grid_index` (`5,000` q) | Độ trễ / truy vấn | Vét cạn $O(M \\times N)$ | Tăng tốc | Landmark / khung `60×45m` |
-| :---: | ---: | :---: | ---: | ---: | :---: | ---: |
+| Mã nhà máy | Số tấm pin (`N`) | `spatial_grid_index` (`5,000` q) | Độ trễ / truy vấn | Vét cạn NumPy C $O(M \\times N)$ | Vét cạn Python $O(M \\times N)$ | Landmark / khung `60×45m` |
+| :---: | ---: | :---: | ---: | :---: | :---: | ---: |
 {bench_lines}
 
 Chi tiết số liệu: [metrics/spatial_index_benchmark_5000.csv](metrics/spatial_index_benchmark_5000.csv), [metrics/verification_results_task3_1.json](metrics/verification_results_task3_1.json).

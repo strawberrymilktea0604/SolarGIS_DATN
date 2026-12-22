@@ -88,6 +88,8 @@ from modules.module2_uav_thermal_ai.preprocessing.dji_dirp_decoder import (
 )
 from modules.module2_uav_thermal_ai.preprocessing.iec_62446_3_classifier import (
     FAULT_CLASS_ID_TO_NAME,
+    compute_delta_t_normalized,
+    get_iec_irradiance_exponent,
 )
 
 logging.basicConfig(
@@ -1223,12 +1225,13 @@ def _mock_detect_faults_for_strip(
     ]
 
     updated_modules: List[Dict[str, Any]] = []
-    norm_factor = 1000.0 / max(irradiance_wm2, 100.0)
+    safe_irradiance = max(irradiance_wm2, 100.0)
 
     with conn.cursor() as cur:
         for idx, (mvt_id, module_id, geom_wkt) in enumerate(sample_modules):
             fault_cls, coa_cls, om_prio, t_max, dt_meas = fault_patterns[idx % len(fault_patterns)]
-            dt_norm = round(dt_meas * norm_factor, 2)
+            exponent_x = get_iec_irradiance_exponent(fault_cls)
+            dt_norm = round(compute_delta_t_normalized(dt_meas, safe_irradiance, exponent_x=exponent_x), 2)
             t_med = round(t_max - dt_meas, 2)
             best_pair_id = image_pairs[idx]["image_pair_id"] if idx < len(image_pairs) else None
             qc_status = "PENDING_QC" if idx == len(sample_modules) - 1 else "AUTO_VERIFIED"
@@ -1460,7 +1463,9 @@ def process_strip_job(
         + `MultiViewAggregation` -> Bulk UPSERT `module_inspection_logs` kích hoạt Trigger `MAX(flight_date)`).
     """
     t0 = time.perf_counter()
-    sanitize_strip_job_paths(job)
+    is_real_ai = WORKER_MODE in ("REAL_AI", "REAL")
+    if is_real_ai:
+        sanitize_strip_job_paths(job)
     campaign_id = job["campaign_id"]
     plant_id = int(job["plant_id"])
     strip_id = job.get("strip_id", "UNKNOWN_STRIP")
@@ -1481,7 +1486,7 @@ def process_strip_job(
         n_matched_raw=0,
         mean_aisle_intrusion_rate=0.0,
     )
-    if WORKER_MODE in ("REAL_AI", "REAL"):
+    if is_real_ai:
         _run_with_db_conn(conn, db_pool, lambda c: _mark_campaign_processing_ai(c, campaign_id))
         pipeline = _get_or_init_real_ai_pipeline()
         agg_summary, diag = pipeline.run_strip_pipelined(job)

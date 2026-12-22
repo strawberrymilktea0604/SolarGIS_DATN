@@ -521,8 +521,7 @@ def _collect_corner_correspondences(
             continue
 
         dcy = _compute_pair_dcy(rec, best_beta, nominal_alt, camera_model)
-        h_eff = h_curr.copy()
-        h_eff[1, 2] += dcy
+        h_eff = apply_along_track_shift(h_curr, dcy)
         r_centers = r_boxes.mean(axis=1)
 
         for t_poly in t_boxes:

@@ -138,7 +138,7 @@
   * **Bước 1:** Viết đặc tả 7 Use Cases, vẽ sơ đồ phân rã chức năng FDD, sơ đồ Use Case và vẽ sơ đồ ERD 7 bảng chuẩn 3NF (`solar_plants`, `solar_blocks`, `solar_strings`, `solar_modules`, `flight_campaigns`, `raw_image_pairs`, `module_inspection_logs`).
   * **Bước 2:** Dựng Docker `postgis/postgis:16-3.4` tự động nạp 4 tệp khởi tạo (`01_schema.sql` $\rightarrow$ `04_seed_and_benchmark.sql`), nạp toàn bộ đa giác tấm pin từ các file `.gpkg` của 4 trang trại qua `ingest_gpkg_to_postgis.py`, tạo chỉ mục không gian R-Tree `GIST (geom)`, tạo Trigger `trg_sync_module_health_after_inspection` bắt đủ `INSERT / UPDATE / DELETE` (kiểm tra `v_camp_date = MAX(flight_date)`, lọc `qc_status <> 'QC_REJECTED'` và chọn `ORDER BY iec_coa_class DESC` khi 1 tấm pin có nhiều lỗi) và viết hàm SQL `get_solar_modules_mvt(z, x, y, plant_id)` dùng `ST_AsMVT(tile, 'solar_modules_layer', 4096, 'geom', 'mvt_id')` (trong đó `SELECT m.mvt_id, m.mvt_id AS mvt_id_prop, m.module_id, ...`) và `ST_TileEnvelope(z, x, y, margin => (64.0 / 4096.0))`.
 * **4. Khảo sát như thế nào:**
-  * Chạy `EXPLAIN ANALYZE` đo thời gian truy vấn và dung lượng gói tin truyền qua mạng giữa **Xuất GeoJSON thô (`~18 MB`, mất `> 800 ms`)** với **Xuất Vector Tiles động `ST_AsMVT` (`< 30 KB/tile`, chỉ mất `< 8 ms`)** để đưa vào Chương 2 và Chương 4 báo cáo.
+  * Chạy `EXPLAIN ANALYZE` đo thời gian truy vấn và dung lượng gói tin truyền qua mạng giữa **Xuất GeoJSON thô (`~18 MB`, mất `> 800 ms`)** với **Xuất Vector Tiles động `ST_AsMVT` (`Z19 ≈ 37,97 KB/tile`, chỉ mất `~8,56 ms`)** để đưa vào Chương 2 và Chương 4 báo cáo.
 
 ---
 

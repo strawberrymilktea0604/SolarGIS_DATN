@@ -291,6 +291,83 @@ def test_path_jail_blocks_traversal_and_outside_paths(tmp_path: Path) -> None:
         sanitize_strip_job_paths(bad_job, allowed_roots=[allowed])
 
 
+def test_mock_mode_skips_path_jail_for_linux_app_data_paths(monkeypatch: pytest.MonkeyPatch) -> None:
+    from modules.module2_uav_thermal_ai.worker import redis_consumer
+
+    monkeypatch.setattr(redis_consumer, "WORKER_MODE", "MOCK")
+    monkeypatch.setattr(
+        redis_consumer,
+        "_run_mock_strip_job",
+        lambda _conn, _job, _cid: (
+            [{"mvt_id": 1, "module_id": "tn19_b1_s1_00001", "iec_coa_class": 2}],
+            True,
+        ),
+    )
+    job = {
+        "campaign_id": "c-mock-01",
+        "plant_id": 1,
+        "strip_id": "TN19_MOCK_31M_STRIP_01",
+        "image_pairs": [
+            {
+                "image_pair_id": "p1",
+                "rgb_path": "/app/data/raw/TN19/mock/DJI_20260411_0001_W.JPG",
+                "thermal_path": "/app/data/raw/TN19/mock/DJI_20260411_0001_T.JPG",
+            }
+        ],
+    }
+    evt = redis_consumer.process_strip_job(conn=object(), job=job)
+    assert evt["event_type"] == "STRIP_PROCESSED"
+    assert len(evt["updated_modules"]) == 1
+
+
+def test_mock_detect_uses_iec_clause_7_4_exponent_per_fault_class() -> None:
+    from modules.module2_uav_thermal_ai.worker import redis_consumer
+
+    class _FakeCursor:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def execute(self, _sql, _params=None):
+            return None
+
+        def fetchall(self):
+            return [
+                (1, "tn19_b1_s1_00001", "POLYGON((0 0,1 0,1 1,0 1,0 0))"),
+                (2, "tn19_b1_s1_00002", "POLYGON((0 0,1 0,1 1,0 1,0 0))"),
+                (3, "tn19_b1_s1_00003", "POLYGON((0 0,1 0,1 1,0 1,0 0))"),
+                (4, "tn19_b1_s1_00004", "POLYGON((0 0,1 0,1 1,0 1,0 0))"),
+                (5, "tn19_b1_s1_00005", "POLYGON((0 0,1 0,1 1,0 1,0 0))"),
+            ]
+
+    class _FakeConn:
+        def cursor(self):
+            return _FakeCursor()
+
+        def commit(self):
+            return None
+
+    job = {
+        "campaign_id": "c-mock-iec",
+        "plant_id": 1,
+        "env_params": {"irradiance_wm2": 845.0},
+        "image_pairs": [{"image_pair_id": f"p{i}"} for i in range(5)],
+    }
+    rows = redis_consumer._mock_detect_faults_for_strip(_FakeConn(), job)
+    by_idx = {r["mvt_id"]: r for r in rows}
+    # SingleHotSpot (x = 1.5 theo Điều 7.4 IEC TS 62446-3) tại G_POA = 845 W/m²
+    assert by_idx[1]["fault_class"] == "SingleHotSpot"
+    assert by_idx[1]["temp_delta_norm_1000wm2_c"] == 15.96
+    assert by_idx[5]["fault_class"] == "SingleHotSpot"
+    assert by_idx[5]["temp_delta_norm_1000wm2_c"] == 11.33
+    # Các lớp diện rộng (x = 1.0)
+    assert by_idx[2]["temp_delta_norm_1000wm2_c"] == 25.8
+    assert by_idx[3]["temp_delta_norm_1000wm2_c"] == 30.89
+    assert by_idx[4]["temp_delta_norm_1000wm2_c"] == 23.08
+
+
 def test_extract_fault_temperatures_handles_nan_pixels() -> None:
     temp_map = np.full((64, 64), 40.0, dtype=np.float32)
     temp_map[20:31, 20:31] = float("nan")
