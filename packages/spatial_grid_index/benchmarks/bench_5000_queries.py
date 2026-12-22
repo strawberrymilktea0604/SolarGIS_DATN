@@ -235,11 +235,13 @@ def _plot_ai1_coverage_chart(df_ai1: pd.DataFrame, has_r0524: bool) -> None:
 
 
 def _build_ai1_report_section(summary_bullets: list, verify_payload: dict) -> str:
-    if not AI1_CSV.exists():
+    src_csv = AI1_CSV if AI1_CSV.exists() else (MET_DIR / "ai1_4plants_summary.csv")
+    if not src_csv.exists():
         return ""
 
-    shutil.copy2(AI1_CSV, MET_DIR / "ai1_4plants_summary.csv")
-    df_ai1 = pd.read_csv(AI1_CSV)
+    if src_csv != (MET_DIR / "ai1_4plants_summary.csv"):
+        shutil.copy2(src_csv, MET_DIR / "ai1_4plants_summary.csv")
+    df_ai1 = pd.read_csv(src_csv)
     has_r0524 = "gt_recall_r0524_pct" in df_ai1.columns
     _plot_ai1_coverage_chart(df_ai1, has_r0524)
 
