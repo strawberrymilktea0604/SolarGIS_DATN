@@ -156,6 +156,48 @@ def _parse_pmtiles_dir(data: bytes) -> list[tuple[int, int, int, int]]:
     return list(zip(tile_ids, run_lengths, lengths, offsets))
 
 
+def _append_pmtiles_run_coords(
+    by_z: dict[int, list[tuple[int, int]]],
+    start_id: int,
+    run_len: int,
+) -> None:
+    for k in range(run_len):
+        z, x, y = _pmtiles_id_to_zxy(start_id + k)
+        by_z.setdefault(z, []).append((x, y))
+
+
+def _collect_pmtiles_coords_by_zoom(
+    buf: bytes,
+    root_off: int,
+    root_len: int,
+    leaf_off: int,
+    internal_comp: int,
+) -> dict[int, list[tuple[int, int]]]:
+    import gzip
+
+    def _decomp(b: bytes) -> bytes:
+        return gzip.decompress(b) if internal_comp == 2 else b
+
+    by_z: dict[int, list[tuple[int, int]]] = {}
+    root_entries = _parse_pmtiles_dir(_decomp(buf[root_off:root_off + root_len]))
+    for tid, rl, length, off in root_entries:
+        if rl != 0:
+            _append_pmtiles_run_coords(by_z, tid, rl)
+            continue
+        leaf_entries = _parse_pmtiles_dir(_decomp(buf[leaf_off + off:leaf_off + off + length]))
+        for stid, srl, _, _ in leaf_entries:
+            _append_pmtiles_run_coords(by_z, stid, srl)
+    return by_z
+
+
+def _bbox_tile_count(pts: list[tuple[int, int]]) -> int:
+    if not pts:
+        return 0
+    xs = [q[0] for q in pts]
+    ys = [q[1] for q in pts]
+    return (max(xs) - min(xs) + 1) * (max(ys) - min(ys) + 1)
+
+
 def inspect_pmtiles_v3_raster_stats(pmtiles_path: Path) -> dict | None:
     """
     Giải mã trực tiếp header & thư mục nhị phân PMTiles v3 để lấy:
@@ -166,7 +208,6 @@ def inspect_pmtiles_v3_raster_stats(pmtiles_path: Path) -> dict | None:
     """
     if not pmtiles_path.exists():
         return None
-    import gzip
     import struct
 
     buf = pmtiles_path.read_bytes()
@@ -176,28 +217,8 @@ def inspect_pmtiles_v3_raster_stats(pmtiles_path: Path) -> dict | None:
     n_addr, _, _ = struct.unpack("<QQQ", buf[72:96])
     internal_comp = buf[97]
 
-    def _decomp(b: bytes) -> bytes:
-        return gzip.decompress(b) if internal_comp == 2 else b
-
-    by_z: dict[int, list[tuple[int, int]]] = {}
-    for tid, rl, length, off in _parse_pmtiles_dir(_decomp(buf[root_off:root_off + root_len])):
-        if rl == 0:
-            for stid, srl, _, _ in _parse_pmtiles_dir(_decomp(buf[leaf_off + off:leaf_off + off + length])):
-                for k in range(srl):
-                    z, x, y = _pmtiles_id_to_zxy(stid + k)
-                    by_z.setdefault(z, []).append((x, y))
-        else:
-            for k in range(rl):
-                z, x, y = _pmtiles_id_to_zxy(tid + k)
-                by_z.setdefault(z, []).append((x, y))
-
-    bbox_15_21 = 0
-    for z in range(15, 22):
-        pts = by_z.get(z, [])
-        if pts:
-            xs = [q[0] for q in pts]
-            ys = [q[1] for q in pts]
-            bbox_15_21 += (max(xs) - min(xs) + 1) * (max(ys) - min(ys) + 1)
+    by_z = _collect_pmtiles_coords_by_zoom(buf, root_off, root_len, leaf_off, internal_comp)
+    bbox_15_21 = sum(_bbox_tile_count(by_z.get(z, [])) for z in range(15, 22))
 
     xs21 = [q[0] for q in by_z[21]]
     ys21 = [q[1] for q in by_z[21]]
