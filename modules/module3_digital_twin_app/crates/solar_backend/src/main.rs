@@ -2848,14 +2848,14 @@ async fn load_campaign_report_data(
     .map_err(|e| e.to_string())?;
 
     let mut total_logs: i64 = 0;
-    let mut coa2_count: i64 = 0;
-    let mut coa3_count: i64 = 0;
+    let mut coa2_log_count: i64 = 0;
+    let mut coa3_log_count: i64 = 0;
     let mut pending_qc_count: i64 = 0;
     let mut auto_verified_count: i64 = 0;
     let mut human_confirmed_count: i64 = 0;
     let mut human_corrected_count: i64 = 0;
     let mut qc_rejected_count: i64 = 0;
-    let mut active_faulty_modules = std::collections::HashSet::<String>::new();
+    let mut module_max_coa = std::collections::HashMap::<String, i16>::new();
     let mut faults = Vec::with_capacity(log_rows.len());
 
     for r in log_rows {
@@ -2874,11 +2874,18 @@ async fn load_campaign_report_data(
             // Không đưa bản ghi lỗi giả đã bị kỹ sư QC bác bỏ vào danh mục bảo trì O&M
             continue;
         }
-        active_faulty_modules.insert(mod_id.clone());
+        module_max_coa
+            .entry(mod_id.clone())
+            .and_modify(|prev| {
+                if coa > *prev {
+                    *prev = coa;
+                }
+            })
+            .or_insert(coa);
         if coa == 3 {
-            coa3_count += 1;
+            coa3_log_count += 1;
         } else if coa == 2 {
-            coa2_count += 1;
+            coa2_log_count += 1;
         }
 
         faults.push(report::ReportFaultRow {
@@ -2917,8 +2924,11 @@ async fn load_campaign_report_data(
         });
     }
 
-    let active_faults = coa2_count + coa3_count;
-    let coa1_estimated = (total_modules - active_faulty_modules.len() as i64).max(0);
+    let active_faults = coa2_log_count + coa3_log_count;
+    let coa3_count = module_max_coa.values().filter(|&&v| v == 3).count() as i64;
+    let coa2_count = module_max_coa.values().filter(|&&v| v == 2).count() as i64;
+    let active_faulty_modules_count = module_max_coa.len() as i64;
+    let coa1_estimated = (total_modules - active_faulty_modules_count).max(0);
     let (human_review_ratio_pct, online_precision_pct) = report::compute_qc_ratios(
         total_modules,
         pending_qc_count,
@@ -2927,6 +2937,7 @@ async fn load_campaign_report_data(
         human_corrected_count,
         qc_rejected_count,
     );
+    let gsd_thermal_opt: Option<f64> = c.get("gsd_thermal_cm");
 
     Ok(Some(report::IecReportData {
         generated_at: Utc::now().format("%Y-%m-%d %H:%M UTC").to_string(),
@@ -2944,10 +2955,10 @@ async fn load_campaign_report_data(
                 .get::<Option<f64>, _>("planned_altitude_m")
                 .map(|v| format!("{:.1}", v))
                 .unwrap_or_else(|| "N/A".to_string()),
-            gsd_thermal_cm: c
-                .get::<Option<f64>, _>("gsd_thermal_cm")
+            gsd_thermal_cm: gsd_thermal_opt
                 .map(|v| format!("{:.2}", v))
                 .unwrap_or_else(|| "N/A".to_string()),
+            gsd_is_cell_level: gsd_thermal_opt.map(|v| v <= 3.12),
             irradiance_wm2,
             ambient_temp_c: c.get("ambient_temp_c"),
             wind_speed_ms: c.get("wind_speed_ms"),
@@ -2963,6 +2974,9 @@ async fn load_campaign_report_data(
             coa1_estimated,
             coa2_count,
             coa3_count,
+            coa2_log_count,
+            coa3_log_count,
+            active_faulty_modules_count,
             pending_qc_count,
             auto_verified_count,
             human_confirmed_count,

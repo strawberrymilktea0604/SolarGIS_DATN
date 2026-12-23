@@ -486,7 +486,7 @@ def build_cross_sensor_table() -> List[Dict[str, Any]]:
         {
             "plant_code": "TT12",
             "camera_model": "DJI_ZH20T",
-            "rtk_status": "RTK Fix (Floating PV)",
+            "rtk_status": "RTK Fix (Ground PV)",
             "flight_alt_m": 39.0,
             "gsd_thermal_cm_px": zh_39.gsd_thermal_cm_px,
             "pixels_per_cell": zh_39.pixels_per_cell,
@@ -496,7 +496,7 @@ def build_cross_sensor_table() -> List[Dict[str, Any]]:
             "strip_mean_iou": 0.6606,
             "stride1_cf_id_agree_pct": 73.30,
             "stride1_aisle_intr_pct": 11.63,
-            "notes": "ĐMT nổi mặt nước: bão hòa AGC làm tụt AI 2B xuống 6.40% (conf=0.001); ở ngưỡng vận hành conf=0.25, 16-bit Dynamic Ironbow (p20–p99.7) nâng từ 2.48% -> 13.91% (5.61x) & vùng khuyết CAD đẩy PENDING_QC.",
+            "notes": "ĐMT mặt đất (nền đất/cỏ & bóng che): bão hòa AGC 8-bit làm tụt AI 2B xuống 6.40% (conf=0.001); ở ngưỡng vận hành conf=0.25, 16-bit Dynamic Ironbow (p20–p99.7) nâng từ 2.48% -> 13.91% (5.61x) & vùng khuyết CAD đẩy PENDING_QC.",
         },
         {
             "plant_code": "BIM2",
@@ -550,10 +550,10 @@ def build_failure_cases_taxonomy() -> List[Dict[str, Any]]:
     return [
         {
             "case_id": "FC-01",
-            "category": "Bão hòa AGC trên ĐMT nổi mặt nước (Thermal AGC Saturation)",
+            "category": "Bão hòa AGC trên ĐMT mặt đất (Thermal AGC Saturation)",
             "affected_dataset": "TT12_39M (56 ảnh HardAGC_39M_TT12)",
             "quantitative_impact": "AI 2B mAP@50 giảm từ 84.33% (31M) xuống 6.40% (conf=0.001; hoặc 2.48% tại conf=0.25) trên ảnh 8-bit AGC gốc.",
-            "root_cause": "Mặt nước hồ lạnh hơn nhiều so với mặt kính PV kéo giãn thang màu AGC 8-bit, làm chìm hoàn toàn tương phản điểm nóng.",
+            "root_cause": "Độ chênh nhiệt giữa nền đất/thảm cỏ mát hoặc vùng bóng che với mặt kính PV kéo giãn thang màu AGC 8-bit (cộng độ cao 39m chỉ đạt 4.50 px/cell), làm chìm tương phản điểm nóng.",
             "system_mitigation": "Tái tạo ảnh Ironbow động từ ma trận nhiệt 16-bit libdirp (p20–p99.7, span 14–42°C) nâng Recall 6.0x–7.7x và mAP@50@conf0.25 từ 2.48% -> 13.91% (5.61x) mà không cần train lại; hướng mở: huấn luyện trực tiếp trên tensor Celsius 16-bit.",
         },
         {
@@ -577,7 +577,7 @@ def build_failure_cases_taxonomy() -> List[Dict[str, Any]]:
             "category": "Vùng khuyết Đa giác CAD & Biến dạng Đường ghép Mảnh Ortho (Seamline / Missing GPKG)",
             "affected_dataset": "TT12_39M (Aisle-Intrusion 11.63%) & các vùng seamline 4 nhà máy",
             "quantitative_impact": "100% phát hiện rơi ngoài đa giác CAD (vùng chưa vẽ .gpkg) bị loại trước UPSERT; vùng méo seamline trên QGIS gốc bị bỏ trống 5.955 tấm.",
-            "root_cause": "Lưới .gpkg vẽ tay ban đầu bỏ trống vùng méo đường ghép ảnh hoặc giàn phao di dịch trên mặt nước.",
+            "root_cause": "Lưới .gpkg vẽ tay ban đầu bỏ trống vùng méo đường ghép ảnh hoặc sai lệch ranh giới CAD thực địa.",
             "system_mitigation": "Module 1 (PCA Row-Wise Covariance + AI 1 SeamlineShift + Topological Snapping) khôi phục +5.955 tấm; Module 2 bật cổng Aisle-Intrusion > 8% tự động gắn cờ PENDING_QC.",
         },
     ]
@@ -692,8 +692,8 @@ def _render_fc01_panel(ax: Any, decoder: DJIDirpDecoder) -> None:
             ax.imshow(cv2.cvtColor(combined, cv2.COLOR_BGR2RGB))
             ax.axvline(img_agc.shape[1], color="white", linestyle="--", linewidth=2)
             ax.set_title(
-                "FC-01: Bão hòa AGC 39m TT12 (Trái: 8-bit gốc 2.48% @conf0.25 | Phải: 16-bit Ironbow 13.91% = 5.61×)",
-                fontsize=9.5,
+                "FC-01: Bão hòa AGC 39m TT12\n(Trái: 8-bit gốc 2.48% @conf0.25 | Phải: 16-bit Ironbow 13.91% = 5.61×)",
+                fontsize=9.0,
                 fontweight="bold",
             )
             ax.axis("off")
@@ -701,7 +701,7 @@ def _render_fc01_panel(ax: Any, decoder: DJIDirpDecoder) -> None:
         except Exception:
             pass
     ax.imshow(cv2.cvtColor(img_agc, cv2.COLOR_BGR2RGB))
-    ax.set_title("FC-01: Bão hòa AGC trên ĐMT nổi TT12 (39m)", fontsize=9.5, fontweight="bold")
+    ax.set_title("FC-01: Bão hòa AGC trên ĐMT mặt đất TT12 (39m)", fontsize=9.0, fontweight="bold")
     ax.axis("off")
 
 
@@ -730,8 +730,8 @@ def _render_fig3_failure_cases(best_spot_ex: Optional[Dict[str, Any]], decoder: 
         d42 = best_spot_ex["deltas_by_alt"][42.0]
         d87 = best_spot_ex["deltas_by_alt"][87.0]
         axes[0, 1].set_title(
-            f"FC-02: Spot-Size Effect cùng SingleHotSpot (31m: ΔT={d31:.1f}°C | 42m: {d42:.1f}°C | 87m: {d87:.1f}°C)",
-            fontsize=9.5,
+            f"FC-02: Spot-Size Effect cùng SingleHotSpot\n(31m: ΔT={d31:.1f}°C | 42m: {d42:.1f}°C | 87m: {d87:.1f}°C)",
+            fontsize=9.0,
             fontweight="bold",
         )
     axes[0, 1].axis("off")
@@ -741,8 +741,8 @@ def _render_fig3_failure_cases(best_spot_ex: Optional[Dict[str, Any]], decoder: 
         img_b = imread_unicode(bim2_imgs[min(5, len(bim2_imgs) - 1)])
         axes[1, 0].imshow(cv2.cvtColor(img_b, cv2.COLOR_BGR2RGB))
         axes[1, 0].set_title(
-            "FC-03: BIM2 DJI_M2EA 30m Non-RTK (f=9mm -> 3.90 px/cell, P95=94.1cm -> 4 track ID_CONFLICT đẩy PENDING_QC)",
-            fontsize=9.5,
+            "FC-03: BIM2 DJI_M2EA 30m Non-RTK\n(f=9mm → 3.90 px/cell, P95=94.1cm → 4 track ID_CONFLICT đẩy PENDING_QC)",
+            fontsize=9.0,
             fontweight="bold",
         )
     axes[1, 0].axis("off")
@@ -753,13 +753,13 @@ def _render_fig3_failure_cases(best_spot_ex: Optional[Dict[str, Any]], decoder: 
         img_w_s = cv2.resize(img_w, (640, 480), interpolation=cv2.INTER_AREA)
         axes[1, 1].imshow(cv2.cvtColor(img_w_s, cv2.COLOR_BGR2RGB))
         axes[1, 1].set_title(
-            "FC-04: ĐMT nổi TT12 (phản xạ mặt nước + vùng khuyết CAD -> Aisle-Intrusion 11.63% tự động khóa PENDING_QC)",
-            fontsize=9.5,
+            "FC-04: ĐMT mặt đất TT12 (nền đất/cỏ + vùng khuyết CAD)\n→ Aisle-Intrusion 11.63% tự động khóa PENDING_QC",
+            fontsize=9.0,
             fontweight="bold",
         )
     axes[1, 1].axis("off")
 
-    fig.tight_layout()
+    fig.tight_layout(h_pad=2.2, w_pad=1.6)
     fig.savefig(FIGURES_DIR / "fig3_worst_case_failure_cases_4panels.png")
     plt.close(fig)
 

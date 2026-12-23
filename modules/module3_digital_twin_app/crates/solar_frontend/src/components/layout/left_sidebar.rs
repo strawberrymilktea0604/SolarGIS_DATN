@@ -1006,7 +1006,11 @@ fn QcQueuePanelBody() -> impl IntoView {
                         <div class="kpi-grid-2">
                             <KpiCell label="Chờ duyệt (PENDING)" value=s.pending_qc_count.to_string() accent="var(--qc-pending)" />
                             <KpiCell label="Tỷ lệ cần QC (CLO2)" value=format!("{:.2}%", s.human_review_ratio_pct) accent=ratio_color />
-                            <KpiCell label="Precision thực địa" value=format!("{:.1}%", s.online_precision_pct) accent="var(--accent-info)" />
+                            <KpiCell
+                                label="Precision thực địa"
+                                value=s.online_precision_pct.map(|v| format!("{:.1}%", v)).unwrap_or_else(|| "N/A".to_string())
+                                accent="var(--accent-info)"
+                            />
                             <KpiCell label="Gán lại / Bác bỏ" value=format!("{} / {}", s.human_corrected_count, s.qc_rejected_count) accent="var(--coa-2)" />
                         </div>
                     }.into_view()

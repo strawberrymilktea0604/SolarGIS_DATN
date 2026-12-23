@@ -60,7 +60,7 @@ THERMAL_CAMERA_SPECS: Dict[str, Dict[str, float]] = {
 
 ORTHO_RGB_SPECS: Dict[str, Dict[str, float]] = {
     "DJI_ZH20T": {
-        "gsd_cm_px": 1.05,
+        "gsd_cm_px": 2.94,
         "sensor_w": 4056.0,
         "sensor_h": 3040.0,
         "flight_speed_ms": 8.0,
@@ -249,7 +249,10 @@ def build_cross_altitude_matrix() -> pd.DataFrame:
             "thermal_ai2b_map50_pct": None,
             "single_hotspot_map50_pct": None,
             "delta_t_measured_iec_c": None,
-            "assessment_note": "Tối ưu lập Bản sao số RGB (14.86 px/cell RGB), KHÔNG dùng đo nhiệt (2.02 px/cell << 5x5)",
+            "assessment_note": (
+                f"Tối ưu lập Bản sao số RGB ({ortho_zh20t_rgb['px_per_cell_rgb']:.2f} px/cell RGB, "
+                f"{ortho_zh20t_rgb['survey_rate_ha_per_hr']:.2f} ha/giờ), KHÔNG dùng đo nhiệt (2.02 px/cell << 5x5)"
+            ),
         }
     )
 
@@ -292,9 +295,9 @@ def build_cross_sensor_4plants_matrix() -> pd.DataFrame:
 
     sensor_zh20t_rtk = "DJI_ZH20T (RTK)"
     plant_profiles = {
-        "TN19": ("DJI_ZH20T", 87.0, 1.05, sensor_zh20t_rtk, "31/35/42m", "TN19_31M_STRIDE1"),
-        "TNDL": ("DJI_ZH20T", 87.0, 1.05, sensor_zh20t_rtk, "30/35m", "TNDL_34M_STRIDE1"),
-        "TT12": ("DJI_ZH20T", 87.0, 1.05, sensor_zh20t_rtk, "39m (HardAGC)", "TT12_39M"),
+        "TN19": ("DJI_ZH20T", 87.0, 2.94, sensor_zh20t_rtk, "31/35/42m", "TN19_31M_STRIDE1"),
+        "TNDL": ("DJI_ZH20T", 87.0, 2.94, sensor_zh20t_rtk, "30/35m", "TNDL_34M_STRIDE1"),
+        "TT12": ("DJI_ZH20T", 87.0, 2.94, sensor_zh20t_rtk, "39m (HardAGC)", "TT12_39M"),
         "BIM2": ("DJI_P1", 100.0, 1.25, "DJI_M2EA (Non-RTK)", "20/30m", "BIM2_30M"),
     }
 

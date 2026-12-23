@@ -18,7 +18,7 @@ Dữ liệu ảnh nhiệt chuẩn hóa `DatasetThermal_15m_split` (đã cách ly
 | **TN19** | `DJI_ZH20T` | 34.16 | 100.0% | 5.20 | 83.42% | **1,191** | 6,077 (`4435 / 1143 / 479 / 20`) | 394 | 393 | 271 | Trạm chủ lực (85.8% ảnh), đa độ cao 31/35/42m, duy nhất có lớp hiếm `C3` |
 | **BIM2** | `DJI_M2EA` | 28.63 | 0.0% | 4.17 | 14.10% | **45** | 65 (`32 / 26 / 7 / 0`) | 11 | 22 | 16 | Sensor Shift (`M2EA`, $f=9\text{mm}$), Non-RTK (`flag=0`), `Spot-Size` nhẹ |
 | **TNDL** | `DJI_ZH20T` | 33.62 | 100.0% | 5.25 | 100.0% | **11** | 14 (`0 / 8 / 6 / 0`) | 2 | 5 | 3 | Thiếu hụt mẫu cực đoan (`11` ảnh — tỷ lệ lệch `108.3×` so với `TN19`) |
-| **TT12** | `DJI_ZH20T` | 39.04 | 100.0% | 4.50 | 0.00% | **141** | 248 (`120 / 81 / 47 / 0`) | 35 | 56 | 39 | ĐMT nổi mặt nước: **Bão hòa `HardAGC` nặng** & `Aisle-Intrusion = 11.63%` |
+| **TT12** | `DJI_ZH20T` | 39.04 | 100.0% | 4.50 | 0.00% | **141** | 248 (`120 / 81 / 47 / 0`) | 35 | 56 | 39 | ĐMT mặt đất: **Bão hòa `HardAGC` nặng** & `Aisle-Intrusion = 11.63%` |
 | **Tổng cộng** | — | — | — | — | — | **1,388** | **6,404** | **442** | **476** | **329** | **Non-IID cực đoan cả về Số lượng (`108.3×`), Cảm biến, Độ cao & Thang màu `AGC`** |
 
 ![Phân bố Non-IID 4 Client Silo](figures/fig1_non_iid_4clients.png)
@@ -30,7 +30,7 @@ Dữ liệu ảnh nhiệt chuẩn hóa `DatasetThermal_15m_split` (đã cách ly
 Trên kiến trúc **AI 2B (`YOLO11s-OBB`: `541` state_dict keys, `9,745,974` tham số, `38.98 MB` FP32 / `19.49 MB` FP16)**:
 - **`FedAvg`:** Đồng bộ `100%` tham số (`541` keys). Dễ bị *Client Drift* khi `TN19` (`85.8%` dữ liệu) áp đảo các trạm nhỏ và phá hỏng đặc trưng riêng của `BIM2`/`TT12`.
 - **`FedPer`:** Đồng bộ Backbone + Neck (`model.0..22`: `378` keys, `8,633,567` tham số) bằng trung bình có trọng số căn bậc hai $w_k \propto \sqrt{n_k}$; **giữ cục bộ toàn bộ tầng OBB Detection Head (`model.23.*`: `163` keys, `1,112,407` tham số)**.
-- **`FedBN`:** Đồng bộ toàn bộ trọng số Conv/Linear (`106` keys, `9,685,151` tham số); **giữ cục bộ toàn bộ lớp `BatchNorm2d` (`*.bn.*`: `435` keys, `60,823` tham số — gồm `weight`, `bias`, `running_mean`, `running_var`)** để hấp thụ trực tiếp độ lệch phân bố đặc trưng (*Feature Shift*) giữa `DJI_M2EA`, `HardAGC` mặt nước và `DJI_ZH20T`.
+- **`FedBN`:** Đồng bộ toàn bộ trọng số Conv/Linear (`106` keys, `9,685,151` tham số); **giữ cục bộ toàn bộ lớp `BatchNorm2d` (`*.bn.*`: `435` keys, `60,823` tham số — gồm `weight`, `bias`, `running_mean`, `running_var`)** để hấp thụ trực tiếp độ lệch phân bố đặc trưng (*Feature Shift*) giữa `DJI_M2EA`, `HardAGC` tại `TT12` và `DJI_ZH20T`.
 - **`FedPer + FedBN` (SolarGIS Hybrid PFL):** Giữ cục bộ cả OBB Head lẫn toàn bộ `BatchNorm2d` (`478` keys cá nhân hóa), chỉ đồng bộ `63` tensor Conv/Linear cốt lõi.
 
 ### Bảng Định lượng Chi phí Truyền thông & Privacy-by-Design (`4` Client × `R = 5` vòng, định dạng `FP16`)
@@ -58,7 +58,7 @@ trong đó:
   1. `gate_hungarian_margin` (`0.25`): `Hungarian margin < 0.15`
   2. `gate_id_conflict` (`0.25`): `CROSS_FRAME_ID_CONFLICT`
   3. `gate_aisle_intrusion` (`0.20`): `Aisle-Intrusion > 8%`
-  4. `gate_hard_agc` (`0.20`): Bão hòa thang màu `HardAGC` (đo trực tiếp từ histogram ảnh nhiệt + tầng ĐMT nổi `39m`)
+  4. `gate_hard_agc` (`0.20`): Bão hòa thang màu `HardAGC` (đo trực tiếp từ histogram ảnh nhiệt + tầng ĐMT mặt đất `39m`)
   5. `gate_non_rtk_or_spot_size` (`0.10`): `rtk_fix_flag == 0` hoặc `pixels_per_cell < 5.0` (Phụ lục A.1 IEC TS 62446-3)
 - Hỗ trợ nạp trực tiếp tệp JSON xuất từ endpoint **`GET /api/campaigns/{id}/al_dataset_export`** của Module 3 (`--al-export-json`) để khép kín vòng lặp **Human-in-the-Loop (`CLO2`)**.
 
@@ -83,7 +83,7 @@ Thực nghiệm đầy đủ được chạy đồng nhất trên cùng môi tr�
 
 1. **Vượt trội toàn cục đa nhà máy (`Macro 4-Plant mAP@50`) với chỉ `51.15%` nhãn O&M:**
    - **SolarGIS PFL (`FedPer+FedBN`) + QC-Driven AL** đạt đỉnh **`64.14%` Macro 4-Plant mAP@50** — vượt **Global Baseline (`+2.97%`)**, vượt **Local-Only (`+3.17%`)** dù tiết kiệm tới **`48.85%`** ngân sách gán nhãn (`710` vs `1,388` ảnh), và vượt **Standard `FedAvg` + Random AL (`+1.21%`)** trong khi cắt giảm thêm **`-11.93%`** dung lượng truyền thông so với `FedAvg` (`137.33` vs `155.94 MB/vòng`, giảm **`95.58%`** so với tải `15.53 GB` ảnh UAV gốc).
-2. **Đột phá trên miền Non-IID khắc nghiệt nhất (`TT12` ĐMT nổi `HardAGC` & `BIM2` `M2EA`):**
+2. **Đột phá trên miền Non-IID khắc nghiệt nhất (`TT12` `HardAGC` & `BIM2` `M2EA`):**
    - Trên **`TT12` (`HardAGC` 39m)**, **Global Baseline** bị sụp đổ xuống `6.40%` (khớp chính xác số liệu `task6_2`). `Standard FedAvg + Random` chỉ nhích nhẹ lên `9.17%` do mẫu `TT12` bị `TN19` lấn át; trong khi **`FedPer+FedBN + QC-Driven AL`** nâng **`TT12` tăng gấp `2.38×` lên `15.25%` (`+8.85%`)** — thậm chí vượt cả **`Local-Only` (`14.33%`)** dùng `100%` nhãn nhờ giữ cục bộ đồng thời lớp chuẩn hóa `BatchNorm` (hấp thụ dải màu AGC) lẫn tầng `OBB Head` (thích nghi ngưỡng quyết định) và nhận chọn mẫu ưu tiên từ cổng `gate_hard_agc` + `gate_aisle_intrusion`.
    - Trên **`BIM2` (`DJI_M2EA` Non-RTK)**, **`FedPer+FedBN + QC-AL`** tăng **`+7.31%`** (`66.56% → 73.87%`) và **`FedPer + QC-AL`** tăng **`+6.29%`** (`72.85%`).
 3. **Lý giải khoa học hiện tượng suy giảm của `Local-Only`, `FedAvg` và `FedBN` đơn lẻ (Minh chứng `CLO1 / CLO3`):**

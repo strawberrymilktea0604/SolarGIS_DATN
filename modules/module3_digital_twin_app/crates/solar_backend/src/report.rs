@@ -21,6 +21,7 @@ pub struct ReportCampaignInfo {
     pub uav_camera_model: String,
     pub planned_altitude_m: String,
     pub gsd_thermal_cm: String,
+    pub gsd_is_cell_level: Option<bool>,
     pub irradiance_wm2: f64,
     pub ambient_temp_c: f64,
     pub wind_speed_ms: f64,
@@ -38,13 +39,16 @@ pub struct ReportSummary {
     pub coa1_estimated: i64,
     pub coa2_count: i64,
     pub coa3_count: i64,
+    pub coa2_log_count: i64,
+    pub coa3_log_count: i64,
+    pub active_faulty_modules_count: i64,
     pub pending_qc_count: i64,
     pub auto_verified_count: i64,
     pub human_confirmed_count: i64,
     pub human_corrected_count: i64,
     pub qc_rejected_count: i64,
     pub human_review_ratio_pct: f64,
-    pub online_precision_pct: f64,
+    pub online_precision_pct: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -125,7 +129,7 @@ pub struct QcQueueSummary {
     pub human_corrected_count: i64,
     pub qc_rejected_count: i64,
     pub human_review_ratio_pct: f64,
-    pub online_precision_pct: f64,
+    pub online_precision_pct: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -150,11 +154,11 @@ pub fn round_2(val: f64) -> f64 {
 pub fn compute_qc_ratios(
     total_modules: i64,
     pending_qc_count: i64,
-    auto_verified_count: i64,
+    _auto_verified_count: i64,
     human_confirmed_count: i64,
     human_corrected_count: i64,
     qc_rejected_count: i64,
-) -> (f64, f64) {
+) -> (f64, Option<f64>) {
     let reviewed_by_human =
         pending_qc_count + human_confirmed_count + human_corrected_count + qc_rejected_count;
     let ratio_pct = if total_modules > 0 {
@@ -162,12 +166,14 @@ pub fn compute_qc_ratios(
     } else {
         0.0
     };
-    let tp = auto_verified_count + human_confirmed_count;
+    // Precision thực địa chỉ tính trên các ca đã được con người xác nhận hoặc bác bỏ.
+    // Không gộp AUTO_VERIFIED làm TP để tránh ảo giác "Precision 100%" khi chưa hậu kiểm.
+    let tp = human_confirmed_count;
     let denom = tp + qc_rejected_count;
     let prec_pct = if denom > 0 {
-        round_2((tp as f64 / denom as f64) * 100.0)
+        Some(round_2((tp as f64 / denom as f64) * 100.0))
     } else {
-        100.0
+        None
     };
     (ratio_pct, prec_pct)
 }
@@ -223,6 +229,22 @@ fn copy_crop_into_workdir(
     }
 }
 
+pub(crate) fn rank_evidence_crop_indices(faults: &[ReportFaultRow]) -> Vec<usize> {
+    let mut indices: Vec<usize> = (0..faults.len()).collect();
+    indices.sort_by(|&a, &b| {
+        let fa = &faults[a];
+        let fb = &faults[b];
+        fb.iec_coa_class
+            .cmp(&fa.iec_coa_class)
+            .then_with(|| {
+                fb.temp_delta_norm_1000wm2_c
+                    .total_cmp(&fa.temp_delta_norm_1000wm2_c)
+            })
+            .then_with(|| fa.mvt_id.cmp(&fb.mvt_id))
+    });
+    indices
+}
+
 /// Biên dịch PDF chuẩn IEC TS 62446-3 bằng Typst CLI bên trong `tokio::task::spawn_blocking`.
 /// Trả về `(pdf_bytes, compile_ms)`.
 pub fn render_iec_report_pdf_blocking(
@@ -246,12 +268,15 @@ pub fn render_iec_report_pdf_blocking(
     std::fs::copy(&template_path, &dest_tpl)
         .map_err(|e| format!("Không sao chép được mẫu Typst: {}", e))?;
 
-    // Chuẩn bị tối đa 6 cặp ảnh Dual-Crop thật nếu có trên đĩa
+    // Ưu tiên chọn tối đa 6 cặp ảnh Dual-Crop đại diện nghiêm trọng nhất (CoA 3 & ΔT cao trước)
+    let ranked_indices = rank_evidence_crop_indices(&data.faults);
+
     let mut crops = Vec::new();
-    for (idx, row) in data.faults.iter().enumerate() {
+    for idx in ranked_indices {
         if crops.len() >= 6 {
             break;
         }
+        let row = &data.faults[idx];
         let th_rel = copy_crop_into_workdir(
             &crops_dir,
             &workdir,
@@ -381,10 +406,50 @@ mod tests {
 
     #[test]
     fn test_compute_qc_ratios_clo2_target() {
-        // 36.739 modules, 120 pending/reviewed -> 0.33% (< 1.5%), 100 auto+confirmed, 5 rejected -> 95.24%
+        // 36.739 modules, 120 pending/reviewed -> 0.33% (< 1.5%)
+        // Precision chỉ tính trên mẫu người duyệt: 10 confirmed / (10 + 5 rejected) = 66.67%
         let (ratio, prec) = compute_qc_ratios(36_739, 100, 90, 10, 5, 5);
         assert!(ratio < 1.5);
-        assert!((prec - 95.24).abs() < 0.01);
+        assert_eq!(prec, Some(66.67));
+
+        // Khi chưa có ca nào được con người xác nhận hoặc bác bỏ -> trả về None (N/A)
+        let (_, prec_none) = compute_qc_ratios(36_739, 24, 94, 0, 0, 0);
+        assert_eq!(prec_none, None);
+    }
+
+    #[test]
+    fn test_rank_evidence_crop_indices_prioritizes_coa3() {
+        let make_row = |mvt_id: i64, coa: i16, dt_norm: f64| ReportFaultRow {
+            log_id: Uuid::nil(),
+            mvt_id,
+            module_id: format!("tn19_m_{mvt_id}"),
+            block_code: "B1".to_string(),
+            string_code: "S1".to_string(),
+            row_id: 1,
+            pin_index: 1,
+            fault_class: "SingleHotSpot".to_string(),
+            iec_coa_class: coa,
+            om_priority: if coa == 3 { "HIGH" } else { "LOW" }.to_string(),
+            confidence: 0.9,
+            temp_max_c: 50.0,
+            temp_median_ref_c: 40.0,
+            temp_delta_measured_c: dt_norm,
+            temp_delta_norm_1000wm2_c: dt_norm,
+            spatial_iou_label: "0.800".to_string(),
+            centroid_error_label: "10.0 cm".to_string(),
+            hungarian_margin_label: "0.400".to_string(),
+            anchoring_mode: "BIDIRECTIONAL".to_string(),
+            qc_status: "AUTO_VERIFIED".to_string(),
+            reviewer_note: String::new(),
+            crop_thermal_url: None,
+            crop_rgb_url: None,
+        };
+        let faults = vec![
+            make_row(1, 2, 13.5),
+            make_row(2, 3, 6.9),
+            make_row(3, 3, 12.1),
+        ];
+        assert_eq!(rank_evidence_crop_indices(&faults), vec![2, 1, 0]);
     }
 
     #[test]
@@ -409,6 +474,7 @@ mod tests {
                 uav_camera_model: "DJI_ZH20T".to_string(),
                 planned_altitude_m: "31.0".to_string(),
                 gsd_thermal_cm: "2.75".to_string(),
+                gsd_is_cell_level: Some(true),
                 irradiance_wm2: 850.0,
                 ambient_temp_c: 32.0,
                 wind_speed_ms: 2.5,
@@ -424,13 +490,16 @@ mod tests {
                 coa1_estimated: 36738,
                 coa2_count: 0,
                 coa3_count: 1,
+                coa2_log_count: 0,
+                coa3_log_count: 1,
+                active_faulty_modules_count: 1,
                 pending_qc_count: 0,
                 auto_verified_count: 0,
                 human_confirmed_count: 1,
                 human_corrected_count: 0,
                 qc_rejected_count: 0,
                 human_review_ratio_pct: 0.0,
-                online_precision_pct: 100.0,
+                online_precision_pct: Some(100.0),
             },
             faults: vec![ReportFaultRow {
                 log_id: Uuid::nil(),

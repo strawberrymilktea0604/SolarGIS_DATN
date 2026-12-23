@@ -25,20 +25,21 @@ Tất cả **5 nhóm kiểm thử gia cố** (`all_passed: true`) trên hạ t�
 
 ---
 
-## 2. Đầu việc `6.1` — Nghiệm thu Toàn trình `REAL_AI` 4 Nhà máy (`Mốc M2 — 30%`)
+## 2. Đầu việc `6.1` — Nghiệm thu Toàn trình `REAL_AI` 4 Nhà máy (`Mốc M2 — 30% QĐ 483 / 10% Đề cương HP 7724162`)
 
-Đồng bộ trọn vẹn luồng `Module 2 Worker (3-Stage ONNX)` → `PostGIS Trigger` → `Redis Pub/Sub` → `Rust Axum SSE` → `Leptos WASM WebGL`:
+Đồng bộ trọn vẹn luồng `Module 2 Worker (3-Stage ONNX, V6.3)` → `PostGIS Trigger` → `Redis Pub/Sub` → `Rust Axum SSE` → `Leptos WASM WebGL` (chạy lại ngày `2026-12-23`, commit nền `db787df`, phạm vi `171` cặp ảnh = 4 dải bay đại diện `stride=1`):
 
 | Nhà máy | Cảm biến (`AGL`) | Số cặp ảnh | Logs / Tấm duy nhất (`API`) | `DB UPSERT + Trigger` | `SSE Latency` (`SLA < 100 ms`) | `AUTO_VERIFIED` / `PENDING_QC` |
 | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **TN19** | `DJI_ZH20T` (`31m`) | `44` | `118` / **`115`** | `210,54 ms` | **`3,15 ms`** | `94` / `24` |
-| **BIM2** | `DJI_M2EA` (`30m`) | `42` | `12` / **`11`** | `199,34 ms` | **`3,40 ms`** | `6` / `6` |
-| **TNDL** | `DJI_ZH20T` (`34m`) | `56` | `5` / **`5`** | `256,04 ms` | **`1,43 ms`** | `4` / `1` |
-| **TT12** | `DJI_ZH20T` (`39m`) | `29` | `0` / **`0`** | `74,83 ms` | **`1,58 ms`** | `0` / `0` |
-| **Tổng 4 trạm** | **2 cảm biến nhiệt (`ZH20T`, `M2EA`)** | **`171`** | **`135` / `131`** | **`74,83 – 256,04 ms`** | **Median `2,37 ms` / Max `3,40 ms`** | **`104` / `31`** |
+| **TN19** | `DJI_ZH20T` (`31m`) | `44` | `116` / **`115`** | `131.161,54 ms` | **`3,59 ms`** | `47` / `69` |
+| **BIM2** | `DJI_M2EA` (`30m`) | `42` | `12` / **`11`** | `130.526,31 ms` | **`3,22 ms`** | `2` / `10` |
+| **TNDL** | `DJI_ZH20T` (`34m`) | `56` | `5` / **`5`** | `130.342,29 ms` | **`1,29 ms`** | `4` / `1` |
+| **TT12** | `DJI_ZH20T` (`39m`) | `29` | `0` / **`0`** | `130.391,62 ms` | **`2,05 ms`** | `0` / `0` |
+| **Tổng 4 trạm** | **2 cảm biến nhiệt (`ZH20T`, `M2EA`)** | **`171`** | **`133` / `131`** | **`130,3 – 131,2 s`** | **Median `2,63 ms` / Max `3,59 ms`** | **`53` / `80`** |
 
 - **Kiểm chứng chống Ghost State (`ghost_state_check`):** `TN19` giữ nguyên `115 → 115` tấm lỗi trước và sau khi tạo/xóa đợt bay nháp (`passed: true`, **`0% Ghost State`**).
 - **Tổng số tấm pin đồng bộ PostGIS:** **`145.979`** tấm chuẩn V3 (`TN19: 36.739`, `BIM2: 21.418`, `TNDL: 50.825`, `TT12: 36.997`).
+- **Tỷ lệ `PENDING_QC` theo quy tắc `V6.3` (`LOW_DELTA_T < 2,0°C`):** `80/133` (`60,15%` tổng bản ghi lỗi), tương ứng `0,055%` (`80/145.979`) tổng quy mô 4 nhà máy. *(Ghi chú: lần chạy trước bản vá `V6.3` ngày `14/12` ghi nhận `135` logs / `131` tấm, `104 AUTO / 31 PENDING_QC`).*
 
 ---
 
@@ -57,8 +58,8 @@ Tất cả **5 nhóm kiểm thử gia cố** (`all_passed: true`) trên hạ t�
 | **`200` lỗi** | **`226,86 ms`** | `245,25 ms` | `68,07 KB` | `11,85 ms` | **`+0,00 MB`** | **`6,93 ms` / `23,36 ms`** (`40/40 OK`) |
 | **`500` lỗi** | **`477,23 ms`** | `503,55 ms` | `104,04 KB` | `17,41 ms` | `+0,25 MB` | **`3,58 ms` / `24,30 ms`** (`40/40 OK`) |
 
-- **Bằng chứng PDF mẫu nghiệm thu trực tiếp từ dữ liệu `REAL_AI` thực tế (`TN19`, `118` bản ghi lỗi):**
-  - Tệp PDF mẫu: [IEC_62446_3_TN19_4a01fc62_sample.pdf](samples/IEC_62446_3_TN19_4a01fc62_sample.pdf) (`184,68 KiB`, `X-Report-Compile-Ms: 189,95 ms`, `X-Report-Fault-Count: 118`).
+- **Bằng chứng PDF mẫu nghiệm thu trực tiếp từ dữ liệu `REAL_AI` thực tế `V6.3` (`TN19`, `116` bản ghi lỗi / `115` tấm duy nhất):**
+  - Tệp PDF mẫu: [IEC_62446_3_TN19_v63_sample.pdf](samples/IEC_62446_3_TN19_v63_sample.pdf) (`195,67 KiB`, `X-Report-Compile-Ms: 303,45 ms`, `X-Report-Fault-Count: 116`, `PENDING_QC: 69`, bảng tổng hợp khớp `36.624 + 106 + 9 = 36.739`, `Precision = N/A` khi chưa duyệt, `6/6` cặp ảnh Mục 4 là `CoA 3`).
   - Metadata & SHA-256 kiểm chứng: [sample_pdf_metadata.json](samples/sample_pdf_metadata.json).
 
 ---
