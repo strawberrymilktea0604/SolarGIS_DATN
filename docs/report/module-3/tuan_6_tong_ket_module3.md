@@ -27,15 +27,15 @@ Tất cả **5 nhóm kiểm thử gia cố** (`all_passed: true`) trên hạ t�
 
 ## 2. Đầu việc `6.1` — Nghiệm thu Toàn trình `REAL_AI` 4 Nhà máy (`Mốc M2 — 30% QĐ 483 / 10% Đề cương HP 7724162`)
 
-Đồng bộ trọn vẹn luồng `Module 2 Worker (3-Stage ONNX, V6.3)` → `PostGIS Trigger` → `Redis Pub/Sub` → `Rust Axum SSE` → `Leptos WASM WebGL` (chạy lại ngày `2026-12-23`, commit nền `db787df`, phạm vi `171` cặp ảnh = 4 dải bay đại diện `stride=1`):
+Đồng bộ trọn vẹn luồng `Module 2 Worker (3-Stage ONNX, V6.3)` → `PostGIS Trigger` → `Redis Pub/Sub` → `Rust Axum SSE` → `Leptos WASM WebGL` (chạy lại ngày `2026-12-23`, commit `37c77ba`, dùng kết nối IPv4 `127.0.0.1` ngoài cửa sổ đo, phạm vi `171` cặp ảnh = 4 dải bay đại diện `stride=1`):
 
 | Nhà máy | Cảm biến (`AGL`) | Số cặp ảnh | Logs / Tấm duy nhất (`API`) | `DB UPSERT + Trigger` | `SSE Latency` (`SLA < 100 ms`) | `AUTO_VERIFIED` / `PENDING_QC` |
 | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **TN19** | `DJI_ZH20T` (`31m`) | `44` | `116` / **`115`** | `131.161,54 ms` | **`3,59 ms`** | `47` / `69` |
-| **BIM2** | `DJI_M2EA` (`30m`) | `42` | `12` / **`11`** | `130.526,31 ms` | **`3,22 ms`** | `2` / `10` |
-| **TNDL** | `DJI_ZH20T` (`34m`) | `56` | `5` / **`5`** | `130.342,29 ms` | **`1,29 ms`** | `4` / `1` |
-| **TT12** | `DJI_ZH20T` (`39m`) | `29` | `0` / **`0`** | `130.391,62 ms` | **`2,05 ms`** | `0` / `0` |
-| **Tổng 4 trạm** | **2 cảm biến nhiệt (`ZH20T`, `M2EA`)** | **`171`** | **`133` / `131`** | **`130,3 – 131,2 s`** | **Median `2,63 ms` / Max `3,59 ms`** | **`53` / `80`** |
+| **TN19** | `DJI_ZH20T` (`31m`) | `44` | `116` / **`115`** | `1.070,95 ms` | **`5,59 ms`** | `47` / `69` |
+| **BIM2** | `DJI_M2EA` (`30m`) | `42` | `12` / **`11`** | `646,22 ms` | **`4,86 ms`** | `2` / `10` |
+| **TNDL** | `DJI_ZH20T` (`34m`) | `56` | `5` / **`5`** | `500,43 ms` | **`27,78 ms`** | `4` / `1` |
+| **TT12** | `DJI_ZH20T` (`39m`) | `29` | `0` / **`0`** | `247,82 ms` | **`2,40 ms`** | `0` / `0` |
+| **Tổng 4 trạm** | **2 cảm biến nhiệt (`ZH20T`, `M2EA`)** | **`171`** | **`133` / `131`** | **`247,82 – 1.070,95 ms`** | **Median `5,22 ms` / Max `27,78 ms`** | **`53` / `80`** |
 
 - **Kiểm chứng chống Ghost State (`ghost_state_check`):** `TN19` giữ nguyên `115 → 115` tấm lỗi trước và sau khi tạo/xóa đợt bay nháp (`passed: true`, **`0% Ghost State`**).
 - **Tổng số tấm pin đồng bộ PostGIS:** **`145.979`** tấm chuẩn V3 (`TN19: 36.739`, `BIM2: 21.418`, `TNDL: 50.825`, `TT12: 36.997`).
@@ -47,7 +47,7 @@ Tất cả **5 nhóm kiểm thử gia cố** (`all_passed: true`) trên hạ t�
 
 - **Hàng đợi hậu kiểm `Human-in-the-Loop` (`GET /api/campaigns/:id/qc_queue` & `PATCH /api/inspections/:id/qc`):**
   - Hỗ trợ duyệt trực tiếp trên WebGIS (`HUMAN_CONFIRMED`, `QC_REJECTED`, `HUMAN_CORRECTED` đổi `module_id` kèm ghi chú `reviewer_note`), tự động đồng bộ lại WebGL và vô hiệu hóa chọn lọc cache MVT theo `plant_id`.
-  - Tách bạch rõ 2 chỉ số vận hành `CLO2`: tỷ lệ hậu kiểm trên tổng quy mô trạm (`human_review_ratio_pct = 0,02%` trên thực nghiệm thật 4 trạm `31/145.979`, và `0,01%` trên kịch bản benchmark giả lập `3/36.739` — đều `< 1,5%`, mẫu số `total_modules`) và tỷ lệ ca lỗi bất định cần kỹ sư duyệt (`15,1%` trên Task 5.2 `TN19`; `22,96%` [`31/135`] trên Task 6.1 toàn 4 trạm, mẫu số `total_faults`).
+  - Tách bạch rõ 2 chỉ số vận hành `CLO2`: tỷ lệ hậu kiểm trên tổng quy mô trạm (`human_review_ratio_pct = 0,055%` trên thực nghiệm thật 4 trạm `80/145.979`, và `0,01%` trên kịch bản benchmark giả lập `3/36.739` — đều `< 1,5%`, mẫu số `total_modules`) và tỷ lệ ca lỗi bất định cần kỹ sư duyệt (`15,1%` trên Task 5.2 `TN19`; **`60,15%` [`80/133`]** trên Task 6.1 V6.3 toàn 4 trạm sau khi siết luật `LOW_DELTA_T < 2,0°C`, mẫu số `total_faults`).
 - **Biên dịch PDF chuẩn IEC TS 62446-3 bằng `Typst` CLI trong `tokio::task::spawn_blocking` (`POST /api/campaigns/:id/report.pdf`):**
   - Sử dụng mẫu [iec_62446_3_report.typ](../../../modules/module3_digital_twin_app/templates/iec_62446_3_report.typ), thư mục tạm dọn dẹp tự động theo mẫu RAII (`TempDirGuard`), chống Path Traversal (`sanitize_crop_subpath`) và chống CSV Formula Injection khi xuất CSV O&M.
   - Kết quả đo tải song song (`week6_typst_pdf_benchmark.json`) chứng minh không chặn Tokio Event Loop (`40/40` truy vấn MVT song song đều thành công ở mức `3,58 – 6,93 ms`):

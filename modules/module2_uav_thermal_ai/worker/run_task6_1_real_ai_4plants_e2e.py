@@ -30,11 +30,13 @@ import http.client
 import json
 import os
 import queue
+import subprocess
 import sys
 import threading
 import time
 import urllib.parse
 import uuid
+from contextlib import nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -45,6 +47,10 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 import psycopg
+try:
+    from psycopg_pool import ConnectionPool
+except ImportError:
+    ConnectionPool = None  # type: ignore[assignment]
 import redis
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -157,13 +163,31 @@ def load_dotenv(path: Path) -> None:
 def resolve_database_url() -> str:
     load_dotenv(REPO_ROOT / ".env")
     if os.environ.get("DATABASE_URL"):
-        return os.environ["DATABASE_URL"]
-    pg_user = os.environ.get("POSTGRES_USER", "solargis")
-    pg_pass = os.environ.get("POSTGRES_PASSWORD", "")
-    pg_host = os.environ.get("POSTGRES_HOST", "127.0.0.1")
-    pg_port = os.environ.get("POSTGRES_PORT", "5433")
-    pg_db = os.environ.get("POSTGRES_DB", "solargis_db")
-    return f"postgresql://{pg_user}:{pg_pass}@{pg_host}:{pg_port}/{pg_db}"
+        dsn = os.environ["DATABASE_URL"]
+    else:
+        pg_user = os.environ.get("POSTGRES_USER", "solargis")
+        pg_pass = os.environ.get("POSTGRES_PASSWORD", "")
+        pg_host = os.environ.get("POSTGRES_HOST", "127.0.0.1")
+        pg_port = os.environ.get("POSTGRES_PORT", "5433")
+        pg_db = os.environ.get("POSTGRES_DB", "solargis_db")
+        dsn = f"postgresql://{pg_user}:{pg_pass}@{pg_host}:{pg_port}/{pg_db}"
+    # Tránh treo IPv6 `::1` ~130s trên Windows/Docker Desktop khi libpq phân giải `localhost`
+    return dsn.replace("@localhost:", "@127.0.0.1:").replace("@localhost/", "@127.0.0.1/")
+
+
+def get_git_commit_sha() -> str:
+    try:
+        res = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=5,
+        )
+        return res.stdout.strip() or "unknown"
+    except Exception:
+        return "unknown"
 
 
 from spatial_grid_index.geometry_utils import http_json_request
@@ -402,8 +426,9 @@ def write_markdown_report(
     lines = [
         "# BÁO CÁO THỰC NGHIỆM TOÀN TRÌNH `REAL_AI` TRÊN CẢ 4 TRANG TRẠI (ĐẦU VIỆC 6.1 — MỐC GIỮA KỲ M2)",
         "",
-        "- **Mã đầu việc:** Đầu việc `6.1` — Tuần 6 (chạy trên nền mã nguồn đã gia cố sạch lỗi ở `Đầu việc 6.0`).",
-        "- **Chế độ thực thi:** `WORKER_MODE=REAL_AI`, `USE_ONNX_RUNTIME=1` (suy luận YOLO11s-OBB thuần ONNX Runtime không phụ thuộc PyTorch), đường ống bất đồng bộ `Producer–Consumer 3 Giai đoạn`, đồng thuận đa khung **`stride = 1` (~80% chồng lấn)**, `Path Jail`, `psycopg_pool`, đọc ảnh thô 1 lần cắt Nadir crops.",
+        f"- **Mã đầu việc:** Đầu việc `6.1` — Tuần 6 (chạy trực tiếp trên nhánh `main` `V6.3`, commit `{checks.get('git_commit_sha', 'unknown')[:7]}`, thời điểm hoàn tất `{checks['timestamp_utc']}`; *lưu ý phạm vi:* **`{total_pairs}` cặp ảnh là bộ 4 dải bay đại diện `stride = 1` — 1 strip mỗi nhà máy**, không phải toàn bộ hàng nghìn ảnh thô của 4 trang trại; mốc `M2` = `30%` theo Điều 27 QĐ `483/QĐ-ĐHXDHN`, tương ứng báo cáo giữa kỳ `10%` theo Đề cương HP `7724162`).",
+        "- **Quy tắc chuẩn hóa `V6.3` áp dụng:** `SingleHotSpot` dùng số mũ $x = 1,5$ (IEC TS 62446-3 Điều 7.4); mọi phát hiện có $\\Delta T_{\\text{measured}} < 2,0^\\circ\\text{C}$ bắt buộc gắn cờ `LOW_DELTA_T` và đẩy sang `PENDING_QC`.",
+        "- **Chế độ thực thi:** `WORKER_MODE=REAL_AI`, `USE_ONNX_RUNTIME=1` (suy luận YOLO11s-OBB thuần ONNX Runtime không phụ thuộc PyTorch), đường ống bất đồng bộ `Producer–Consumer 3 Giai đoạn`, đồng thuận đa khung **`stride = 1` (~80% chồng lấn)**, `Path Jail`, dùng chung kết nối IPv4 `127.0.0.1` (`ConnectionPool` / persistent connection ngoài cửa sổ đo), đọc ảnh thô 1 lần cắt Nadir crops.",
         "- **Kiến trúc tích hợp kiểm chứng:** `Rust Axum Backend (8080)` $\\leftrightarrow$ `PostGIS 16-3.4 (7 bảng + Trigger 02_triggers.sql)` $\\leftrightarrow$ `Redis 7 Queue/PubSub` $\\leftrightarrow$ `Python AI Worker (REAL_AI)` $\\leftrightarrow$ `SSE (/api/events/stream)`.",
         "",
         "---",
@@ -435,7 +460,8 @@ def write_markdown_report(
             "",
             f"- **Tổng số tấm pin trong PostGIS (`solar_modules`):** **`{checks['postgis_total_modules']:,}`** tấm pin (`TN19: {checks['plant_module_counts'].get('TN19', 0):,}`, `BIM2: {checks['plant_module_counts'].get('BIM2', 0):,}`, `TNDL: {checks['plant_module_counts'].get('TNDL', 0):,}`, `TT12: {checks['plant_module_counts'].get('TT12', 0):,}`) — khớp 100% chuẩn V3 `145.979` tấm pin.",
             f"- **SLA cập nhật `Worker -> Trigger -> Redis Pub/Sub -> Rust Axum SSE`:** Trung vị **`{median_sse:.2f} ms`**, cực đại **`{max_sse:.2f} ms`** — đạt chuẩn **`< 100 ms`** trên cả 4/4 nhà máy.",
-            f"- **Đồng bộ Trigger PostGIS (`solar_modules.current_coa_class IN (2, 3)`):** Đã đồng bộ chính xác **`{checks['synced_faulty_modules_total']}`** tấm pin có lỗi về bảng `solar_modules` khớp với `GET /api/campaigns/{{id}}/fault_states`.",
+            f"- **Đồng bộ Trigger PostGIS (`solar_modules.current_coa_class IN (2, 3)`) & Tỷ lệ `PENDING_QC` (`V6.3`):** Đã đồng bộ chính xác **`{checks['synced_faulty_modules_total']}`** tấm pin duy nhất có lỗi về bảng `solar_modules` (từ **`{total_agg}`** bản ghi `(campaign_id, module_id, fault_class)` do có `{total_agg - checks['synced_faulty_modules_total']}` tấm pin mang đồng thời `2` lớp lỗi), khớp 100% với `GET /api/campaigns/{{id}}/fault_states`. Sau khi áp dụng quy tắc `LOW_DELTA_T < 2,0°C -> PENDING_QC` của `V6.3`, có **`{total_auto}/{total_agg}` (`{total_auto / max(total_agg, 1) * 100.0:.2f}%`)** đạt `AUTO_VERIFIED` và **`{total_pend}/{total_agg}` (`{total_pend / max(total_agg, 1) * 100.0:.2f}%`)** được đẩy vào hàng đợi **`PENDING_QC`** *(mẫu số là tổng số bản ghi lỗi phát hiện được, tương ứng `{total_pend}/{checks['postgis_total_modules']:,} = {total_pend / max(checks['postgis_total_modules'], 1) * 100.0:.3f}%` trên tổng quy mô 4 trạm)*.",
+            "- **Lưu ý thực nghiệm `stride = 1` & kết quả âm trên `TT12_39M`:** `Cross-Frame ID Agreement` đạt `73,30% – 92,90%` (`TN19: 92,90%`). Trên `TT12_39M` (`4,50 px/cell < 5×5` theo IEC Annex A.1), ở ngưỡng vận hành `ai2b_conf = 0,35` không có quan sát nào được ghép thành công lên `.gpkg` (`0` match, `0` bản ghi, `0` crop) kèm `Aisle-Intrusion = 11,63% > 8%`. Đây là **kết quả âm có ý nghĩa vật lý** (không phải bằng chứng AI xác nhận `TT12` không có lỗi), khẳng định khuyến nghị cần bay thấp hơn (`31m–35m`) và kết hợp QC thủ công.",
             "- **Kiểm chứng Tạo/Xóa Đợt bay Nháp & Chống Ghost State (`TN19`):**",
             f"  - Số tấm lỗi trên `solar_modules` trước khi tạo đợt bay nháp `PENDING`: `{checks['ghost_state_check']['tn19_faults_before_draft']}`",
             f"  - Sau khi tạo đợt bay nháp mới hơn (0 lỗi) và xóa đợt bay nháp: `{checks['ghost_state_check']['tn19_faults_after_draft_delete']}`",
@@ -465,7 +491,7 @@ def write_markdown_report(
 def _run_single_plant_e2e_scenario(
     sc: Dict[str, Any],
     plant_id: int,
-    dsn: str,
+    db_conn: psycopg.Connection,
     grid_index: SpatialGridIndex,
     pipeline: RealAIStripPipeline,
     r_client: redis.Redis,
@@ -517,8 +543,7 @@ def _run_single_plant_e2e_scenario(
         raise RuntimeError(f"POST /api/campaigns thất bại cho {plant_code}: {st_c} {camp_resp}")
     campaign_id = str(camp_resp.get("campaign_id") or camp_resp["id"])
 
-    with psycopg.connect(dsn) as conn:
-        image_pairs = insert_raw_image_pairs(conn, campaign_id, strip_id, metas, sc["camera_model"])
+    image_pairs = insert_raw_image_pairs(db_conn, campaign_id, strip_id, metas, sc["camera_model"])
 
     job = {
         "job_id": str(uuid.uuid4()),
@@ -553,20 +578,19 @@ def _run_single_plant_e2e_scenario(
     t_pipe0 = time.perf_counter()
     agg_summary, diag = pipeline.run_strip_pipelined(job_loaded)
     t_db0 = time.perf_counter()
-    with psycopg.connect(dsn) as conn:
-        with conn.cursor() as cur:
-            cur.execute("UPDATE flight_campaigns SET status = 'PROCESSING_AI' WHERE id = %s", (campaign_id,))
-        conn.commit()
-        updated_modules, is_latest = upsert_aggregated_faults_to_postgis(
-            conn=conn,
-            records=agg_summary.records,
-            replace_observation_count=False,
-            commit=True,
-        )
-        reconcile_latest_campaign_solar_modules(conn, campaign_id, commit=True)
-        with conn.cursor() as cur:
-            cur.execute("UPDATE flight_campaigns SET status = 'COMPLETED' WHERE id = %s", (campaign_id,))
-        conn.commit()
+    with db_conn.cursor() as cur:
+        cur.execute("UPDATE flight_campaigns SET status = 'PROCESSING_AI' WHERE id = %s", (campaign_id,))
+    db_conn.commit()
+    updated_modules, is_latest = upsert_aggregated_faults_to_postgis(
+        conn=db_conn,
+        records=agg_summary.records,
+        replace_observation_count=False,
+        commit=True,
+    )
+    reconcile_latest_campaign_solar_modules(db_conn, campaign_id, commit=True)
+    with db_conn.cursor() as cur:
+        cur.execute("UPDATE flight_campaigns SET status = 'COMPLETED' WHERE id = %s", (campaign_id,))
+    db_conn.commit()
     db_sync_ms = (time.perf_counter() - t_db0) * 1000.0
     total_pipe_s = time.perf_counter() - t_pipe0
 
@@ -636,13 +660,20 @@ def _run_single_plant_e2e_scenario(
     return campaign_id, row
 
 
+def resolve_redis_url() -> str:
+    load_dotenv(REPO_ROOT / ".env")
+    url = os.environ.get("REDIS_URL", "redis://127.0.0.1:6379")
+    return url.replace("@localhost:", "@127.0.0.1:").replace("://localhost:", "://127.0.0.1:")
+
+
 def main() -> None:
     METRICS_DIR.mkdir(parents=True, exist_ok=True)
     FIGURES_DIR.mkdir(parents=True, exist_ok=True)
     CROPS_DIR.mkdir(parents=True, exist_ok=True)
 
     dsn = resolve_database_url()
-    print(f"[Task 6.1] Connecting to Backend={BACKEND_URL} | Redis={REDIS_URL}")
+    redis_url = resolve_redis_url()
+    print(f"[Task 6.1] Connecting to Backend={BACKEND_URL} | Redis={redis_url.split('@')[-1]}")
 
     # 1. Health check backend
     st, health = http_json(BACKEND_URL, "GET", "/api/health")
@@ -679,105 +710,113 @@ def main() -> None:
         ),
     )
 
-    r_client = redis.Redis.from_url(REDIS_URL, decode_responses=True)
+    r_client = redis.Redis.from_url(redis_url, decode_responses=True)
     sse = SseListener(BACKEND_URL)
     sse.start()
 
     rows: List[Dict[str, Any]] = []
     campaign_ids_by_plant: Dict[str, str] = {}
 
+    git_sha = get_git_commit_sha()
+    pool_ctx = (
+        ConnectionPool(conninfo=dsn, min_size=1, max_size=2, open=True)
+        if ConnectionPool is not None
+        else nullcontext(None)
+    )
     try:
-        # Dọn các chiến dịch nháp M2 chưa hoàn tất từ lần chạy trước (nếu có) và lấy plant_id_map
-        with psycopg.connect(dsn) as conn:
-            with conn.cursor() as cur:
-                cur.execute("DELETE FROM flight_campaigns WHERE campaign_name LIKE 'M2 REAL_AI E2E%' AND status <> 'COMPLETED'")
-                cur.execute("SELECT plant_code, id FROM solar_plants ORDER BY id")
-                plant_id_map = {code: int(pid) for code, pid in cur.fetchall()}
-            conn.commit()
-
-        for sc in PLANT_E2E_SCENARIOS:
-            plant_code = sc["plant_code"]
-            campaign_id, row = _run_single_plant_e2e_scenario(
-                sc=sc,
-                plant_id=plant_id_map[plant_code],
-                dsn=dsn,
-                grid_index=grid_index,
-                pipeline=pipeline,
-                r_client=r_client,
-                sse=sse,
-            )
-            campaign_ids_by_plant[plant_code] = campaign_id
-            rows.append(row)
-
-        # 3. Kiểm chứng toàn vẹn PostGIS + Ghost State với đợt bay nháp PENDING
-        with psycopg.connect(dsn) as conn:
-            with conn.cursor() as cur:
-                cur.execute(
-                    """
-                    SELECT p.plant_code, COUNT(m.module_id),
-                           COUNT(m.module_id) FILTER (WHERE m.current_coa_class IN (2, 3))
-                    FROM solar_plants p
-                    LEFT JOIN solar_modules m ON m.plant_id = p.id
-                    GROUP BY p.id, p.plant_code
-                    ORDER BY p.id
-                    """
-                )
-                db_counts = cur.fetchall()
-
-            plant_module_counts = {c: int(tot) for c, tot, _ in db_counts}
-            synced_faults_by_plant = {c: int(flt) for c, _, flt in db_counts}
-
-            # Kiểm chứng tạo & xóa chiến dịch nháp PENDING mới hơn trên TN19 không gây Ghost State
-            tn19_before = synced_faults_by_plant.get("TN19", 0)
-            st_d, draft_resp = http_json(
-                BACKEND_URL,
-                "POST",
-                "/api/campaigns",
-                {
-                    "plant_code": "TN19",
-                    "campaign_name": "Draft Pending Ghost Check",
-                    "flight_date": "2099-12-31T00:00:00Z",
-                    "uav_camera_model": "DJI_ZH20T",
-                    "planned_altitude_m": 31.0,
-                    "recorded_altitude_m": 31.0,
-                    "irradiance_wm2": 850.0,
-                    "ambient_temp_c": 32.0,
-                    "wind_speed_ms": 2.5,
-                    "relative_humidity_pct": 70.0,
-                    "reflected_temp_c": 5.0,
-                    "emissivity": 0.85,
-                },
-            )
-            draft_id = (draft_resp.get("campaign_id") or draft_resp.get("id")) if st_d in (200, 201) else None
-            if draft_id:
+        with pool_ctx as pool:
+            conn_ctx = pool.connection() if pool is not None else psycopg.connect(dsn)
+            with conn_ctx as conn:
+                # Dọn các chiến dịch nháp M2 chưa hoàn tất từ lần chạy trước (nếu có) và lấy plant_id_map
                 with conn.cursor() as cur:
-                    cur.execute("DELETE FROM flight_campaigns WHERE id = %s", (draft_id,))
+                    cur.execute("DELETE FROM flight_campaigns WHERE campaign_name LIKE 'M2 REAL_AI E2E%' AND status <> 'COMPLETED'")
+                    cur.execute("SELECT plant_code, id FROM solar_plants ORDER BY id")
+                    plant_id_map = {code: int(pid) for code, pid in cur.fetchall()}
                 conn.commit()
-            with conn.cursor() as cur:
-                cur.execute(
-                    """
-                    SELECT COUNT(*) FROM solar_modules m
-                    JOIN solar_plants p ON p.id = m.plant_id
-                    WHERE p.plant_code = 'TN19' AND m.current_coa_class IN (2, 3)
-                    """
-                )
-                tn19_after = int(cur.fetchone()[0])
 
-            checks = {
-                "timestamp_utc": datetime.now(timezone.utc).isoformat(),
-                "postgis_total_modules": sum(plant_module_counts.values()),
-                "plant_module_counts": plant_module_counts,
-                "synced_faulty_modules_by_plant": synced_faults_by_plant,
-                "synced_faulty_modules_total": sum(synced_faults_by_plant.values()),
-                "all_sse_under_100ms": all(r["sse_latency_ms"] < 100.0 for r in rows),
-                "median_sse_latency_ms": round(float(np.median([r["sse_latency_ms"] for r in rows])), 2),
-                "max_sse_latency_ms": round(float(np.max([r["sse_latency_ms"] for r in rows])), 2),
-                "ghost_state_check": {
-                    "tn19_faults_before_draft": tn19_before,
-                    "tn19_faults_after_draft_delete": tn19_after,
-                    "passed": tn19_before == tn19_after,
-                },
-            }
+                for sc in PLANT_E2E_SCENARIOS:
+                    plant_code = sc["plant_code"]
+                    campaign_id, row = _run_single_plant_e2e_scenario(
+                        sc=sc,
+                        plant_id=plant_id_map[plant_code],
+                        db_conn=conn,
+                        grid_index=grid_index,
+                        pipeline=pipeline,
+                        r_client=r_client,
+                        sse=sse,
+                    )
+                    campaign_ids_by_plant[plant_code] = campaign_id
+                    rows.append(row)
+
+                # 3. Kiểm chứng toàn vẹn PostGIS + Ghost State với đợt bay nháp PENDING
+                with conn.cursor() as cur:
+                    cur.execute(
+                        """
+                        SELECT p.plant_code, COUNT(m.module_id),
+                               COUNT(m.module_id) FILTER (WHERE m.current_coa_class IN (2, 3))
+                        FROM solar_plants p
+                        LEFT JOIN solar_modules m ON m.plant_id = p.id
+                        GROUP BY p.id, p.plant_code
+                        ORDER BY p.id
+                        """
+                    )
+                    db_counts = cur.fetchall()
+
+                plant_module_counts = {c: int(tot) for c, tot, _ in db_counts}
+                synced_faults_by_plant = {c: int(flt) for c, _, flt in db_counts}
+
+                # Kiểm chứng tạo & xóa chiến dịch nháp PENDING mới hơn trên TN19 không gây Ghost State
+                tn19_before = synced_faults_by_plant.get("TN19", 0)
+                st_d, draft_resp = http_json(
+                    BACKEND_URL,
+                    "POST",
+                    "/api/campaigns",
+                    {
+                        "plant_code": "TN19",
+                        "campaign_name": "Draft Pending Ghost Check",
+                        "flight_date": "2099-12-31T00:00:00Z",
+                        "uav_camera_model": "DJI_ZH20T",
+                        "planned_altitude_m": 31.0,
+                        "recorded_altitude_m": 31.0,
+                        "irradiance_wm2": 850.0,
+                        "ambient_temp_c": 32.0,
+                        "wind_speed_ms": 2.5,
+                        "relative_humidity_pct": 70.0,
+                        "reflected_temp_c": 5.0,
+                        "emissivity": 0.85,
+                    },
+                )
+                draft_id = (draft_resp.get("campaign_id") or draft_resp.get("id")) if st_d in (200, 201) else None
+                if draft_id:
+                    with conn.cursor() as cur:
+                        cur.execute("DELETE FROM flight_campaigns WHERE id = %s", (draft_id,))
+                    conn.commit()
+                with conn.cursor() as cur:
+                    cur.execute(
+                        """
+                        SELECT COUNT(*) FROM solar_modules m
+                        JOIN solar_plants p ON p.id = m.plant_id
+                        WHERE p.plant_code = 'TN19' AND m.current_coa_class IN (2, 3)
+                        """
+                    )
+                    tn19_after = int(cur.fetchone()[0])
+
+                checks = {
+                    "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+                    "git_commit_sha": git_sha,
+                    "postgis_total_modules": sum(plant_module_counts.values()),
+                    "plant_module_counts": plant_module_counts,
+                    "synced_faulty_modules_by_plant": synced_faults_by_plant,
+                    "synced_faulty_modules_total": sum(synced_faults_by_plant.values()),
+                    "all_sse_under_100ms": all(r["sse_latency_ms"] < 100.0 for r in rows),
+                    "median_sse_latency_ms": round(float(np.median([r["sse_latency_ms"] for r in rows])), 2),
+                    "max_sse_latency_ms": round(float(np.max([r["sse_latency_ms"] for r in rows])), 2),
+                    "ghost_state_check": {
+                        "tn19_faults_before_draft": tn19_before,
+                        "tn19_faults_after_draft_delete": tn19_after,
+                        "passed": tn19_before == tn19_after,
+                    },
+                }
     finally:
         sse.stop()
 
