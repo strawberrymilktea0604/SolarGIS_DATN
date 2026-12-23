@@ -256,7 +256,7 @@
       "case_id": "FC-03",
       "category": "Trôi GPS Non-RTK & Xung đột Mã Tấm pin giữa Khung liên tiếp (Periodic Aliasing)",
       "affected_dataset": "BIM2_30M (DJI_M2EA Non-RTK, P95=94.1cm)",
-      "quantitative_impact": "Phát sinh 4 track CROSS_FRAME_ID_CONFLICT trên dải BIM2 stride=1 và 3 track trên TN19.",
+      "quantitative_impact": "Phát sinh 4 track CROSS_FRAME_ID_CONFLICT trên dải BIM2 stride=1 và 2 track trên TN19.",
       "root_cause": "Không có RTK Fix (flag=0) kết hợp địa hình nghiêng và cấu trúc dãy pin lặp tuần hoàn khiến tâm chiếu biên lệch gần ngưỡng 52.4cm.",
       "system_mitigation": "Cổng Dual-Threshold Hungarian (Margin >= 0.15) + Cross-Frame ID Consensus tự động đẩy 100% ca xung đột sang PENDING_QC cho kỹ sư duyệt (CLO2 Human-in-the-Loop)."
     },
