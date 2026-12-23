@@ -78,7 +78,7 @@
     [*Mã chiến dịch:* #text(font: ("DejaVu Sans Mono", "DejaVu Sans"), size: 8.5pt)[#camp.campaign_id]],
     [*Tên đợt bay:* #camp.campaign_name],
     [*Ngày bay / Trạng thái:* #camp.flight_date (#camp.status)],
-    [*Camera & Độ cao:* #camp.uav_camera_model · #camp.planned_altitude_m m (GSD #camp.gsd_thermal_cm cm/px — #if float(camp.gsd_thermal_cm) <= 3.12 [Cell-Level >= 5x5 px/cell] else [Screening-Level < 5x5 px/cell])],
+    [*Camera & Độ cao:* #camp.uav_camera_model · #camp.planned_altitude_m m (GSD #camp.gsd_thermal_cm #if camp.gsd_is_cell_level == true [cm/px — Cell-Level >= 5x5 px/cell] else if camp.gsd_is_cell_level == false [cm/px — Screening-Level < 5x5 px/cell] else [— Chưa có dữ liệu GSD])],
     [*Bức xạ $G_"POA"$ / Gió:* #camp.irradiance_wm2 W/m² · #camp.wind_speed_ms m/s],
     [*Phát xạ kính ($epsilon.alt$) / Phản xạ:* #camp.emissivity · #camp.reflected_temp_c °C],
     [*Môi trường / Độ ẩm:* #camp.ambient_temp_c °C · #camp.relative_humidity_pct %],
@@ -103,8 +103,14 @@
   stroke: 0.5pt + luma(180),
   fill: (_, row) => if row == 0 { rgb("#e2e8f0") } else { none },
   [*Tổng tấm pin kiểm kê*], [*Bình thường (CoA 1)*], [*Bất thường (CoA 2)*], [*Nguy hiểm (CoA 3)*],
-  [#plant.total_modules], [#summary.coa1_estimated], [#text(fill: rgb("#b45309"), weight: "bold")[#summary.coa2_count]], [#text(fill: rgb("#be123c"), weight: "bold")[#summary.coa3_count]],
+  [#plant.total_modules],
+  [#summary.coa1_estimated],
+  [#text(fill: rgb("#b45309"), weight: "bold")[#summary.coa2_count] #if summary.coa2_log_count != summary.coa2_count [\ #text(size: 7.5pt, fill: luma(90))[(#summary.coa2_log_count bản ghi)]]],
+  [#text(fill: rgb("#be123c"), weight: "bold")[#summary.coa3_count] #if summary.coa3_log_count != summary.coa3_count [\ #text(size: 7.5pt, fill: luma(90))[(#summary.coa3_log_count bản ghi)]]],
 )
+#text(size: 7.8pt, fill: luma(90))[
+  _Lưu ý:_ Bảng trên thống kê theo *tấm pin duy nhất* (lấy mức CoA nghiêm trọng nhất/tấm nên CoA 1 + CoA 2 + CoA 3 = #plant.total_modules). Tổng bản ghi lỗi hợp lệ: *#summary.active_faults* bản ghi trên *#summary.active_faulty_modules_count* tấm.
+]
 
 #v(4pt)
 #table(
@@ -118,7 +124,7 @@
   [#text(fill: rgb("#7e22ce"), weight: "bold")[#summary.pending_qc_count]],
   [#summary.human_review_ratio_pct% (Mục tiêu < 1,5%)],
   [#summary.human_confirmed_count / #summary.human_corrected_count],
-  [#summary.qc_rejected_count / #summary.online_precision_pct%],
+  [#summary.qc_rejected_count / #if summary.online_precision_pct != none [#summary.online_precision_pct%] else [N/A (chưa duyệt)]],
 )
 
 #v(0.35cm)

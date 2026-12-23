@@ -152,7 +152,7 @@
       "gsd_thermal_cm_px": 2.756,
       "pixels_per_cell": 5.66,
       "iec_5x5_compliant": true,
-      "dual_sensor_match_pct": 75.83,
+      "dual_sensor_match_pct": 79.25,
       "strip_median_2d_cm": 9.67,
       "strip_mean_iou": 0.774,
       "stride1_cf_id_agree_pct": 92.9,
@@ -177,7 +177,7 @@
     {
       "plant_code": "TT12",
       "camera_model": "DJI_ZH20T",
-      "rtk_status": "RTK Fix (Floating PV)",
+      "rtk_status": "RTK Fix (Ground PV)",
       "flight_alt_m": 39.0,
       "gsd_thermal_cm_px": 3.467,
       "pixels_per_cell": 4.5,
@@ -187,7 +187,7 @@
       "strip_mean_iou": 0.6606,
       "stride1_cf_id_agree_pct": 73.3,
       "stride1_aisle_intr_pct": 11.63,
-      "notes": "ĐMT nổi mặt nước: bão hòa AGC làm tụt AI 2B xuống 6.40% (conf=0.001); ở ngưỡng vận hành conf=0.25, 16-bit Dynamic Ironbow (p20–p99.7) nâng từ 2.48% -> 13.91% (5.61x) & vùng khuyết CAD đẩy PENDING_QC."
+      "notes": "ĐMT mặt đất (nền đất/cỏ & bóng che): bão hòa AGC 8-bit làm tụt AI 2B xuống 6.40% (conf=0.001); ở ngưỡng vận hành conf=0.25, 16-bit Dynamic Ironbow (p20–p99.7) nâng từ 2.48% -> 13.91% (5.61x) & vùng khuyết CAD đẩy PENDING_QC."
     },
     {
       "plant_code": "BIM2",
@@ -238,10 +238,10 @@
   "failure_cases_taxonomy": [
     {
       "case_id": "FC-01",
-      "category": "Bão hòa AGC trên ĐMT nổi mặt nước (Thermal AGC Saturation)",
+      "category": "Bão hòa AGC trên ĐMT mặt đất (Thermal AGC Saturation)",
       "affected_dataset": "TT12_39M (56 ảnh HardAGC_39M_TT12)",
       "quantitative_impact": "AI 2B mAP@50 giảm từ 84.33% (31M) xuống 6.40% (conf=0.001; hoặc 2.48% tại conf=0.25) trên ảnh 8-bit AGC gốc.",
-      "root_cause": "Mặt nước hồ lạnh hơn nhiều so với mặt kính PV kéo giãn thang màu AGC 8-bit, làm chìm hoàn toàn tương phản điểm nóng.",
+      "root_cause": "Độ chênh nhiệt giữa nền đất/thảm cỏ mát hoặc vùng bóng che với mặt kính PV kéo giãn thang màu AGC 8-bit (cộng độ cao 39m chỉ đạt 4.50 px/cell), làm chìm tương phản điểm nóng.",
       "system_mitigation": "Tái tạo ảnh Ironbow động từ ma trận nhiệt 16-bit libdirp (p20–p99.7, span 14–42°C) nâng Recall 6.0x–7.7x và mAP@50@conf0.25 từ 2.48% -> 13.91% (5.61x) mà không cần train lại; hướng mở: huấn luyện trực tiếp trên tensor Celsius 16-bit."
     },
     {
@@ -265,7 +265,7 @@
       "category": "Vùng khuyết Đa giác CAD & Biến dạng Đường ghép Mảnh Ortho (Seamline / Missing GPKG)",
       "affected_dataset": "TT12_39M (Aisle-Intrusion 11.63%) & các vùng seamline 4 nhà máy",
       "quantitative_impact": "100% phát hiện rơi ngoài đa giác CAD (vùng chưa vẽ .gpkg) bị loại trước UPSERT; vùng méo seamline trên QGIS gốc bị bỏ trống 5.955 tấm.",
-      "root_cause": "Lưới .gpkg vẽ tay ban đầu bỏ trống vùng méo đường ghép ảnh hoặc giàn phao di dịch trên mặt nước.",
+      "root_cause": "Lưới .gpkg vẽ tay ban đầu bỏ trống vùng méo đường ghép ảnh hoặc sai lệch ranh giới CAD thực địa.",
       "system_mitigation": "Module 1 (PCA Row-Wise Covariance + AI 1 SeamlineShift + Topological Snapping) khôi phục +5.955 tấm; Module 2 bật cổng Aisle-Intrusion > 8% tự động gắn cờ PENDING_QC."
     }
   ]

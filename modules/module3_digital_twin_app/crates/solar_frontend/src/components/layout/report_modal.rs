@@ -125,10 +125,12 @@ pub fn IecReportModal() -> impl IntoView {
                                 .get()
                                 .map(|s| {
                                     format!(
-                                        "{} chờ duyệt · {:.2}% cần QC (Precision {:.1}%)",
+                                        "{} chờ duyệt · {:.2}% cần QC (Precision {})",
                                         s.pending_qc_count,
                                         s.human_review_ratio_pct,
                                         s.online_precision_pct
+                                            .map(|v| format!("{:.1}%", v))
+                                            .unwrap_or_else(|| "N/A".to_string())
                                     )
                                 })
                                 .unwrap_or_else(|| "Chưa có thống kê QC đợt bay".to_string());

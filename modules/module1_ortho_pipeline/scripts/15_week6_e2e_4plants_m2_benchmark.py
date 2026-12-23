@@ -66,15 +66,18 @@ def probe_axum_tile_latency_ms(
     x: int,
     y: int,
 ) -> Tuple[Optional[float], Optional[float]]:
-    """Đo độ trễ HTTP GET /api/tiles/{code}/{z}/{x}/{y}.mvt lần 1 (MISS/Warm) và lần 2 (Cache HIT)."""
+    """Đo độ trễ HTTP GET /api/tiles/{code}/{z}/{x}/{y}.mvt lần 1 (Cold MISS với ?nocache=1) và lần 2 (Cache HIT)."""
     safe_host = ALLOWED_AXUM_HOSTS.get(host)
     if safe_host is None or not (1 <= int(port) <= 65535):
         raise ValueError(f"Disallowed Axum probe target: {host}:{port}")
     safe_port = int(port)
-    path = f"/api/tiles/{plant_code}/{z}/{x}/{y}.mvt"
+    probe_paths = (
+        f"/api/tiles/{plant_code}/{z}/{x}/{y}.mvt?nocache=1",
+        f"/api/tiles/{plant_code}/{z}/{x}/{y}.mvt",
+    )
     try:
         latencies: List[float] = []
-        for _ in range(2):
+        for path in probe_paths:
             conn = http.client.HTTPConnection(safe_host, safe_port, timeout=5)
             t0 = time.perf_counter()
             conn.request("GET", path)

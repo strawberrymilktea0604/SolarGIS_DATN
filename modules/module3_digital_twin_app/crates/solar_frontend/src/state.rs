@@ -344,7 +344,7 @@ pub struct QcQueueSummary {
     pub human_corrected_count: i64,
     pub qc_rejected_count: i64,
     pub human_review_ratio_pct: f64,
-    pub online_precision_pct: f64,
+    pub online_precision_pct: Option<f64>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
