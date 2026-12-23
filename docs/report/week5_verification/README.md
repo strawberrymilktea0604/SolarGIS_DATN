@@ -49,8 +49,8 @@ Tất cả 4 hạng mục kiểm thử ưu tiên sau kiểm toán Tuần 4 đã 
   - Lần chạy lại / Replay job vào Redis: **`COMPLETED`** sau **`5,02 s`**, **`idempotent_no_duplicates = true`**.
   - Campaign tạm và tệp upload đã được dọn sạch sau kiểm thử.
   - *Chạy lại trên lô CÓ lỗi nhiệt thật (`commit 55be6bb`, `TN19/31M T1`: `_0315_`..`_0319_`, `57,67 MB`):* [step3_faulty_uav_replay_idempotency.json](metrics/step3_faulty_uav_replay_idempotency.json)
-    - Upload HTTP: **`540,01 ms`**.
-    - Worker lần 1 (`REAL_AI + DJI SDK`): **`COMPLETED`** sau **`12,13 s`**, tạo **`37` log lỗi nhiệt**, tổng `observation_count = 43` (max `2`).
+    - Upload HTTP: **`597,30 ms`** *(lượt chạy trước khi rebuild thêm `normalized_pct` là `540,01 ms`)*.
+    - Worker lần 1 (`REAL_AI + DJI SDK`): **`COMPLETED`** sau **`12,08 s`** *(lượt trước rebuild là `12,13 s`)*, tạo **`37` log lỗi nhiệt**, tổng `observation_count = 43` (max `2`).
     - Phục vụ ảnh cắt qua NGINX (`/data/crops/...`): **`4/4` HTTP `200 image/jpeg`**.
     - Replay job qua Redis: **`COMPLETED`** sau **`12,09 s`**, giữ nguyên **`37` log lỗi** và tổng `observation_count = 43` (**`idempotent_log_count_equal: true`, `idempotent_obs_sum_equal: true`**).
     - *Đã rebuild `solargis_ai_worker` & xác nhận trực tiếp trên UI (`W5_DEMO_FAULTY_NORMALIZED_PCT_TN19`, `campaign_id = 5703d3e5-9523-4155-87c7-8dcb5763ec43`, giữ lại để demo):*
@@ -89,7 +89,7 @@ Tất cả 4 hạng mục kiểm thử ưu tiên sau kiểm toán Tuần 4 đã 
   - Bảng đánh giá tách riêng từng nhà máy/độ cao: [manual_gt_eval_4_2_and_5_2.csv](metrics/manual_gt_eval_4_2_and_5_2.csv) | [manual_gt_eval_4_2_and_5_2.json](metrics/manual_gt_eval_4_2_and_5_2.json)
   - 3 contact sheet trực quan: [manual_gt_sheet_1.png](figures/manual_gt_sheet_1.png) (`MG01–MG12`) | [manual_gt_sheet_2.png](figures/manual_gt_sheet_2.png) (`MG13–MG24`) | [manual_gt_sheet_3.png](figures/manual_gt_sheet_3.png) (`MG25–MG36`)
   - 36 thẻ phóng to riêng từng điểm: thư mục `figures/manual_gt_cards/` (`MG01_TN19_31M.png` … `MG36_TT12_39M.png`).
-  - *Trạng thái xác nhận:* Hiện cột `annotator` ghi rõ `AI-assisted candidate (pending TV1/TV2 visual sign-off)` — TV1/TV2 chỉ cần soi 3 contact sheet xác nhận lại và cập nhật tên người ký trước khi trích vào báo cáo chính thức.
+  - *Trạng thái xác nhận:* Đã ký xác nhận trực tiếp trong `manual_gt_uav_ortho.csv` và đồng bộ sang `manual_gt_eval_4_2_and_5_2.json` (**`Khánh`: `19` điểm, `Thái`: `17` điểm** — tổng `36/36` điểm; lưu ý CSV hiện đang lưu ở bảng mã `cp1252`, nên lưu lại UTF-8 khi tiện).
 
 | Kịch bản | Nhà máy | Số điểm (`N`) | `Median 2D` (cm) | `P95` (cm) | `RMSE 2D` (cm) | `Mean IoU` | Khớp đúng `module_id` | `AUTO_VERIFIED` đúng | Bị chặn `PENDING_QC` |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -110,10 +110,10 @@ Tất cả 4 hạng mục kiểm thử ưu tiên sau kiểm toán Tuần 4 đã 
 
 - **Kiểm thử UI 5.3 trên `http://localhost` (1440×900, `commit 55be6bb`):** [step4_ui53_browser_verification.json](metrics/step4_ui53_browser_verification.json)
   - Tải trang: `TN19 · 36.739 tấm`, `DB 0.6ms`, `SSE Live`, **`0` lỗi console JS**.
-  - Chuyển đợt bay `Hiện trạng mới nhất (MVT)` ↔ `M2 REAL_AI E2E (TN19 stride=1)`: HTTP `/fault_states` **`49 ms` / `40 ms`**, **`Độ trễ sync WebGL = 1,20 ms` (`< 16 ms`)**, tổng cập nhật UI `83 ms` / `102 ms`, hiện nhãn `LỊCH SỬ · Ghost-Free`, **`0` Ghost State**.
+  - Chuyển đợt bay `Hiện trạng mới nhất (MVT)` ↔ `M2 REAL_AI E2E (TN19 stride=1)`: HTTP `/fault_states` **`49 ms` / `40 ms`**, **lát đồng bộ WebGL = `1,20 ms` (`< 16 ms`)**, **tổng thời gian cập nhật UI chuyển đợt bay = `83 ms` / `102 ms`** *(hai chỉ số tách biệt)*, hiện nhãn `LỊCH SỬ · Ghost-Free`, **`0` Ghost State**.
   - Bộ lọc WASM: `CoA 3 (9 tấm)` **`2,0 ms`**, `CoA 2 (106 tấm)` **`0,0 ms`**, `Tất cả CoA 1-3` **`0,0 ms`**.
   - Inspector Drawer & các nút QC (`Xác nhận`, `Gán lại ID`, `Bác bỏ`) hiển thị đầy đủ; *phát hiện thực tế:* các campaign cũ có sẵn trong DB (`4a01fc62-...`, `19ebc8f8-...`) trả `HTTP 404` cho `/data/crops/...` do tệp ảnh cắt cũ không còn trên đĩa (trong khi luồng Bước 3 mới sinh trả `4/4 HTTP 200`).
-- **Tác động `MIN_OBS_AUTO_VERIFY=1` vs `2` trên các dải `stride=1` thật trong PostGIS:** [step5_min_obs_auto_verify_comparison.json](metrics/step5_min_obs_auto_verify_comparison.json)
+- **Tác động `MIN_OBS_AUTO_VERIFY=1` vs `2` trên các dải `stride=1` thật trong PostGIS** *(quy ước thống nhất: mặc định vận hành **`=1`**, chế độ siết chặt tùy chọn qua biến môi trường **`=2`**)*: [step5_min_obs_auto_verify_comparison.json](metrics/step5_min_obs_auto_verify_comparison.json)
 
 | Chiến dịch | Tổng log | `avg_obs` | `MIN_OBS=1` (`AUTO / PENDING`) | `MIN_OBS=2` (`AUTO / PENDING`) | Chuyển `PENDING_QC` |
 | :--- | :---: | :---: | :---: | :---: | :---: |

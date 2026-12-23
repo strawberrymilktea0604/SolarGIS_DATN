@@ -162,6 +162,7 @@ pub fn CreateCampaignModal() -> impl IntoView {
                             camera_model=Signal::derive(move || camera_model.get())
                             altitude_m=Signal::derive(move || altitude_m.get())
                             irradiance_wm2=Signal::derive(move || irradiance_wm2.get())
+                            wind_speed_ms=Signal::derive(move || wind_speed_ms.get())
                         />
 
                         <div style="border-top: 1px solid var(--border-subtle); padding-top: 10px;">
