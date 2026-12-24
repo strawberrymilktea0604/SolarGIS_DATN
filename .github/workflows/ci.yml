@@ -53,7 +53,7 @@ jobs:
         run: |
           pytest packages/spatial_grid_index/tests -v
           pytest modules/module1_ortho_pipeline/tests -v
-          pytest modules/module2_uav_thermal_ai/mapping/test_strip_homography.py modules/module2_uav_thermal_ai/mapping/test_hungarian_multiview.py modules/module2_uav_thermal_ai/worker/test_pre_m2_hardening_tv2.py -v
+          pytest modules/module2_uav_thermal_ai/mapping/test_strip_homography.py modules/module2_uav_thermal_ai/mapping/test_hungarian_multiview.py modules/module2_uav_thermal_ai/worker/test_pre_m2_hardening_tv2.py modules/module2_uav_thermal_ai/training/test_pfl_al_ai2b.py -v
   publish-ghcr-images:
     name: Build & Push Docker Images to GHCR
     needs: [check-and-test-rust, test-python-packages]

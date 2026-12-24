@@ -241,3 +241,62 @@ def test_cross_silo_partitioner_zero_leakage(tmp_path: Path) -> None:
     assert stats["TN19"].strict_test_images == 1
     assert (out_dir / "client_non_iid_manifest.csv").exists()
     assert (out_dir / "global_eval" / "strict_untouched_test.yaml").exists()
+
+
+def test_load_al_export_signals_tv3_schema_with_null_margin(tmp_path: Path) -> None:
+    export_json = tmp_path / "al_export_tv3.json"
+    export_json.write_text(
+        json.dumps(
+            {
+                "schema_version": "solargis.al_export.v1",
+                "mean_aisle_intrusion_rate": 0.1163,
+                "samples": [
+                    {
+                        "raw_thermal_path": r"data\raw\ThienTan__39M__DJI_0004_T.JPG",
+                        "hungarian_margin": None,
+                        "qc_status": "HUMAN_CORRECTED",
+                        "reviewer_note": "ID_CONFLICT shifted 1 col",
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    signals = load_al_export_signals(export_json)
+    sig = signals["ThienTan__39M__DJI_0004_T"]
+    assert sig.hungarian_margin == 1.0
+    assert sig.has_id_conflict is True
+    assert pytest.approx(sig.aisle_intrusion_rate, abs=1e-6) == 0.1163
+    assert sig.qc_status == "HUMAN_CORRECTED"
+
+
+def test_simulator_round_quota_respects_50pct_cap_and_weighted_metrics() -> None:
+    from pfl_al.config import PflAlConfig
+    from pfl_al.simulator import _compute_round_quota, _weighted_metrics_from_per_plant
+
+    cfg = PflAlConfig(
+        repo_root=Path("."),
+        thermal_split_dir=Path("."),
+        subset30_test_dir=Path("."),
+        init_weights=Path("."),
+        work_dir=Path("."),
+        report_dir=Path("."),
+        rounds=5,
+        al_budget_ratio=0.50,
+    )
+    for pool_size, max_allowed in ((1191, 595), (45, 22), (11, 5), (141, 70)):
+        selected = 0
+        for rnd in range(1, cfg.rounds + 1):
+            selected += _compute_round_quota(pool_size, cfg, round_idx=rnd, already_selected=selected)
+        assert selected == max_allowed
+        assert selected <= pool_size * 0.50
+
+    weighted = _weighted_metrics_from_per_plant(
+        {
+            "TN19": {"mAP50_pct": 80.0, "mAP50_95_pct": 50.0},
+            "BIM2": {"mAP50_pct": 40.0, "mAP50_95_pct": 20.0},
+        },
+        {"TN19": 30, "BIM2": 10},
+    )
+    assert pytest.approx(weighted["mAP50_pct"], abs=1e-6) == 70.0
+    assert pytest.approx(weighted["mAP50_95_pct"], abs=1e-6) == 42.5

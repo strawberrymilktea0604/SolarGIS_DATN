@@ -122,6 +122,29 @@ def estimate_hard_agc_score(image_path: Path, plant_code: str, altitude_m: float
     return 0.0
 
 
+def _safe_float(value: object, default: float) -> float:
+    """Convert value to a finite float, returning default for None or invalid inputs."""
+    if value is None:
+        return default
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError):
+        return default
+    return parsed if math.isfinite(parsed) else default
+
+
+def _extract_export_stem(rec: Mapping[str, object]) -> str:
+    """Extract normalized image stem from either legacy or TV3 al_dataset_export records."""
+    for key in ("image_filename", "thermal_filename", "stem", "raw_thermal_path", "crop_thermal_url"):
+        raw = rec.get(key)
+        if raw:
+            normalized = str(raw).replace("\\", "/")
+            stem = Path(normalized).stem
+            if stem:
+                return stem
+    return ""
+
+
 def load_al_export_signals(al_export_json: Path | None) -> Dict[str, AlExportSignal]:
     """Parse optional JSON exported by TV3's GET /api/campaigns/{id}/al_dataset_export endpoint."""
     if al_export_json is None or not al_export_json.exists():
@@ -131,18 +154,23 @@ def load_al_export_signals(al_export_json: Path | None) -> Dict[str, AlExportSig
     if not isinstance(records, list):
         return {}
 
+    campaign_aisle_default = (
+        _safe_float(payload.get("mean_aisle_intrusion_rate"), 0.0)
+        if isinstance(payload, dict)
+        else 0.0
+    )
+
     signals: Dict[str, AlExportSignal] = {}
     for rec in records:
         if not isinstance(rec, dict):
             continue
-        raw_name = str(rec.get("image_filename") or rec.get("thermal_filename") or rec.get("stem") or "")
-        if not raw_name:
+        stem = _extract_export_stem(rec)
+        if not stem:
             continue
-        stem = Path(raw_name).stem
         signals[stem] = AlExportSignal(
-            hungarian_margin=float(rec.get("hungarian_margin", 1.0)),
+            hungarian_margin=_safe_float(rec.get("hungarian_margin"), 1.0),
             has_id_conflict=bool(rec.get("id_conflict", False) or "ID_CONFLICT" in str(rec.get("reviewer_note", ""))),
-            aisle_intrusion_rate=float(rec.get(KEY_AISLE_INTRUSION_RATE, 0.0)),
+            aisle_intrusion_rate=_safe_float(rec.get(KEY_AISLE_INTRUSION_RATE), campaign_aisle_default),
             qc_status=str(rec.get("qc_status", "AUTO_VERIFIED")),
         )
     return signals

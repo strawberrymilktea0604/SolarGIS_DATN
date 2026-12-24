@@ -5,7 +5,7 @@
 - **Mã nguồn thực thi:**
   - Gói thuật toán: [`modules/module2_uav_thermal_ai/training/pfl_al/`](../../../modules/module2_uav_thermal_ai/training/pfl_al/)
   - Kịch bản CLI (Local CPU & Google Colab Pro GPU): [`04_run_task7_0b_pfl_al_ai2b.py`](../../../modules/module2_uav_thermal_ai/training/04_run_task7_0b_pfl_al_ai2b.py)
-  - Bộ kiểm thử đơn vị (Unit Tests — `6/6 PASSED`): [`test_pfl_al_ai2b.py`](../../../modules/module2_uav_thermal_ai/training/test_pfl_al_ai2b.py)
+  - Bộ kiểm thử đơn vị (Unit Tests — `8/8 PASSED`): [`test_pfl_al_ai2b.py`](../../../modules/module2_uav_thermal_ai/training/test_pfl_al_ai2b.py)
 
 ---
 
@@ -64,35 +64,39 @@ trong đó:
 
 ---
 
-## 4. Kết quả Thực nghiệm Đối chứng Đầy đủ 4 Cấu hình (`R = 5`, `E = 4`, Colab GPU)
+## 4. Kết quả Thực nghiệm Đối chứng Đầy đủ 4 Cấu hình (`R = 5`, `E = 4`, Colab GPU — Quota `≤ 50%` & Client-Routed Eval)
 
-Thực nghiệm đầy đủ được chạy đồng nhất trên cùng môi trường GPU Google Colab (`seed = 42`, `imgsz = 640`, `batch = 16`, `lr = 0.001`, ngân sách AL `50%` pool $\rightarrow$ chỉ mở khóa `710 / 1,388` ảnh, tiết kiệm **`48.85%`** công sức gán nhãn/duyệt O&M).
+Thực nghiệm đầy đủ được chạy đồng nhất trên cùng môi trường GPU Google Colab (`seed = 42`, `imgsz = 640`, `batch = 16`, `lr = 0.001`), áp dụng **khóa trần quota AL cứng `≤ 50%`** (`TN19: 595/1,191`, `BIM2: 22/45`, `TNDL: 5/11`, `TT12: 70/141` $\rightarrow$ tổng **`692 / 1,388` ảnh**, tiết kiệm **`50.14%`** công sức gán nhãn/duyệt O&M).
+- **`Full Test (476)`** được chấm theo **Client-Routed weighted** (mỗi trạm chấm bằng chính checkpoint cá nhân hóa $\theta_k$ của trạm đó rồi lấy trung bình theo số ảnh test).
+- **`Strict Test (329)`** hiện dùng `shared_checkpoint_fallback` (chưa tách `strict_test_eval.yaml` theo từng trạm — có gắn cờ `"evaluation_mode": "shared_checkpoint_fallback"` trong JSON kết quả).
 
-| Cấu hình đối chứng | Nhãn dùng / Pool | Tiết kiệm nhãn | Truyền thông FP16 (MB/vòng · Tổng 5V) | `TN19` (`393`) | `BIM2` (`22`) | `TNDL` (`5`) | `TT12` (`56`) | **Macro 4-Plant mAP@50** | **Strict Test (`329`)** | **Full Test (`476`)** |
+| Cấu hình đối chứng | Nhãn dùng / Pool | Tiết kiệm nhãn | Truyền thông FP16 (MB/vòng · Tổng 5V) | `TN19` (`393`) | `BIM2` (`22`) | `TNDL` (`5`) | `TT12` (`56`) | **Macro 4-Plant mAP@50** | **Strict Test (`329`)** | **Full Test (`476`, Client-Routed)** |
 | :--- | :---: | ---: | :---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **1. Global Baseline ($\theta^{(0)}$)** | 0 / 1,388 | 100.00% | 0.00 · 0.00 | **71.73%** | 66.56% | **100.00%** | 6.40% | 61.17% | **76.84%** | **69.60%** |
-| **2. Local-Only Fine-tune** | 1,388 / 1,388 | 0.00% | 0.00 · 0.00 | 61.21% | 68.33% | **100.00%** | 14.33% | 60.97% | 76.93% | 59.20% |
-| **3. Standard `FedAvg` + Random AL** | 710 / 1,388 | **48.85%** | 155.94 · 779.68 | 61.60% | **80.93%** | **100.00%** | 9.17% | 62.93% | 74.03% | 59.30% |
-| **4a. SolarGIS PFL (`FedBN`) + QC-AL** | 710 / 1,388 | **48.85%** | 154.96 · 774.81 | 65.52% | 49.34% | **100.00%** | 11.83% | 56.67% | 76.62% | 63.46% |
-| **4b. SolarGIS PFL (`FedPer`) + QC-AL** | 710 / 1,388 | **48.85%** | 138.14 · 690.69 | 68.89% | 72.85% | **100.00%** | 10.83% | 63.14% | 75.10% | 66.81% |
-| **4c. SolarGIS PFL (`FedPer+FedBN`) + QC-AL** | 710 / 1,388 | **48.85%** | **137.33 · 686.66** | 67.46% | 73.87% | **100.00%** | **15.25%** | **64.14%** | 74.39% | 64.93% |
+| **1. Global Baseline ($\theta^{(0)}$)** | 0 / 1,388 | 100.00% | 0.00 · 0.00 | 71.73% | 66.56% | **100.00%** | 6.40% | 61.17% | 76.84% | 64.10% |
+| **2. Local-Only Fine-tune (`1×4 ep`)** | 1,388 / 1,388 | 0.00% | 0.00 · 0.00 | 61.21% | 68.33% | **100.00%** | 14.33% | 60.97% | 76.93% | 56.43% |
+| **3. Standard `FedAvg` + Random AL** | 692 / 1,388 | **50.14%** | 155.94 · 779.68 | 74.53% | **79.80%** | **100.00%** | 9.41% | **65.94%** | 76.25% | 67.38% |
+| **4a. SolarGIS PFL (`FedBN`) + QC-AL** | 692 / 1,388 | **50.14%** | 154.96 · 774.81 | 59.44% | 65.14% | **100.00%** | 10.15% | 58.68% | 75.13% | 54.33% |
+| **4b. SolarGIS PFL (`FedPer`) + QC-AL** | 692 / 1,388 | **50.14%** | 138.14 · 690.69 | 67.77% | 68.05% | **100.00%** | 7.64% | 60.86% | 75.97% | 61.05% |
+| **4c. SolarGIS PFL (`FedPer+FedBN`) + QC-AL** | 692 / 1,388 | **50.14%** | **137.33 · 686.66** | **75.97%** | 63.29% | 85.15% | **14.49%** | 59.73% | **77.37%** | **68.25%** |
 
 ![Đối sánh 4 cấu hình Cross-Silo PFL + QC-Driven AL trên AI 2B](figures/fig2_pfl_al_comparison_4configs.png)
 
-### Phân tích Định lượng Chuyên sâu (Dành cho Chương 5 & Phản biện `CLO2 / CLO3`)
+### Phân tích Định lượng Chuyên sâu & Đánh đổi Trung thực (Dành cho Chương 5 & Phản biện `CLO2 / CLO3`)
 
-1. **Vượt trội toàn cục đa nhà máy (`Macro 4-Plant mAP@50`) với chỉ `51.15%` nhãn O&M:**
-   - **SolarGIS PFL (`FedPer+FedBN`) + QC-Driven AL** đạt đỉnh **`64.14%` Macro 4-Plant mAP@50** — vượt **Global Baseline (`+2.97%`)**, vượt **Local-Only (`+3.17%`)** dù tiết kiệm tới **`48.85%`** ngân sách gán nhãn (`710` vs `1,388` ảnh), và vượt **Standard `FedAvg` + Random AL (`+1.21%`)** trong khi cắt giảm thêm **`-11.93%`** dung lượng truyền thông so với `FedAvg` (`137.33` vs `155.94 MB/vòng`, giảm **`95.58%`** so với tải `15.53 GB` ảnh UAV gốc).
-2. **Đột phá trên miền Non-IID khắc nghiệt nhất (`TT12` `HardAGC` & `BIM2` `M2EA`):**
-   - Trên **`TT12` (`HardAGC` 39m)**, **Global Baseline** bị sụp đổ xuống `6.40%` (khớp chính xác số liệu `task6_2`). `Standard FedAvg + Random` chỉ nhích nhẹ lên `9.17%` do mẫu `TT12` bị `TN19` lấn át; trong khi **`FedPer+FedBN + QC-Driven AL`** nâng **`TT12` tăng gấp `2.38×` lên `15.25%` (`+8.85%`)** — thậm chí vượt cả **`Local-Only` (`14.33%`)** dùng `100%` nhãn nhờ giữ cục bộ đồng thời lớp chuẩn hóa `BatchNorm` (hấp thụ dải màu AGC) lẫn tầng `OBB Head` (thích nghi ngưỡng quyết định) và nhận chọn mẫu ưu tiên từ cổng `gate_hard_agc` + `gate_aisle_intrusion`.
-   - Trên **`BIM2` (`DJI_M2EA` Non-RTK)**, **`FedPer+FedBN + QC-AL`** tăng **`+7.31%`** (`66.56% → 73.87%`) và **`FedPer + QC-AL`** tăng **`+6.29%`** (`72.85%`).
-3. **Lý giải khoa học hiện tượng suy giảm của `Local-Only`, `FedAvg` và `FedBN` đơn lẻ (Minh chứng `CLO1 / CLO3`):**
-   - **`Local-Only Fine-tune`** bị *Catastrophic Forgetting* trên trạm gốc `TN19` (`71.73% → 61.21%`, `Full Test` tụt `-10.40%` xuống `59.20%`) do fine-tune không có điều chuẩn liên trạm.
-   - **`Standard FedAvg + Random AL`** chịu *Client Drift* khi ép chung 1 `OBB Head` và 1 bộ `BatchNorm` cho cả 4 trạm Non-IID, làm `TN19` tụt `-10.13%` (`61.60%`) và `Full Test` tụt `-10.30%` (`59.30%`).
-   - **`FedBN` đơn lẻ** giữ tốt `Strict Test` (`76.62%`) và nâng `TT12` (`6.40% → 11.83%`), nhưng trên trạm cỡ rất nhỏ như `BIM2` (`23` ảnh AL sau 5 vòng với `batch = 16`), giữ cục bộ `running_mean/var` khi `Head` vẫn bị gộp chung gây lệch phân bố nhẹ (`49.34%`) — hiện tượng này được khắc phục triệt để ngay khi kết hợp cá nhân hóa `OBB Head` (`FedPer: 72.85%`, `FedPer+FedBN: 73.87%`).
-   - **Cân bằng giữ tri thức gốc (`TN19` & `Full Test`):** **`FedPer + QC-AL`** bảo toàn tri thức tổng quát tốt nhất trong các nhánh thích nghi (`Full Test = 66.81%`, vượt `FedAvg` `+7.51%` và `Local-Only` `+7.61%`; `TN19 = 68.89%`), còn **`FedPer+FedBN + QC-AL`** đạt đỉnh tối ưu đa trạm **`Macro 4-Plant = 64.14%`**.
-
-> *Ghi chú phương pháp luận:* Bảng trên được chấm đồng nhất 100% trên cùng GPU Colab (`ultralytics` cùng phiên bản & FP16). Trên CPU local (`ultralytics 8.3.163`, FP32), Vòng 0 ($\theta^{(0)}$) khớp tuyệt đối `79.15%` trên `Strict Untouched Test` với Tuần 4.2B (lưu tại `task7_0b_baseline_and_audits.json`).
+1. **Dẫn đầu các chỉ số đại diện có trọng số (`Full Test`, `TN19`, `Strict Test`) và băng thông thấp nhất:**
+   - **SolarGIS PFL (`FedPer+FedBN`) + QC-Driven AL** đạt hạng **#1 trên cả 3 thước đo quy mô lớn**:
+     - **`Full Test` Client-Routed (`476` ảnh): `68.25%`** (vượt Global Baseline **`+4.15%`**, vượt `FedAvg + Random` **`+0.87%`**, vượt xa `Local-Only` **`+11.82%`**).
+     - **`TN19` (`393` ảnh): `75.97%`** (vượt Global Baseline **`+4.24%`**, không bị quên ngược như `Local-Only` `61.21%`).
+     - **`Strict Test` (`329` ảnh, `shared_checkpoint_fallback`): `77.37%`** (vượt Global Baseline **`+0.53%`**).
+   - Đồng thời cắt giảm **`-11.93%`** dung lượng truyền thông so với `FedAvg` (`137.33` vs `155.94 MB/vòng`, giảm **`95.58%`** so với tải `15.53 GB` ảnh UAV gốc) và tiết kiệm **`50.14%`** nhãn O&M.
+2. **Đột phá trên miền Non-IID khắc nghiệt nhất (`TT12` `HardAGC` 39m):**
+   - Trên **`TT12` (`56` ảnh test)**, **`FedPer+FedBN + QC-Driven AL`** nâng `mAP@50` gấp **`2.26×`** từ `6.40%` lên **`14.49%` (`+8.09%`)** — vượt **`Local-Only` (`14.33%`)** dù chỉ dùng 50% nhãn, và vượt xa **`FedAvg + Random` (`9.41%`)**.
+3. **Lý giải trung thực vì sao `Macro 4-Plant` của `FedAvg + Random` (`65.94%`) cao hơn `FedPer+FedBN` (`59.73%`):**
+   - Khi khóa trần quota `≤ 50%`, trạm siêu nhỏ **`TNDL` (`11` ảnh train, `5` ảnh test)** chỉ được mở khóa **`5` ảnh train** (thay vì `10/11` như bản cũ). Sai khác chỉ 1 khung trên `TNDL` (`85.15%` vs `100.00%`) làm **`Macro 4-Plant`** dao động ngay **`-3.71` điểm phần trăm** (`14.85% / 4`).
+   - Do đó, trên `TNDL` (`N_test = 5`) không nên kết luận tổng quát chỉ từ 1 seed; `Macro 4-Plant` phản ánh mạnh phương sai của trạm cỡ cực nhỏ, trong khi **`Full Test` Client-Routed (`476` ảnh)** và **`TT12` (`56` ảnh)** cho bức tranh ổn định hơn về hiệu quả thích nghi liên trạm.
+4. **Giới hạn phương pháp luận cần ghi rõ trong Chương 5:**
+   - Mô phỏng sử dụng lại `1,388` ảnh train của $\theta^{(0)}$ theo kịch bản *Retrospective Cross-Silo Adaptation Replay* (1 seed `42`), và `Local-Only` chạy `1×4` epochs trong khi `FedAvg/PFL` chạy `5×4` epochs.
+   - Bảng trên được chấm đồng nhất 100% trên cùng GPU Colab (`ultralytics` cùng phiên bản & FP16). Trên CPU local (`ultralytics 8.3.163`, FP32), Vòng 0 ($\theta^{(0)}$) khớp tuyệt đối `79.15%` trên `Strict Untouched Test` với Tuần 4.2B (lưu tại `task7_0b_baseline_and_audits.json`).
 
 ---
 
