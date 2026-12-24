@@ -20,9 +20,13 @@ theo đúng đặc tả DATA_CONTRACT.md (V6.1) & chuẩn IEC TS 62446-3:2017:
 """
 
 import ctypes
+import json
 import os
 import platform
 import struct
+import subprocess
+import sys
+import tempfile
 from dataclasses import dataclass
 from typing import Optional, Tuple
 
@@ -326,6 +330,10 @@ class DJIDirpDecoder:
         env = env or ThermalEnvParams()
 
         if self.is_native_sdk_available and self._lib is not None:
+            if os.environ.get("DJI_DIRP_SUBPROCESS_ISOLATION", "1") == "1" and os.environ.get(
+                "_SOLARGIS_DIRP_CHILD"
+            ) != "1":
+                return self._measure_with_isolated_subprocess(rjpeg_path, env)
             return self._measure_with_native_sdk(rjpeg_path, env)
 
         if not allow_physics_fallback:
@@ -353,6 +361,64 @@ class DJIDirpDecoder:
             "reflection_c": env.clamped_reflection_c(),
         }
         return t_corr, meta
+
+    def _measure_with_isolated_subprocess(
+        self, rjpeg_path: str, env: ThermalEnvParams
+    ) -> Tuple[np.ndarray, dict]:
+        """Run DJI native libdirp in a short-lived child process so closed-source C heap/atexit
+        corruption (observed on Linux x86_64 with DJI_M2EA R-JPEG) cannot SIGSEGV the main worker.
+        """
+        child_code = (
+            "import json, os, sys; "
+            "import numpy as np; "
+            "from modules.module2_uav_thermal_ai.preprocessing.dji_dirp_decoder import DJIDirpDecoder, ThermalEnvParams; "
+            "rjpeg, out_npy, out_meta, d, h, e, r = sys.argv[1:8]; "
+            "dec = DJIDirpDecoder(sdk_dir=os.environ.get('DJI_TSDK_DIR') or None); "
+            "te = ThermalEnvParams(recorded_agl_m=float(d), emissivity=float(e), relative_humidity_pct=float(h), reflected_temp_c=None if r=='NONE' else float(r)); "
+            "arr, meta = dec._measure_with_native_sdk(rjpeg, te); "
+            "np.save(out_npy, arr); "
+            "open(out_meta, 'w', encoding='utf-8').write(json.dumps(meta)); "
+            "sys.stdout.flush(); "
+            "os._exit(0)"
+        )
+        child_env = os.environ.copy()
+        child_env["_SOLARGIS_DIRP_CHILD"] = "1"
+        if self.sdk_dir:
+            child_env["DJI_TSDK_DIR"] = self.sdk_dir
+        refl_arg = "NONE" if env.reflected_temp_c is None else str(env.reflected_temp_c)
+
+        with tempfile.TemporaryDirectory(prefix="solargis_dirp_") as tmpdir:
+            out_npy = os.path.join(tmpdir, "temp.npy")
+            out_meta = os.path.join(tmpdir, "meta.json")
+            cmd = [
+                sys.executable,
+                "-c",
+                child_code,
+                str(rjpeg_path),
+                out_npy,
+                out_meta,
+                str(env.recorded_agl_m),
+                str(env.relative_humidity_pct),
+                str(env.emissivity),
+                refl_arg,
+            ]
+            proc = subprocess.run(
+                cmd,
+                env=child_env,
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+            if os.path.exists(out_npy) and os.path.exists(out_meta):
+                temp_mat = np.load(out_npy)
+                with open(out_meta, "r", encoding="utf-8") as fh:
+                    meta = json.load(fh)
+                return temp_mat, meta
+            detail = (proc.stderr or proc.stdout or "").strip()[-400:]
+            raise RuntimeError(
+                f"DJI libdirp subprocess thất bại (exit={proc.returncode}) cho {rjpeg_path}: {detail}"
+            )
 
     def _measure_with_native_sdk(
         self, rjpeg_path: str, env: ThermalEnvParams
