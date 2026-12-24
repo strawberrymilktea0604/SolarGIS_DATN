@@ -122,7 +122,7 @@
   [*Tổng phát hiện (kể cả Reject)*], [*Chờ duyệt (`PENDING_QC`)*], [*Tỷ lệ cần QC (`CLO2`)*], [*Đã xác nhận / Gán lại*], [*Bác bỏ / Precision thực địa*],
   [#summary.total_logs],
   [#text(fill: rgb("#7e22ce"), weight: "bold")[#summary.pending_qc_count]],
-  [#summary.human_review_ratio_pct% (Mục tiêu < 1,5%)],
+  [#summary.human_review_ratio_pct% (trên #summary.total_modules tấm · Mục tiêu < 1,5%)],
   [#summary.human_confirmed_count / #summary.human_corrected_count],
   [#summary.qc_rejected_count / #if summary.online_precision_pct != none [#summary.online_precision_pct%] else [N/A (chưa duyệt)]],
 )

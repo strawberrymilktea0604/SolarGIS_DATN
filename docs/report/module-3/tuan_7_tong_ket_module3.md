@@ -96,12 +96,12 @@ Mở trình duyệt tại **`http://localhost`** để xác nhận giao diện `
 
 1. **Tuyến API chỉ đọc `GET /api/campaigns/:campaign_id/al_dataset_export`:**
    - Hỗ trợ 2 chế độ đầu ra qua tham số truy vấn:
-     - `?format=json` *(mặc định)*: Trả gói JSON chuẩn `solargis.al_export.v1` gồm siêu dữ liệu chiến dịch (`plant_code`, `uav_camera_model`, `irradiance_wm2`), bảng `class_map` chuẩn `DATA_CONTRACT.md §1.3` (`0=SingleHotSpot`, `1=MultiHotSpot`, `2=Bypass`, `3=ModuleOpenCircuit`), số lượng `human_confirmed_count` / `human_corrected_count`, và danh sách các mẫu đã được kỹ sư O&M thẩm định (`qc_status IN ('HUMAN_CONFIRMED', 'HUMAN_CORRECTED')`). Mỗi mẫu trả kèm `crop_rgb_url`, `crop_thermal_url`, `raw_rgb_path`, `raw_thermal_path`, `bbox_thermal_px` và dòng nhãn chuẩn hóa `yolo_label_line`.
-     - `?format=yolo` *(hoặc `yolo_txt`)*: Xuất trực tiếp tệp văn bản `.txt` chứa chú thích `# module_id=... qc_status=...` cùng dòng nhãn `<class_id> <cx> <cy> <w> <h>` đã quy đổi về khoảng `[0, 1]` từ cả hai định dạng lưu trữ (tọa độ pixel `640 × 512` hoặc `normalized_pct`).
-2. **Đồng bộ cảnh báo QC dải bay xuyên suốt `Worker -> Redis -> Backend -> WASM HUD`:**
-   - Các trường `unmatched_observations_count`, `mean_aisle_intrusion_rate`, `aisle_intrusion_warning` (`> 8%`) và `strip_qc_warning` được lưu theo `campaign_id` trong bộ nhớ trạng thái `campaign_qc_diagnostics` của `solar_backend`, trả về trong cả luồng SSE (`CampaignProgressEvent`) lẫn API `GET /api/campaigns/:id/fault_states` (`CampaignFaultStatesResponse`), hiển thị ngay lên thanh HUD cảnh báo trong [map_hud_overlays.rs](../../../modules/module3_digital_twin_app/crates/solar_frontend/src/components/layout/map_hud_overlays.rs).
+     - `?format=json` *(mặc định)*: Trả gói JSON chuẩn `solargis.al_export.v1` gồm siêu dữ liệu chiến dịch (`plant_code`, `uav_camera_model`, `irradiance_wm2`, `mean_aisle_intrusion_rate`), bảng `class_map` chuẩn `DATA_CONTRACT.md §1.3` (`0=SingleHotSpot`, `1=MultiHotSpot`, `2=Bypass`, `3=ModuleOpenCircuit`), số lượng `human_confirmed_count` / `human_corrected_count`, và danh sách các mẫu đã được kỹ sư O&M thẩm định (`qc_status IN ('HUMAN_CONFIRMED', 'HUMAN_CORRECTED')`). Mỗi mẫu trả kèm `crop_rgb_url`, `crop_thermal_url`, `raw_rgb_path`, `raw_thermal_path`, `thermal_filename`, `aisle_intrusion_rate`, `bbox_thermal_px` và dòng nhãn chuẩn hóa `yolo_label_line`.
+     - `?format=yolo` *(hoặc `yolo_txt`)*: Xuất trực tiếp tệp văn bản `.txt` chứa chú thích `# module_id=... qc_status=...`; **ưu tiên xuất YOLO-OBB 8 tọa độ** từ `bbox_thermal_px["corners"]` (4 đỉnh xoay) và chỉ fallback HBB 4 số `<class_id> <cx> <cy> <w> <h>` cho bản ghi cũ không có `corners` (hỗ trợ cả pixel `640 × 512` lẫn `normalized_pct`).
+2. **Đồng bộ & lưu bền vững cảnh báo QC dải bay xuyên suốt `Worker -> Redis -> Backend -> WASM HUD`:**
+   - Các trường `unmatched_observations_count`, `mean_aisle_intrusion_rate`, `aisle_intrusion_warning` (`> 8%`) và `strip_qc_warning` được lưu trong bộ nhớ `campaign_qc_diagnostics` của `solar_backend` **đồng thời persist sang Redis** (`solargis:qc_diag:{campaign_id}`, TTL 30 ngày, không sửa ERD 7 bảng) để không mất cảnh báo khi restart container; trả về trong cả luồng SSE (`CampaignProgressEvent`) lẫn API `GET /api/campaigns/:id/fault_states` (`CampaignFaultStatesResponse`), hiển thị ngay lên thanh HUD cảnh báo trong [map_hud_overlays.rs](../../../modules/module3_digital_twin_app/crates/solar_frontend/src/components/layout/map_hud_overlays.rs).
 3. **Kiểm chứng biên dịch & Unit Test offline sau khi tích hợp `7.0B-Web`:**
-   - `cargo test --workspace --offline`: **`15 passed; 0 failed`** (`13` test trong `solar_backend` gồm 2 test mới `al_export_formats_yolo_bbox_from_pixels_and_normalized_pct` & `al_export_yolo_txt_contains_header_and_confirmed_samples`; `2` test trong `solar_shared` gồm test mới `thermal_fault_class_yolo_ids_match_data_contract`).
+   - `cargo test --workspace --offline`: **`16 passed; 0 failed`** (`14` test trong `solar_backend` gồm `al_export_formats_yolo_bbox_from_pixels_and_normalized_pct` kiểm tra cả YOLO-OBB 8 tọa độ & `extract_filename_from_path`, và `al_export_yolo_txt_contains_header_and_confirmed_samples`; `2` test trong `solar_shared` gồm `thermal_fault_class_yolo_ids_match_data_contract`).
    - `cargo check -p solar_frontend --target wasm32-unknown-unknown --offline`: **Exit code `0`** (`0` lỗi).
 
 ---
@@ -119,6 +119,27 @@ Số liệu thực đo ngày `2026-12-17T17:03:37Z` bằng [benchmark_week7_hybr
 
 ---
 
-## 7. VIỆC CẦN LÀM TIẾP (KIỂM THỬ TUẦN SAU & TUẦN 8)
-1. **Kiểm thử nối chéo & vận hành VPS:** Chạy kiểm thử tích hợp end-to-end đầu ra `GET /api/campaigns/:id/al_dataset_export` (nhãn `YOLO-OBB` 8 tọa độ) với `qc_active_learning.py` của TV2, kiểm tra warm latency của `GET /api/plants`, và nghiệm thu chạy live trên VPS HTTPS `.id.vn` (`docker-compose.prod.yml` pull image từ `ghcr.io` — hiện pipeline CI dừng ở bước build/push `ghcr.io`).
-2. **Chuyển sang Tuần 8:** Hoàn thiện Chương 6, Chương 7, Phụ lục C & D của quyển thuyết minh LaTeX (`docs/latex/` — hiện bị `.gitignore` ở nhánh `main`), rà soát đồng bộ số liệu với `QUY_CHUAN_KY_HIEU_VA_SO_LIEU_V3.md` và thực hiện kiểm thử chéo liên module (`Mẫu ĐATN-02`).
+### 6.2. Nghiệm thu Live VPS Production (`https://solargis.id.vn`, ngày `2026-12-25`)
+
+Kiểm tra trực tiếp bằng các yêu cầu HTTP GET chỉ đọc qua Cloudflare HTTPS `Full (Strict)` và Cloudflare R2:
+
+| Hạng mục kiểm tra | Endpoint / Tài nguyên | Kết quả thực đo | Trạng thái |
+| :--- | :--- | :--- | :---: |
+| **Frontend HTTPS & Cloudflare** | `GET https://solargis.id.vn/` | `HTTP 200` (`2.070 B`, `526,5 ms`), `Server: cloudflare` (`CF-RAY: ...-HKG`) | **PASS** |
+| **Security Headers** | `https://solargis.id.vn/` | `HSTS max-age=31536000; includeSubDomains`, `X-Frame-Options: SAMEORIGIN`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin` | **PASS** |
+| **Healthcheck PostGIS + Redis** | `GET /api/health` | `HTTP 200` (`280,2 ms`), `db_ping_ms = 0.28`, `postgis_connected = true`, `redis_connected = true` | **PASS** |
+| **Danh sách 4 nhà máy (cold/warm)** | `GET /api/plants` | `HTTP 200` (`541,1 ms` / `459,5 ms`), khớp đúng **`145.979` tấm** (`TN19: 36.739`, `BIM2: 21.418`, `TNDL: 50.825`, `TT12: 36.997`) | **PASS** |
+| **R2 `TN19` PMTiles + CORS** | `https://cdn.solargis.id.vn/tn19_ortho.pmtiles` | `HTTP 206` (`340,8 ms`), `magic='PMTiles'`, `bytes 0-126/12716707`, `ACAO: https://solargis.id.vn` | **PASS** |
+| **R2 `BIM2` PMTiles + CORS** | `https://cdn.solargis.id.vn/bim2_ortho.pmtiles` | `HTTP 206` (`189,3 ms`), `magic='PMTiles'`, `bytes 0-126/24847586`, `ACAO: https://solargis.id.vn` | **PASS** |
+| **R2 `TNDL` PMTiles + CORS** | `https://cdn.solargis.id.vn/tndl_ortho.pmtiles` | `HTTP 206` (`197,3 ms`), `magic='PMTiles'`, `bytes 0-126/19036758`, `ACAO: https://solargis.id.vn` | **PASS** |
+| **R2 `TT12` PMTiles + CORS** | `https://cdn.solargis.id.vn/tt12_ortho.pmtiles` | `HTTP 206` (`240,1 ms`), `magic='PMTiles'`, `bytes 0-126/21209527`, `ACAO: https://solargis.id.vn` | **PASS** |
+| **API Campaigns (4 trạm)** | `GET /api/plants/{code}/campaigns` | `HTTP 200` (`~232–237 ms`) trên cả 4 trạm | **PASS** |
+| **SSE Realtime Stream** | `GET /api/events/stream` | `HTTP 200` (`603,6 ms`), `Content-Type: text/event-stream`, `Cache-Control: no-cache`, `Content-Encoding: None` (NGINX tắt gzip đúng chuẩn SSE) | **PASS** |
+
+- **Lưu ý vận hành khi demo:** Database trên VPS hiện có đủ nền lưới CAD `145.979` tấm nhưng **`0` campaigns** ở cả 4 nhà máy (có thể upload cặp ảnh `_W/_T` trực tiếp trên giao diện `https://solargis.id.vn` để demo luồng sống mà không cần script).
+
+---
+
+## 7. VIỆC CẦN LÀM TIẾP (TUẦN 8)
+1. **Demo luồng sống trên VPS:** Upload các cặp ảnh mẫu `_W/_T` theo kịch bản demo (gồm cả ca có lỗi & không lỗi theo từng nhà máy/độ cao) ngay trên `https://solargis.id.vn` để kiểm chứng trực tiếp bảng lỗi, HUD QC, và `GET /api/campaigns/{id}/al_dataset_export`.
+2. **Hoàn thiện báo cáo & kiểm thử chéo Tuần 8:** Hoàn thiện Chương 6, Chương 7, Phụ lục C & D của quyển thuyết minh LaTeX (`docs/latex/` — hiện bị `.gitignore` ở nhánh `main`), rà soát đồng bộ số liệu với `QUY_CHUAN_KY_HIEU_VA_SO_LIEU_V3.md` và thực hiện kiểm thử chéo liên module (`Mẫu ĐATN-02`).

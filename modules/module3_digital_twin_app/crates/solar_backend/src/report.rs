@@ -151,6 +151,10 @@ pub fn round_2(val: f64) -> f64 {
     (val * 100.0).round() / 100.0
 }
 
+fn round_4(val: f64) -> f64 {
+    (val * 10_000.0).round() / 10_000.0
+}
+
 pub fn compute_qc_ratios(
     total_modules: i64,
     pending_qc_count: i64,
@@ -162,7 +166,12 @@ pub fn compute_qc_ratios(
     let reviewed_by_human =
         pending_qc_count + human_confirmed_count + human_corrected_count + qc_rejected_count;
     let ratio_pct = if total_modules > 0 {
-        round_2((reviewed_by_human as f64 / total_modules as f64) * 100.0)
+        let raw_pct = (reviewed_by_human as f64 / total_modules as f64) * 100.0;
+        if raw_pct > 0.0 && raw_pct < 0.01 {
+            round_4(raw_pct)
+        } else {
+            round_2(raw_pct)
+        }
     } else {
         0.0
     };
@@ -415,6 +424,8 @@ mod tests {
         // Khi chưa có ca nào được con người xác nhận hoặc bác bỏ -> trả về None (N/A)
         let (_, prec_none) = compute_qc_ratios(36_739, 24, 94, 0, 0, 0);
         assert_eq!(prec_none, None);
+        let (small_ratio, _) = compute_qc_ratios(36_739, 1, 6, 0, 0, 0);
+        assert!((small_ratio - 0.0027).abs() < 1e-6);
     }
 
     #[test]

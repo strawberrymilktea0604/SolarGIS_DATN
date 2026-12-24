@@ -566,6 +566,9 @@ class RealAIPipelineConfig:
     allowed_data_roots: Optional[Sequence[Path]] = None
 
 
+_DIRP_DECODER_LOCK = threading.Lock()
+
+
 class RealAIStripPipeline:
     """
     Đường ống xử lý dải bay thật (`WORKER_MODE=REAL_AI`) theo kiến trúc Producer–Consumer 3 Giai đoạn:
@@ -647,11 +650,12 @@ class RealAIStripPipeline:
         )
         allow_fallback = os.environ.get("ALLOW_DIRP_SIMULATION", "0") == "1"
         try:
-            temp_map_c, meta = self.dirp_decoder.measure_celsius(
-                str(thermal_path),
-                env=t_env,
-                allow_physics_fallback=allow_fallback,
-            )
+            with _DIRP_DECODER_LOCK:
+                temp_map_c, meta = self.dirp_decoder.measure_celsius(
+                    str(thermal_path),
+                    env=t_env,
+                    allow_physics_fallback=allow_fallback,
+                )
             backend_name = meta.get("decoder_backend") if isinstance(meta, dict) else None
             if backend_name not in (None, "DJI_DIRP_NATIVE_SDK", "dji_dirp_native", "native"):
                 logger.error(
