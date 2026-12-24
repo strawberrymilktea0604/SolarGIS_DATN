@@ -213,12 +213,12 @@ def plot_non_iid_figure(df: pd.DataFrame, tt12_audit: dict[str, object], save_pa
     luma_vals = df["ortho_mean_luma"].fillna(0).tolist()
     luma_stds = df["ortho_std_luma"].fillna(0).tolist()
     bars = ax.bar(x, luma_vals, yerr=luma_stds, capsize=5, color=colors, alpha=0.88, width=0.52)
-    for bar, exg in zip(bars, df["ortho_greenness_exg"].fillna(0)):
+    for bar, std, exg in zip(bars, luma_stds, df["ortho_greenness_exg"].fillna(0)):
         h = bar.get_height()
-        ax.text(bar.get_x() + bar.get_width() / 2, h + 3.0, f"Y={h:.1f}\nExG={exg:+.3f}", ha="center", va="bottom", fontsize=8.2)
+        ax.text(bar.get_x() + bar.get_width() / 2, h + std + 4.0, f"Y={h:.1f}\nExG={exg:+.3f}", ha="center", va="bottom", fontsize=8.2)
     ax.set_xticks(x)
     ax.set_xticklabels([f"{p}\n({s})" for p, s in zip(plants, df["ortho_sensor"])])
-    ax.set_ylim(0, 235)
+    ax.set_ylim(0, 275)
     ax.set_ylabel("Độ sáng trung bình Luminance (0–255)")
     ax.set_title("(c) Dịch chuyển Quang phổ Nền đất & Cảm biến (Domain Shift)", fontweight="bold")
     ax.grid(axis="y", linestyle="--", alpha=0.35)

@@ -38,10 +38,12 @@ def plot_non_iid_4clients(manifest_csv: Path, out_png: Path) -> Path:
     ax1.bar(x, c2, bottom=c0 + c1, label="Bypass (2)", color=PALETTE[2])
     ax1.bar(x, c3, bottom=c0 + c1 + c2, label="ModuleOpenCircuit (3)", color=PALETTE[3])
     ax1.set_yscale("log")
+    max_boxes = max(float(df["train_boxes_total"].max()), 10.0)
+    ax1.set_ylim(0.8, max_boxes * 5.0)
     ax1.set_xticks(x)
     ax1.set_xticklabels(plants, fontweight="bold")
     ax1.set_ylabel("Training OBB Boxes (log scale)")
-    ax1.set_title("(a) Extreme Quantity & Class Skew across 4 Plant Silos")
+    ax1.set_title("(a) Extreme Quantity & Class Skew across 4 Plant Silos", pad=10)
     ax1.grid(axis="y", linestyle="--", alpha=0.35)
     ax1.legend(fontsize=8.5, loc="upper right")
 
@@ -142,12 +144,18 @@ def plot_4config_comparison(summary_csv: Path, out_png: Path) -> Path:
     ax.set_xticks(x)
     ax.set_xticklabels(metric_labels, fontweight="bold")
     ax.set_ylabel("mAP@50 (%)")
-    ax.set_ylim(0, 108)
-    ax.set_title("Cross-Silo PFL (FedPer/FedBN) + QC-Driven AL vs Baselines on AI 2B")
+    ax.set_ylim(0, 112)
+    ax.set_title("Cross-Silo PFL (FedPer/FedBN) + QC-Driven AL vs Baselines on AI 2B", pad=42)
     ax.grid(axis="y", linestyle="--", alpha=0.35)
-    ax.legend(fontsize=8.5, loc="lower right", ncol=2)
+    ax.legend(
+        fontsize=8.5,
+        loc="lower center",
+        bbox_to_anchor=(0.5, 1.01),
+        ncol=3,
+        frameon=True,
+    )
 
-    fig.tight_layout()
+    fig.tight_layout(rect=[0, 0, 1, 0.96])
     out_png.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(out_png, bbox_inches=BBOX_TIGHT)
     plt.close(fig)

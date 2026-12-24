@@ -223,13 +223,36 @@ def _train_local_client_round(
     return best_pt if best_pt.exists() else last_pt
 
 
-def _compute_round_quota(pool_size: int, cfg: PflAlConfig) -> int:
-    """Compute how many new samples a client unlocks in one AL round."""
+def _compute_total_budget(pool_size: int, cfg: PflAlConfig) -> int:
+    """Compute the strict total AL sample cap for one client (never exceeds pool_size * ratio)."""
+    if pool_size <= 0 or cfg.al_budget_ratio <= 0.0:
+        return 0
+    capped = int(math.floor(pool_size * cfg.al_budget_ratio))
+    if capped == 0:
+        return min(pool_size, 1)
+    return min(capped, pool_size)
+
+
+def _compute_round_quota(
+    pool_size: int,
+    cfg: PflAlConfig,
+    round_idx: int = 1,
+    already_selected: int = 0,
+) -> int:
+    """Allocate total_budget evenly across rounds without exceeding the hard total cap."""
     if pool_size <= 0:
         return 0
-    total_budget = max(cfg.min_samples_per_client_round, int(math.ceil(pool_size * cfg.al_budget_ratio)))
-    total_budget = min(total_budget, pool_size)
-    return max(1, int(math.ceil(total_budget / max(cfg.rounds, 1))))
+    rounds_total = max(cfg.rounds, 1)
+    total_budget = _compute_total_budget(pool_size, cfg)
+    remaining_budget = max(0, total_budget - already_selected)
+    if remaining_budget == 0:
+        return 0
+    if round_idx >= rounds_total:
+        return remaining_budget
+    base = total_budget // rounds_total
+    remainder = total_budget % rounds_total
+    planned = base + (1 if round_idx <= remainder else 0)
+    return min(planned, remaining_budget)
 
 
 def _load_qc_context(cfg: PflAlConfig) -> Tuple[Dict[str, Dict[str, float]], Dict[str, Dict[str, float]], Dict[str, object]]:
@@ -248,24 +271,51 @@ def _load_qc_context(cfg: PflAlConfig) -> Tuple[Dict[str, Dict[str, float]], Dic
     )
 
 
-def _evaluate_experiment_clients(
+def _weighted_metrics_from_per_plant(
+    per_plant: Mapping[str, Mapping[str, float]],
+    weights: Mapping[str, int],
+) -> Dict[str, float]:
+    """Compute image-count-weighted metrics across plants for client-routed evaluation."""
+    total_w = sum(max(0, w) for w in weights.values())
+    if total_w <= 0:
+        return {KEY_MAP50: 0.0, KEY_MAP50_95: 0.0}
+    all_keys = sorted({k for m in per_plant.values() for k in m.keys()})
+    result: Dict[str, float] = {}
+    for key in all_keys:
+        weighted_sum = sum(float(per_plant[p].get(key, 0.0)) * max(0, weights.get(p, 0)) for p in per_plant)
+        result[key] = round(weighted_sum / float(total_w), 2)
+    return result
+
+
+def _count_eval_images(plant_root: Path, split_name: str) -> int:
+    """Count images inside a client evaluation split directory."""
+    return len(_list_image_files(plant_root / split_name / DIR_IMAGES))
+
+
+def _evaluate_client_routed_strict(
     client_ckpts: Mapping[str, Path],
     shared_eval_ckpt: Path,
     cfg: PflAlConfig,
     device: str,
 ) -> Dict[str, object]:
-    """Evaluate per-plant models on their respective Test splits + shared/average on Strict & Full Test."""
-    per_plant: Dict[str, Dict[str, float]] = {}
-    for plant in DEFAULT_PLANTS:
-        yaml_p = cfg.work_dir / DIR_CLIENTS / plant / "test_eval.yaml"
-        per_plant[plant] = evaluate_checkpoint_on_yaml(
-            client_ckpts[plant], yaml_p, cfg.imgsz, cfg.batch_size, device, cfg.workers
-        )
+    """Evaluate strict test per client when per-client YAMLs exist, else fallback transparently."""
+    strict_yamls = {
+        plant: cfg.work_dir / DIR_CLIENTS / plant / "strict_test_eval.yaml"
+        for plant in DEFAULT_PLANTS
+    }
+    if all(p.exists() for p in strict_yamls.values()):
+        per_plant_strict: Dict[str, Dict[str, float]] = {}
+        weights: Dict[str, int] = {}
+        for plant in DEFAULT_PLANTS:
+            per_plant_strict[plant] = evaluate_checkpoint_on_yaml(
+                client_ckpts[plant], strict_yamls[plant], cfg.imgsz, cfg.batch_size, device, cfg.workers
+            )
+            weights[plant] = _count_eval_images(cfg.work_dir / DIR_CLIENTS / plant, "strict_test")
+        agg = _weighted_metrics_from_per_plant(per_plant_strict, weights)
+        agg["evaluation_mode"] = "client_routed_weighted"
+        return agg
 
-    macro_map50 = sum(per_plant[p][KEY_MAP50] for p in DEFAULT_PLANTS) / float(len(DEFAULT_PLANTS))
-    macro_map50_95 = sum(per_plant[p][KEY_MAP50_95] for p in DEFAULT_PLANTS) / float(len(DEFAULT_PLANTS))
-
-    strict_metrics = evaluate_checkpoint_on_yaml(
+    fallback = evaluate_checkpoint_on_yaml(
         shared_eval_ckpt,
         cfg.work_dir / "global_eval" / "strict_untouched_test.yaml",
         cfg.imgsz,
@@ -273,14 +323,33 @@ def _evaluate_experiment_clients(
         device,
         cfg.workers,
     )
-    full_metrics = evaluate_checkpoint_on_yaml(
-        shared_eval_ckpt,
-        cfg.work_dir / "global_eval" / "full_test.yaml",
-        cfg.imgsz,
-        cfg.batch_size,
-        device,
-        cfg.workers,
-    )
+    fallback["evaluation_mode"] = "shared_checkpoint_fallback"
+    return fallback
+
+
+def _evaluate_experiment_clients(
+    client_ckpts: Mapping[str, Path],
+    shared_eval_ckpt: Path,
+    cfg: PflAlConfig,
+    device: str,
+) -> Dict[str, object]:
+    """Evaluate per-plant models with client-routed weighted Full Test and Strict Test."""
+    per_plant: Dict[str, Dict[str, float]] = {}
+    full_weights: Dict[str, int] = {}
+    for plant in DEFAULT_PLANTS:
+        plant_root = cfg.work_dir / DIR_CLIENTS / plant
+        yaml_p = plant_root / "test_eval.yaml"
+        per_plant[plant] = evaluate_checkpoint_on_yaml(
+            client_ckpts[plant], yaml_p, cfg.imgsz, cfg.batch_size, device, cfg.workers
+        )
+        full_weights[plant] = _count_eval_images(plant_root, SPLIT_TEST)
+
+    macro_map50 = sum(per_plant[p][KEY_MAP50] for p in DEFAULT_PLANTS) / float(len(DEFAULT_PLANTS))
+    macro_map50_95 = sum(per_plant[p][KEY_MAP50_95] for p in DEFAULT_PLANTS) / float(len(DEFAULT_PLANTS))
+
+    strict_metrics = _evaluate_client_routed_strict(client_ckpts, shared_eval_ckpt, cfg, device)
+    full_metrics = _weighted_metrics_from_per_plant(per_plant, full_weights)
+    full_metrics["evaluation_mode"] = "client_routed_weighted"
 
     return {
         "per_plant": per_plant,
@@ -411,7 +480,12 @@ def _select_and_train_one_client(
         scores = score_unlabeled_pool(
             pool_imgs, preds_map, ctx.manifest_idx, ctx.plant_priors, ctx.export_sigs, ctx.cfg.qc_weights
         )
-        quota = _compute_round_quota(len(pool_imgs), ctx.cfg)
+        quota = _compute_round_quota(
+            len(pool_imgs),
+            ctx.cfg,
+            round_idx=rnd,
+            already_selected=len(selected_stems),
+        )
         new_stems = select_round_samples(
             scores, selected_stems, quota, spec.sampler, seed=ctx.cfg.seed + rnd * 17
         )
@@ -496,7 +570,8 @@ def _run_single_experiment(
         pool_sizes[plant] = min(len(imgs), limit) if limit > 0 else len(imgs)
 
     client_ckpts, rounds_to_run = _run_federated_rounds(spec, ctx, exp_dir, selected_by_client)
-    eval_res = _evaluate_experiment_clients(client_ckpts, client_ckpts["TN19"], ctx.cfg, ctx.device)
+    primary_plant = DEFAULT_PLANTS[0]
+    eval_res = _evaluate_experiment_clients(client_ckpts, client_ckpts[primary_plant], ctx.cfg, ctx.device)
     total_selected = sum(len(v) for v in selected_by_client.values())
     total_pool = sum(pool_sizes.values())
 

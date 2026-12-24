@@ -1,5 +1,5 @@
 ﻿client_id,plant_code,ortho_sensor,ortho_alt_m,ortho_gsd_cm,low_alt_sensor,low_alt_tiers,panel_layout_mode,mean_angle_deg,median_du_m,median_dv_m,aspect_ratio_du_dv,reverse_strings,total_modules_v3,pca_recovered_modules,seamline_distortion_pct,w6_real_ai_unique_faults,w6_coa2_count,w6_coa3_count,w6_aisle_intrusion_pct,ortho_mean_luma,ortho_std_luma,ortho_mean_r,ortho_mean_g,ortho_mean_b,ortho_greenness_exg
-Client_1_TN19,TN19,DJI_ZH20T,87.0,1.05,DJI_ZH20T (RTK),31/35/42m,Landscape (du > dv),-0.36,1.904,0.96,1.983,4,36739,195,0.53,118,109,9,2.04,161.24,29.74,163.79,162.44,148.36,0.0287
+Client_1_TN19,TN19,DJI_ZH20T,87.0,2.94,DJI_ZH20T (RTK),31/35/42m,Landscape (du > dv),-0.36,1.904,0.96,1.983,4,36739,195,0.53,116,107,9,2.04,161.24,29.74,163.79,162.44,148.36,0.0287
 Client_2_BIM2,BIM2,DJI_P1,100.0,1.25,DJI_M2EA (Non-RTK),20/30m,Portrait (dv > du),-0.64,1.029,1.982,0.519,1,21418,282,1.32,12,12,0,0.94,126.19,22.53,123.99,127.02,127.69,0.0058
-Client_3_TNDL,TNDL,DJI_ZH20T,87.0,1.05,DJI_ZH20T (RTK),30/35m,Portrait (dv > du),-0.47,1.049,2.05,0.512,0,50825,259,0.51,5,4,1,4.23,165.08,31.83,172.13,165.03,146.84,0.0246
-Client_4_TT12,TT12,DJI_ZH20T,87.0,1.05,DJI_ZH20T (RTK),39m (HardAGC),Portrait (dv > du),-0.53,1.04,2.05,0.507,13,36997,5219,14.11,0,0,0,11.63,171.58,28.66,177.59,171.74,155.04,0.0225
+Client_3_TNDL,TNDL,DJI_ZH20T,87.0,2.94,DJI_ZH20T (RTK),30/35m,Portrait (dv > du),-0.47,1.049,2.05,0.512,0,50825,259,0.51,5,4,1,4.23,165.08,31.83,172.13,165.03,146.84,0.0246
+Client_4_TT12,TT12,DJI_ZH20T,87.0,2.94,DJI_ZH20T (RTK),39m (HardAGC),Portrait (dv > du),-0.53,1.04,2.05,0.507,13,36997,5219,14.11,0,0,0,11.63,171.58,28.66,177.59,171.74,155.04,0.0225

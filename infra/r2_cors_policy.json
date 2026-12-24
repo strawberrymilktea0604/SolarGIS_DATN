@@ -1,7 +1,7 @@
 [
   {
     "AllowedOrigins": [
-      "https://solargis.example.id.vn",
+      "https://solargis.id.vn",
       "http://localhost",
       "http://localhost:3000"
     ],

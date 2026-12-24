@@ -54,6 +54,8 @@ const MAX_UPLOAD_FILE_BYTES: usize = 64 * 1024 * 1024;
 const QUEUE_STRIP_JOBS: &str = "queue:solargis:strip_inspection_jobs";
 const PUBSUB_CAMPAIGN_EVENTS: &str = "pubsub:solargis:campaign_events";
 const PUBSUB_ORTHO_EVENTS: &str = "pubsub:solargis:ortho_events";
+const REDIS_QC_DIAG_KEY_PREFIX: &str = "solargis:qc_diag:";
+const REDIS_QC_DIAG_TTL_SECS: u64 = 30 * 24 * 3600;
 
 #[derive(Clone)]
 pub struct CachedMvtTile {
@@ -131,19 +133,13 @@ fn extract_plant_id_from_pubsub_payload(payload: &str) -> Option<i32> {
 pub(crate) fn record_strip_qc_diagnostics_from_payload(
     store: &Arc<RwLock<HashMap<Uuid, CampaignStripQcDiagnostics>>>,
     payload: &str,
-) {
-    let Ok(val) = serde_json::from_str::<serde_json::Value>(payload) else {
-        return;
-    };
+) -> Option<(Uuid, CampaignStripQcDiagnostics)> {
+    let val = serde_json::from_str::<serde_json::Value>(payload).ok()?;
     if val.get("event_type").and_then(|v| v.as_str()) != Some("STRIP_PROCESSED") {
-        return;
+        return None;
     }
-    let Some(cid_str) = val.get("campaign_id").and_then(|v| v.as_str()) else {
-        return;
-    };
-    let Ok(cid) = Uuid::parse_str(cid_str) else {
-        return;
-    };
+    let cid_str = val.get("campaign_id").and_then(|v| v.as_str())?;
+    let cid = Uuid::parse_str(cid_str).ok()?;
     let unmatched = val
         .get("unmatched_observations_count")
         .and_then(|v| v.as_i64())
@@ -161,25 +157,81 @@ pub(crate) fn record_strip_qc_diagnostics_from_payload(
         .and_then(|v| v.as_str())
         .map(str::to_string);
 
-    if let Ok(mut guard) = store.write() {
-        if guard.len() >= 512 && !guard.contains_key(&cid) {
-            guard.clear();
-        }
-        let entry = guard.entry(cid).or_default();
-        entry.unmatched_observations_count = entry.unmatched_observations_count.saturating_add(unmatched);
-        if let Some(rate) = aisle_rate {
-            entry.mean_aisle_intrusion_rate = Some(
-                entry
-                    .mean_aisle_intrusion_rate
-                    .map(|prev| prev.max(rate))
-                    .unwrap_or(rate),
-            );
-        }
-        entry.aisle_intrusion_warning = entry.aisle_intrusion_warning || aisle_warn;
-        if let Some(msg) = warning_msg {
-            entry.strip_qc_warning = Some(msg);
+    let mut guard = store.write().ok()?;
+    if guard.len() >= 512 && !guard.contains_key(&cid) {
+        guard.clear();
+    }
+    let entry = guard.entry(cid).or_default();
+    entry.unmatched_observations_count = entry.unmatched_observations_count.saturating_add(unmatched);
+    if let Some(rate) = aisle_rate {
+        entry.mean_aisle_intrusion_rate = Some(
+            entry
+                .mean_aisle_intrusion_rate
+                .map(|prev| prev.max(rate))
+                .unwrap_or(rate),
+        );
+    }
+    entry.aisle_intrusion_warning = entry.aisle_intrusion_warning || aisle_warn;
+    if let Some(msg) = warning_msg {
+        entry.strip_qc_warning = Some(msg);
+    }
+    Some((cid, entry.clone()))
+}
+
+async fn persist_strip_qc_diagnostics_to_redis(
+    redis_client: &redis::Client,
+    campaign_id: Uuid,
+    diag: &CampaignStripQcDiagnostics,
+) {
+    let Ok(serialized) = serde_json::to_string(diag) else {
+        return;
+    };
+    let key = format!("{REDIS_QC_DIAG_KEY_PREFIX}{campaign_id}");
+    if let Ok(mut conn) = redis_client.get_multiplexed_async_connection().await {
+        let res: redis::RedisResult<()> = redis::cmd("SET")
+            .arg(&key)
+            .arg(&serialized)
+            .arg("EX")
+            .arg(REDIS_QC_DIAG_TTL_SECS)
+            .query_async(&mut conn)
+            .await;
+        if let Err(err) = res {
+            tracing::warn!("Không thể lưu chẩn đoán QC chiến dịch {} vào Redis: {}", campaign_id, err);
         }
     }
+}
+
+async fn load_strip_qc_diagnostics(
+    state: &AppState,
+    campaign_id: Uuid,
+) -> CampaignStripQcDiagnostics {
+    if let Some(cached) = state
+        .campaign_qc_diagnostics
+        .read()
+        .ok()
+        .and_then(|guard| guard.get(&campaign_id).cloned())
+    {
+        return cached;
+    }
+
+    let key = format!("{REDIS_QC_DIAG_KEY_PREFIX}{campaign_id}");
+    let Ok(mut conn) = state.redis_client.get_multiplexed_async_connection().await else {
+        return CampaignStripQcDiagnostics::default();
+    };
+    let raw: redis::RedisResult<Option<String>> = redis::cmd("GET")
+        .arg(&key)
+        .query_async(&mut conn)
+        .await;
+    let Ok(Some(json_str)) = raw else {
+        return CampaignStripQcDiagnostics::default();
+    };
+    let Ok(diag) = serde_json::from_str::<CampaignStripQcDiagnostics>(&json_str) else {
+        return CampaignStripQcDiagnostics::default();
+    };
+    if let Ok(mut guard) = state.campaign_qc_diagnostics.write() {
+        guard.insert(campaign_id, diag.clone());
+    }
+    diag
 }
 
 #[derive(Debug, Serialize)]
@@ -293,7 +345,11 @@ async fn spawn_redis_pubsub_bridge(
                         // Xóa có chọn lọc cache Vector Tiles theo plant_id (tránh xóa sạch cache của các nhà máy khác)
                         let plant_id_opt = extract_plant_id_from_pubsub_payload(&payload);
                         invalidate_plant_tile_cache(&tile_cache, plant_id_opt);
-                        record_strip_qc_diagnostics_from_payload(&campaign_qc_diagnostics, &payload);
+                        if let Some((cid, diag)) =
+                            record_strip_qc_diagnostics_from_payload(&campaign_qc_diagnostics, &payload)
+                        {
+                            persist_strip_qc_diagnostics_to_redis(&redis_client, cid, &diag).await;
+                        }
                         let _ = event_tx.send(payload);
                     }
                 }
@@ -1106,12 +1162,7 @@ async fn get_campaign_fault_states(
         }
     };
 
-    let qc_diag = state
-        .campaign_qc_diagnostics
-        .read()
-        .ok()
-        .and_then(|guard| guard.get(&campaign_id).cloned())
-        .unwrap_or_default();
+    let qc_diag = load_strip_qc_diagnostics(&state, campaign_id).await;
 
     (
         StatusCode::OK,
@@ -3266,6 +3317,8 @@ pub(crate) struct AlDatasetExportSample {
     pub crop_thermal_url: Option<String>,
     pub raw_rgb_path: Option<String>,
     pub raw_thermal_path: Option<String>,
+    pub thermal_filename: Option<String>,
+    pub aisle_intrusion_rate: Option<f64>,
     pub bbox_thermal_px: serde_json::Value,
     pub yolo_label_line: Option<String>,
     pub reviewer_note: Option<String>,
@@ -3287,57 +3340,131 @@ pub(crate) struct AlDatasetExportResponse {
     pub total_samples: usize,
     pub human_confirmed_count: usize,
     pub human_corrected_count: usize,
+    pub mean_aisle_intrusion_rate: Option<f64>,
     pub samples: Vec<AlDatasetExportSample>,
 }
 
-/// Chuẩn hóa hộp bao `bbox_thermal_px` (JSONB) sang dòng nhãn YOLO: `<class_id> <cx> <cy> <w> <h>`.
-pub(crate) fn format_yolo_label_from_bbox_json(
-    yolo_class_id: u8,
-    bbox: &serde_json::Value,
-) -> Option<String> {
-    let obj = bbox.as_object()?;
-    let read_num = |keys: &[&str]| -> Option<f64> {
-        for key in keys {
-            if let Some(val) = obj.get(*key).and_then(|v| v.as_f64()) {
-                if val.is_finite() {
-                    return Some(val);
-                }
-            }
-        }
-        None
-    };
-
-    let w_raw = read_num(&["w", "width"])?;
-    let h_raw = read_num(&["h", "height"])?;
-    if w_raw <= 0.0 || h_raw <= 0.0 {
+fn extract_filename_from_path(raw: Option<&str>) -> Option<String> {
+    let trimmed = raw?.trim();
+    if trimmed.is_empty() {
         return None;
     }
+    let name = trimmed.rsplit(['/', '\\']).next()?.trim();
+    if name.is_empty() {
+        None
+    } else {
+        Some(name.to_string())
+    }
+}
 
+fn read_finite_json_num(obj: &serde_json::Map<String, serde_json::Value>, keys: &[&str]) -> Option<f64> {
+    for key in keys {
+        if let Some(val) = obj.get(*key).and_then(|v| v.as_f64()) {
+            if val.is_finite() {
+                return Some(val);
+            }
+        }
+    }
+    None
+}
+
+fn resolve_bbox_scale(
+    obj: &serde_json::Map<String, serde_json::Value>,
+    w_raw: Option<f64>,
+    h_raw: Option<f64>,
+) -> (f64, f64) {
     let is_norm = obj.get("normalized").and_then(|v| v.as_bool()).unwrap_or(false);
     let is_norm_pct = obj
         .get("normalized_pct")
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
 
-    let (scale_x, scale_y) = if is_norm {
-        (1.0_f64, 1.0_f64)
-    } else if is_norm_pct {
-        if w_raw <= 1.0 && h_raw <= 1.0 {
-            (1.0_f64, 1.0_f64)
-        } else {
-            (100.0_f64, 100.0_f64)
-        }
-    } else {
-        let img_w = read_num(&["image_width", "img_w"]).filter(|&v| v > 0.0).unwrap_or(640.0);
-        let img_h = read_num(&["image_height", "img_h"]).filter(|&v| v > 0.0).unwrap_or(512.0);
-        (img_w, img_h)
-    };
+    if is_norm {
+        return (1.0_f64, 1.0_f64);
+    }
+    if is_norm_pct {
+        return match (w_raw, h_raw) {
+            (Some(w), Some(h)) if w <= 1.0 && h <= 1.0 => (1.0_f64, 1.0_f64),
+            _ => (100.0_f64, 100.0_f64),
+        };
+    }
+    let img_w = read_finite_json_num(obj, &["image_width", "img_w"])
+        .filter(|&v| v > 0.0)
+        .unwrap_or(640.0);
+    let img_h = read_finite_json_num(obj, &["image_height", "img_h"])
+        .filter(|&v| v > 0.0)
+        .unwrap_or(512.0);
+    (img_w, img_h)
+}
 
-    let (cx_raw, cy_raw) = match (read_num(&["cx"]), read_num(&["cy"])) {
+fn format_obb_yolo_label(
+    yolo_class_id: u8,
+    obj: &serde_json::Map<String, serde_json::Value>,
+    scale_x: f64,
+    scale_y: f64,
+) -> Option<String> {
+    let corners = obj.get("corners")?.as_array()?;
+    if corners.len() != 4 {
+        return None;
+    }
+    let mut coords = [0.0_f64; 8];
+    for (i, pt) in corners.iter().enumerate() {
+        let pair = pt.as_array()?;
+        if pair.len() < 2 {
+            return None;
+        }
+        let x = pair[0].as_f64()?;
+        let y = pair[1].as_f64()?;
+        if !x.is_finite() || !y.is_finite() {
+            return None;
+        }
+        coords[i * 2] = (x / scale_x).clamp(0.0, 1.0);
+        coords[i * 2 + 1] = (y / scale_y).clamp(0.0, 1.0);
+    }
+    Some(format!(
+        "{} {:.6} {:.6} {:.6} {:.6} {:.6} {:.6} {:.6} {:.6}",
+        yolo_class_id,
+        coords[0],
+        coords[1],
+        coords[2],
+        coords[3],
+        coords[4],
+        coords[5],
+        coords[6],
+        coords[7]
+    ))
+}
+
+/// Chuẩn hóa hộp bao `bbox_thermal_px` (JSONB) sang dòng nhãn YOLO.
+/// Ưu tiên xuất YOLO-OBB 8 tọa độ khi có `corners` (4 đỉnh xoay);
+/// fallback HBB 4 số `<class_id> <cx> <cy> <w> <h>` cho bản ghi cũ không có `corners`.
+pub(crate) fn format_yolo_label_from_bbox_json(
+    yolo_class_id: u8,
+    bbox: &serde_json::Value,
+) -> Option<String> {
+    let obj = bbox.as_object()?;
+    let w_opt = read_finite_json_num(obj, &["w", "width"]);
+    let h_opt = read_finite_json_num(obj, &["h", "height"]);
+    let (scale_x, scale_y) = resolve_bbox_scale(obj, w_opt, h_opt);
+
+    if let Some(obb_line) = format_obb_yolo_label(yolo_class_id, obj, scale_x, scale_y) {
+        return Some(obb_line);
+    }
+
+    let w_raw = w_opt?;
+    let h_raw = h_opt?;
+    if w_raw <= 0.0 || h_raw <= 0.0 {
+        return None;
+    }
+
+    let (cx_raw, cy_raw) = match (
+        read_finite_json_num(obj, &["cx"]),
+        read_finite_json_num(obj, &["cy"]),
+    ) {
         (Some(cx), Some(cy)) => (cx, cy),
         _ => {
-            let x = read_num(&["x", "left"])?;
-            let y = read_num(&["y", "top"])?;
+            let x = read_finite_json_num(obj, &["x", "left"])?;
+            let y = read_finite_json_num(obj, &["y", "top"])?;
             (x + w_raw * 0.5, y + h_raw * 0.5)
         }
     };
@@ -3464,6 +3591,10 @@ async fn export_campaign_al_dataset(
         }
     };
 
+    let mean_aisle_intrusion_rate = load_strip_qc_diagnostics(&state, campaign_id)
+        .await
+        .mean_aisle_intrusion_rate;
+
     let mut human_confirmed_count = 0usize;
     let mut human_corrected_count = 0usize;
     let mut samples = Vec::with_capacity(recs.len());
@@ -3480,6 +3611,10 @@ async fn export_campaign_al_dataset(
         let bbox_thermal_px: serde_json::Value = r.get("bbox_thermal_px");
         let yolo_label_line =
             yolo_class_id.and_then(|cid| format_yolo_label_from_bbox_json(cid, &bbox_thermal_px));
+        let crop_thermal_url: Option<String> = r.get("crop_thermal_url");
+        let raw_thermal_path: Option<String> = r.get("raw_thermal_path");
+        let thermal_filename = extract_filename_from_path(raw_thermal_path.as_deref())
+            .or_else(|| extract_filename_from_path(crop_thermal_url.as_deref()));
 
         samples.push(AlDatasetExportSample {
             log_id: r.get("log_id"),
@@ -3495,9 +3630,11 @@ async fn export_campaign_al_dataset(
             hungarian_margin: r.get("hungarian_margin"),
             anchoring_mode: r.get("anchoring_mode"),
             crop_rgb_url: r.get("crop_rgb_url"),
-            crop_thermal_url: r.get("crop_thermal_url"),
+            crop_thermal_url,
             raw_rgb_path: r.get("raw_rgb_path"),
-            raw_thermal_path: r.get("raw_thermal_path"),
+            raw_thermal_path,
+            thermal_filename,
+            aisle_intrusion_rate: mean_aisle_intrusion_rate,
             bbox_thermal_px,
             yolo_label_line,
             reviewer_note: r.get("reviewer_note"),
@@ -3531,6 +3668,7 @@ async fn export_campaign_al_dataset(
         total_samples: samples.len(),
         human_confirmed_count,
         human_corrected_count,
+        mean_aisle_intrusion_rate,
         samples,
     };
 
@@ -3708,6 +3846,19 @@ mod tests {
 
     #[test]
     fn al_export_formats_yolo_bbox_from_pixels_and_normalized_pct() {
+        let obb_bbox = serde_json::json!({
+            "x": 160.0,
+            "y": 128.0,
+            "w": 64.0,
+            "h": 128.0,
+            "corners": [[160.0, 128.0], [224.0, 128.0], [224.0, 256.0], [160.0, 256.0]]
+        });
+        let line_obb = format_yolo_label_from_bbox_json(2, &obb_bbox).expect("obb bbox");
+        assert_eq!(
+            line_obb,
+            "2 0.250000 0.250000 0.350000 0.250000 0.350000 0.500000 0.250000 0.500000"
+        );
+
         let px_bbox = serde_json::json!({ "x": 160.0, "y": 128.0, "w": 64.0, "h": 128.0 });
         let line_px = format_yolo_label_from_bbox_json(2, &px_bbox).expect("pixel bbox");
         assert_eq!(line_px, "2 0.300000 0.375000 0.100000 0.250000");
@@ -3724,6 +3875,10 @@ mod tests {
 
         let invalid_bbox = serde_json::json!({ "x": 10.0, "y": 10.0, "w": 0.0, "h": 12.0 });
         assert!(format_yolo_label_from_bbox_json(1, &invalid_bbox).is_none());
+        assert_eq!(
+            extract_filename_from_path(Some(r"data\raw\DJI_20260411_0001_T.JPG")),
+            Some("DJI_20260411_0001_T.JPG".to_string())
+        );
     }
 
     #[test]
@@ -3746,6 +3901,8 @@ mod tests {
             crop_thermal_url: Some("/data/crops/demo/th.jpg".to_string()),
             raw_rgb_path: None,
             raw_thermal_path: None,
+            thermal_filename: Some("th.jpg".to_string()),
+            aisle_intrusion_rate: Some(0.042),
             bbox_thermal_px: serde_json::json!({ "x": 160.0, "y": 128.0, "w": 64.0, "h": 128.0 }),
             yolo_label_line: Some("2 0.300000 0.375000 0.100000 0.250000".to_string()),
             reviewer_note: Some("Dịch 1 cột sang phải".to_string()),
@@ -3765,6 +3922,7 @@ mod tests {
             total_samples: 1,
             human_confirmed_count: 0,
             human_corrected_count: 1,
+            mean_aisle_intrusion_rate: Some(0.042),
             samples: vec![sample],
         };
 
