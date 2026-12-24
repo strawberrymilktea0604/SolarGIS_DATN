@@ -3397,6 +3397,33 @@ fn resolve_bbox_scale(
     (img_w, img_h)
 }
 
+fn resolve_obb_corner_scale(
+    obj: &serde_json::Map<String, serde_json::Value>,
+    corners: &[serde_json::Value],
+    fallback_scale: (f64, f64),
+) -> (f64, f64) {
+    let is_norm_pct = obj
+        .get("normalized_pct")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let has_raw_px = obj.get("raw_px").is_some();
+    let exceeds_pct = corners.iter().any(|pt| {
+        pt.as_array()
+            .map(|pair| pair.iter().filter_map(|v| v.as_f64()).any(|v| v > 100.0))
+            .unwrap_or(false)
+    });
+    if is_norm_pct && (has_raw_px || exceeds_pct) {
+        let img_w = read_finite_json_num(obj, &["image_width", "img_w"])
+            .filter(|&v| v > 0.0)
+            .unwrap_or(640.0);
+        let img_h = read_finite_json_num(obj, &["image_height", "img_h"])
+            .filter(|&v| v > 0.0)
+            .unwrap_or(512.0);
+        return (img_w, img_h);
+    }
+    fallback_scale
+}
+
 fn format_obb_yolo_label(
     yolo_class_id: u8,
     obj: &serde_json::Map<String, serde_json::Value>,
@@ -3407,6 +3434,8 @@ fn format_obb_yolo_label(
     if corners.len() != 4 {
         return None;
     }
+    let (corner_scale_x, corner_scale_y) =
+        resolve_obb_corner_scale(obj, corners, (scale_x, scale_y));
     let mut coords = [0.0_f64; 8];
     for (i, pt) in corners.iter().enumerate() {
         let pair = pt.as_array()?;
@@ -3418,8 +3447,8 @@ fn format_obb_yolo_label(
         if !x.is_finite() || !y.is_finite() {
             return None;
         }
-        coords[i * 2] = (x / scale_x).clamp(0.0, 1.0);
-        coords[i * 2 + 1] = (y / scale_y).clamp(0.0, 1.0);
+        coords[i * 2] = (x / corner_scale_x).clamp(0.0, 1.0);
+        coords[i * 2 + 1] = (y / corner_scale_y).clamp(0.0, 1.0);
     }
     Some(format!(
         "{} {:.6} {:.6} {:.6} {:.6} {:.6} {:.6} {:.6} {:.6}",
@@ -3857,6 +3886,22 @@ mod tests {
         assert_eq!(
             line_obb,
             "2 0.250000 0.250000 0.350000 0.250000 0.350000 0.500000 0.250000 0.500000"
+        );
+
+        let live_mixed_obb = serde_json::json!({
+            "angle_deg": 1.63,
+            "corners": [[135.31, 64.48], [166.76, 65.37], [168.57, 1.77], [137.12, 0.88]],
+            "h": 73.29,
+            "normalized_pct": true,
+            "raw_px": { "h": 64.49, "w": 33.26, "x": 135.31, "y": 0.88 },
+            "w": 57.35,
+            "x": 21.23,
+            "y": 1.0
+        });
+        let line_live_obb = format_yolo_label_from_bbox_json(2, &live_mixed_obb).expect("live obb");
+        assert_eq!(
+            line_live_obb,
+            "2 0.211422 0.125938 0.260562 0.127676 0.263391 0.003457 0.214250 0.001719"
         );
 
         let px_bbox = serde_json::json!({ "x": 160.0, "y": 128.0, "w": 64.0, "h": 128.0 });

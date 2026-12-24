@@ -134,13 +134,12 @@ Kiểm tra trực tiếp bằng các yêu cầu HTTP GET chỉ đọc qua Cloudf
 | **R2 `TNDL` PMTiles + CORS** | `https://cdn.solargis.id.vn/tndl_ortho.pmtiles` | `HTTP 206` (`197,3 ms`), `magic='PMTiles'`, `bytes 0-126/19036758`, `ACAO: https://solargis.id.vn` | **PASS** |
 | **R2 `TT12` PMTiles + CORS** | `https://cdn.solargis.id.vn/tt12_ortho.pmtiles` | `HTTP 206` (`240,1 ms`), `magic='PMTiles'`, `bytes 0-126/21209527`, `ACAO: https://solargis.id.vn` | **PASS** |
 | **API Campaigns (4 trạm)** | `GET /api/plants/{code}/campaigns` | `HTTP 200` (`~232–237 ms`) trên cả 4 trạm | **PASS** |
+| **SSE Realtime Stream** | `GET /api/events/stream` | `HTTP 200` (`603,6 ms`), `Content-Type: text/event-stream`, `Cache-Control: no-cache`, `Content-Encoding: None` (NGINX tắt gzip đúng chuẩn SSE) | **PASS** |
 
-- **Lưu ý vận hành khi demo:**
-  1. Database trên VPS hiện có đủ nền lưới CAD `145.979` tấm nhưng **`0` campaigns** ở cả 4 nhà máy (chưa nạp dữ liệu đợt bay E2E Tuần 6 lên VPS).
-  2. `GET /api/events` trả **`HTTP 401`** do cơ chế xác thực/bảo vệ đang bật trên route SSE; khi demo cần mở qua phiên trình duyệt đã xác thực.
+- **Lưu ý vận hành khi demo:** Database trên VPS hiện có đủ nền lưới CAD `145.979` tấm nhưng **`0` campaigns** ở cả 4 nhà máy (có thể upload cặp ảnh `_W/_T` trực tiếp trên giao diện `https://solargis.id.vn` để demo luồng sống mà không cần script).
 
 ---
 
 ## 7. VIỆC CẦN LÀM TIẾP (TUẦN 8)
-1. **Đồng bộ dữ liệu mẫu demo trên VPS:** Nạp ít nhất 1 chiến dịch E2E mẫu lên VPS nếu demo trực tiếp trên `https://solargis.id.vn` và kiểm tra luồng SSE sau đăng nhập.
+1. **Demo luồng sống trên VPS:** Upload các cặp ảnh mẫu `_W/_T` theo kịch bản demo (gồm cả ca có lỗi & không lỗi theo từng nhà máy/độ cao) ngay trên `https://solargis.id.vn` để kiểm chứng trực tiếp bảng lỗi, HUD QC, và `GET /api/campaigns/{id}/al_dataset_export`.
 2. **Hoàn thiện báo cáo & kiểm thử chéo Tuần 8:** Hoàn thiện Chương 6, Chương 7, Phụ lục C & D của quyển thuyết minh LaTeX (`docs/latex/` — hiện bị `.gitignore` ở nhánh `main`), rà soát đồng bộ số liệu với `QUY_CHUAN_KY_HIEU_VA_SO_LIEU_V3.md` và thực hiện kiểm thử chéo liên module (`Mẫu ĐATN-02`).
