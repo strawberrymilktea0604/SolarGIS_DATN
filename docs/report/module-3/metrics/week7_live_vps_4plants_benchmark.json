@@ -1,0 +1,334 @@
+{
+  "timestamp_utc": "2026-12-25T07:30:16Z",
+  "base_url": "https://solargis.id.vn",
+  "frontend": {
+    "status": 200,
+    "bytes": 2070,
+    "latency_ms": 372.96,
+    "server": "cloudflare",
+    "hsts": null,
+    "x_frame_options": null,
+    "x_content_type_options": null,
+    "referrer_policy": null
+  },
+  "health": {
+    "status": 200,
+    "latencies_ms": [
+      437.14,
+      466.35,
+      498.11
+    ],
+    "median_ms": 466.35,
+    "payload": {
+      "db_ping_ms": 0.26,
+      "postgis_connected": true,
+      "redis_connected": true,
+      "service": "solargis-rust-backend",
+      "status": "ok",
+      "supported_coa_classes": [
+        1,
+        2,
+        3
+      ]
+    }
+  },
+  "plants": {
+    "status": 200,
+    "latencies_ms": [
+      1141.81,
+      359.95,
+      531.99
+    ],
+    "median_ms": 531.99,
+    "total_modules": 145979,
+    "items": [
+      {
+        "plant_code": "TN19",
+        "total_modules": 36739,
+        "pmtiles_url": "https://cdn.solargis.id.vn/tn19_ortho.pmtiles"
+      },
+      {
+        "plant_code": "BIM2",
+        "total_modules": 21418,
+        "pmtiles_url": "https://cdn.solargis.id.vn/bim2_ortho.pmtiles"
+      },
+      {
+        "plant_code": "TNDL",
+        "total_modules": 50825,
+        "pmtiles_url": "https://cdn.solargis.id.vn/tndl_ortho.pmtiles"
+      },
+      {
+        "plant_code": "TT12",
+        "total_modules": 36997,
+        "pmtiles_url": "https://cdn.solargis.id.vn/tt12_ortho.pmtiles"
+      }
+    ]
+  },
+  "sse": {
+    "status": 200,
+    "connect_ms": 511.55,
+    "content_type": "text/event-stream",
+    "cache_control": "no-cache",
+    "content_encoding": null
+  },
+  "campaigns": [
+    {
+      "plant_code": "TN19",
+      "campaign": {
+        "ambient_temp_c": 32.0,
+        "campaign_name": "DEMO_TN19_35M",
+        "coa2_count": 4,
+        "coa3_count": 3,
+        "emissivity": 0.85,
+        "fault_count": 7,
+        "flight_date": "2026-12-24T18:45:09.686077+00:00",
+        "gsd_thermal_cm": 3.11,
+        "id": "1ef3417d-8661-4169-879e-ef989e6d2947",
+        "irradiance_wm2": 850.0,
+        "pending_qc_count": 1,
+        "planned_altitude_m": 35.0,
+        "reflected_temp_c": 5.0,
+        "relative_humidity_pct": 68.0,
+        "status": "COMPLETED",
+        "uav_camera_model": "DJI_ZH20T",
+        "wind_speed_ms": 2.5
+      },
+      "fault_states_ms": 266.19,
+      "unmatched_observations_count": 4,
+      "mean_aisle_intrusion_rate": 0.4214,
+      "aisle_intrusion_warning": true,
+      "strip_qc_warning": "Cảnh báo QC dải bay: Aisle-Intrusion=42.1% (>8%) và 4 quan sát ngoài lưới CAD không ghép được — Cần bay thấp hơn (31–35m) hoặc bổ sung đa giác CAD .gpkg khu vực này.",
+      "faults": [
+        {
+          "fault_class": "Bypass",
+          "iec_coa_class": 3,
+          "mvt_id": 8541,
+          "om_priority": "HIGH",
+          "qc_status": "HUMAN_CONFIRMED"
+        },
+        {
+          "fault_class": "Bypass",
+          "iec_coa_class": 3,
+          "mvt_id": 8903,
+          "om_priority": "HIGH",
+          "qc_status": "AUTO_VERIFIED"
+        },
+        {
+          "fault_class": "MultiHotSpot",
+          "iec_coa_class": 2,
+          "mvt_id": 8907,
+          "om_priority": "MEDIUM",
+          "qc_status": "AUTO_VERIFIED"
+        },
+        {
+          "fault_class": "SingleHotSpot",
+          "iec_coa_class": 2,
+          "mvt_id": 8908,
+          "om_priority": "LOW",
+          "qc_status": "AUTO_VERIFIED"
+        },
+        {
+          "fault_class": "SingleHotSpot",
+          "iec_coa_class": 2,
+          "mvt_id": 8911,
+          "om_priority": "LOW",
+          "qc_status": "AUTO_VERIFIED"
+        },
+        {
+          "fault_class": "Bypass",
+          "iec_coa_class": 3,
+          "mvt_id": 8912,
+          "om_priority": "HIGH",
+          "qc_status": "AUTO_VERIFIED"
+        },
+        {
+          "fault_class": "SingleHotSpot",
+          "iec_coa_class": 2,
+          "mvt_id": 16783,
+          "om_priority": "LOW",
+          "qc_status": "PENDING_QC"
+        }
+      ],
+      "al_json_ms": 228.13,
+      "al_yolo_ms": 241.94,
+      "al_total_samples": 1,
+      "al_confirmed": 1,
+      "al_corrected": 0,
+      "yolo_label_lines": [
+        "2 0.211422 0.125938 0.260562 0.127676 0.263391 0.003457 0.214250 0.001719"
+      ]
+    },
+    {
+      "plant_code": "BIM2",
+      "campaign": {
+        "ambient_temp_c": 32.0,
+        "campaign_name": "DEMO_BIM2_20M",
+        "coa2_count": 0,
+        "coa3_count": 0,
+        "emissivity": 0.85,
+        "fault_count": 0,
+        "flight_date": "2026-12-25T07:12:46.407941+00:00",
+        "gsd_thermal_cm": 2.67,
+        "id": "1f370455-391f-4749-bf63-90eb97aa1544",
+        "irradiance_wm2": 850.0,
+        "pending_qc_count": 0,
+        "planned_altitude_m": 20.0,
+        "reflected_temp_c": 5.0,
+        "relative_humidity_pct": 68.0,
+        "status": "COMPLETED",
+        "uav_camera_model": "DJI_M2EA",
+        "wind_speed_ms": 2.5
+      },
+      "fault_states_ms": 236.5,
+      "unmatched_observations_count": 15,
+      "mean_aisle_intrusion_rate": 0.0,
+      "aisle_intrusion_warning": false,
+      "strip_qc_warning": "Cảnh báo QC dải bay: 15 quan sát bất thường nhiệt nằm ngoài lưới CAD (0 log ghép được) — Cần bay thấp hơn hoặc bổ sung đa giác CAD .gpkg khu vực này.",
+      "faults": [],
+      "al_json_ms": 213.56,
+      "al_yolo_ms": 237.2,
+      "al_total_samples": 0,
+      "al_confirmed": 0,
+      "al_corrected": 0,
+      "yolo_label_lines": []
+    },
+    {
+      "plant_code": "TNDL",
+      "campaign": {
+        "ambient_temp_c": 32.0,
+        "campaign_name": "DEMO_TNDL_34M",
+        "coa2_count": 3,
+        "coa3_count": 0,
+        "emissivity": 0.85,
+        "fault_count": 3,
+        "flight_date": "2026-12-24T21:15:30.066418+00:00",
+        "gsd_thermal_cm": 3.02,
+        "id": "9b44aae8-08e4-43dd-8d75-63c69c1f3437",
+        "irradiance_wm2": 850.0,
+        "pending_qc_count": 2,
+        "planned_altitude_m": 34.0,
+        "reflected_temp_c": 5.0,
+        "relative_humidity_pct": 68.0,
+        "status": "COMPLETED",
+        "uav_camera_model": "DJI_ZH20T",
+        "wind_speed_ms": 2.5
+      },
+      "fault_states_ms": 235.94,
+      "unmatched_observations_count": 0,
+      "mean_aisle_intrusion_rate": 0.0672,
+      "aisle_intrusion_warning": false,
+      "strip_qc_warning": null,
+      "faults": [
+        {
+          "fault_class": "MultiHotSpot",
+          "iec_coa_class": 2,
+          "mvt_id": 82012,
+          "om_priority": "MEDIUM",
+          "qc_status": "HUMAN_CONFIRMED"
+        },
+        {
+          "fault_class": "SingleHotSpot",
+          "iec_coa_class": 2,
+          "mvt_id": 83151,
+          "om_priority": "LOW",
+          "qc_status": "PENDING_QC"
+        },
+        {
+          "fault_class": "MultiHotSpot",
+          "iec_coa_class": 2,
+          "mvt_id": 83157,
+          "om_priority": "MEDIUM",
+          "qc_status": "PENDING_QC"
+        }
+      ],
+      "al_json_ms": 222.0,
+      "al_yolo_ms": 240.87,
+      "al_total_samples": 1,
+      "al_confirmed": 1,
+      "al_corrected": 0,
+      "yolo_label_lines": [
+        "1 0.991313 0.193691 0.991750 0.123047 0.866469 0.121816 0.866031 0.192480"
+      ]
+    },
+    {
+      "plant_code": "TT12",
+      "campaign": {
+        "ambient_temp_c": 32.0,
+        "campaign_name": "DEMO_TT12_39M",
+        "coa2_count": 0,
+        "coa3_count": 0,
+        "emissivity": 0.85,
+        "fault_count": 0,
+        "flight_date": "2026-12-25T07:00:01.338490+00:00",
+        "gsd_thermal_cm": 3.47,
+        "id": "afdc9e2b-f282-483f-9d24-27475bcb2c16",
+        "irradiance_wm2": 850.0,
+        "pending_qc_count": 0,
+        "planned_altitude_m": 39.0,
+        "reflected_temp_c": 5.0,
+        "relative_humidity_pct": 68.0,
+        "status": "COMPLETED",
+        "uav_camera_model": "DJI_ZH20T",
+        "wind_speed_ms": 2.5
+      },
+      "fault_states_ms": 238.86,
+      "unmatched_observations_count": 5,
+      "mean_aisle_intrusion_rate": 0.0,
+      "aisle_intrusion_warning": false,
+      "strip_qc_warning": "Cảnh báo QC dải bay: 5 quan sát bất thường nhiệt nằm ngoài lưới CAD (0 log ghép được) — Cần bay thấp hơn hoặc bổ sung đa giác CAD .gpkg khu vực này.",
+      "faults": [],
+      "al_json_ms": 270.77,
+      "al_yolo_ms": 239.13,
+      "al_total_samples": 0,
+      "al_confirmed": 0,
+      "al_corrected": 0,
+      "yolo_label_lines": []
+    }
+  ],
+  "r2_pmtiles": [
+    {
+      "plant_code": "TN19",
+      "url": "https://cdn.solargis.id.vn/tn19_ortho.pmtiles",
+      "total_bytes": 12716707,
+      "header_16kb_status": 206,
+      "header_16kb_ms": 271.88,
+      "chunk_32kb_status": 206,
+      "chunk_32kb_ms": 150.66,
+      "magic": "PMTiles",
+      "acao": "https://solargis.id.vn"
+    },
+    {
+      "plant_code": "BIM2",
+      "url": "https://cdn.solargis.id.vn/bim2_ortho.pmtiles",
+      "total_bytes": 24847586,
+      "header_16kb_status": 206,
+      "header_16kb_ms": 173.49,
+      "chunk_32kb_status": 206,
+      "chunk_32kb_ms": 194.42,
+      "magic": "PMTiles",
+      "acao": "https://solargis.id.vn"
+    },
+    {
+      "plant_code": "TNDL",
+      "url": "https://cdn.solargis.id.vn/tndl_ortho.pmtiles",
+      "total_bytes": 19036758,
+      "header_16kb_status": 206,
+      "header_16kb_ms": 159.78,
+      "chunk_32kb_status": 206,
+      "chunk_32kb_ms": 147.91,
+      "magic": "PMTiles",
+      "acao": "https://solargis.id.vn"
+    },
+    {
+      "plant_code": "TT12",
+      "url": "https://cdn.solargis.id.vn/tt12_ortho.pmtiles",
+      "total_bytes": 21209527,
+      "header_16kb_status": 206,
+      "header_16kb_ms": 206.3,
+      "chunk_32kb_status": 206,
+      "chunk_32kb_ms": 200.97,
+      "magic": "PMTiles",
+      "acao": "https://solargis.id.vn"
+    }
+  ]
+}
