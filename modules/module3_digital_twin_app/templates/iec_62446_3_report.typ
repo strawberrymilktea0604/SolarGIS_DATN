@@ -168,8 +168,7 @@
 
 #if data.evidence_crops.len() > 0 [
   #v(0.4cm)
-  *4. Minh chứng Cặp ảnh Song song Nadir (Thermal IR / RGB) Tiêu biểu:*
-  #v(4pt)
+  #block(sticky: true, below: 4pt)[*4. Minh chứng Cặp ảnh Song song Nadir (Thermal IR / RGB) Tiêu biểu:*]
   #grid(
     columns: (1fr, 1fr),
     column-gutter: 10pt,
