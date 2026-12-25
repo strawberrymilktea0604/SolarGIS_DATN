@@ -1,0 +1,5 @@
+# SolarGIS Active Learning Export (solargis.al_export.v1)
+# campaign_id=1ef3417d-8661-4169-879e-ef989e6d2947 plant_code=TN19 camera=DJI_ZH20T total_samples=1
+# class_map: 0=SingleHotSpot 1=MultiHotSpot 2=Bypass 3=ModuleOpenCircuit
+# module_id=tn19_block2_string13_08806 qc_status=HUMAN_CONFIRMED fault_class=Bypass crop_thermal=/data/crops/1ef3417d-8661-4169-879e-ef989e6d2947/tn19_block2_string13_08806_Bypass_thermal.jpg
+2 0.211422 0.125938 0.260562 0.127676 0.263391 0.003457 0.214250 0.001719

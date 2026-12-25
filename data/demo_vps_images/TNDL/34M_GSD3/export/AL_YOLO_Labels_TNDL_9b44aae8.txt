@@ -1,0 +1,5 @@
+# SolarGIS Active Learning Export (solargis.al_export.v1)
+# campaign_id=9b44aae8-08e4-43dd-8d75-63c69c1f3437 plant_code=TNDL camera=DJI_ZH20T total_samples=1
+# class_map: 0=SingleHotSpot 1=MultiHotSpot 2=Bypass 3=ModuleOpenCircuit
+# module_id=tndl_block4_string5_23883 qc_status=HUMAN_CONFIRMED fault_class=MultiHotSpot crop_thermal=/data/crops/9b44aae8-08e4-43dd-8d75-63c69c1f3437/tndl_block4_string5_23883_MultiHotSpot_thermal.jpg
+1 0.991313 0.193691 0.991750 0.123047 0.866469 0.121816 0.866031 0.192480
