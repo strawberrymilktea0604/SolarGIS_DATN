@@ -9,7 +9,7 @@
    - Từ `tt12_stratified_80_sample_audit.csv` (`17_audit_tt12_pca_vs_onnx_sample.py`): nhánh khôi phục **PCA V3** đạt **`79/80 = 98,75%`** *Visual Precision* so với **`16/20 = 80,00%`** của ứng viên ONNX-only dư (*lưu ý: hai mẫu có cỡ mẫu khác nhau `N=80` vs `N=20`, không coi là phép so sánh đối đầu ngang hàng*).
 3. **Kiểm chứng Trực quan Tầng 1 (`Warped UAV RGB over Ortho Z21`):**
    - Hoàn thành **`8/8` ca đối chiếu** trải đều cả **4/4 nhà máy** (`TN19`, `BIM2`, `TNDL`, `TT12`) qua tiền chiếu vật lý `build_pinhole_prior_px_to_utm` + tinh chỉnh 2 tầng `Masked NCC -> ECC Euclidean -> ECC Affine` (`ECC = 0,1943 – 0,4157`).
-   - *Lưu ý phương pháp luận:* Đây là **kiểm chứng trực quan Tầng 1** (không thay thế sai số tọa độ độc lập `ICPs` Tuần 4–5); `target_module_id` hiện chọn theo tấm pin gần tâm EXIF GPS nhất. Ca `TN19_DJI_20260411083012_0070_W.JPG` (`ECC = 0,1943`, `Δshift = 872,2 cm`) bị lệch bậc thang trên bàn cờ nên được **tách riêng làm ca chẩn đoán tương quan yếu**; 4 ca đại diện trong Gallery đều đạt `ECC ≥ 0,30`.
+   - *Lưu ý phương pháp luận:* Đây là **kiểm chứng trực quan Tầng 1** (không thay thế sai số tọa độ độc lập `ICPs` Tuần 4–5); `target_module_id` hiện chọn theo tấm pin gần tâm EXIF GPS nhất. Hai ca dưới ngưỡng `ECC < 0,30` gồm `TN19_DJI_20260411083012_0070_W.JPG` (`ECC = 0,1943`, `Δshift = 872,2 cm`, lệch bậc thang trên bàn cờ) và `BIM2_DJI_0047_W.JPG` (`ECC = 0,2403`, `Δshift = 610,2 cm`) được **tách riêng làm ca chẩn đoán tương quan yếu**; `6/8` ca còn lại đều đạt `ECC ≥ 0,30` (4 ca đại diện trong Gallery đều đạt `ECC ≥ 0,30`).
 
 ---
 
