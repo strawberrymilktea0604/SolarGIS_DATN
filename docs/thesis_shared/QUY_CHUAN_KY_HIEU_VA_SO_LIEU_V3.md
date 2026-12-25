@@ -22,12 +22,16 @@ Tài liệu này khóa cứng **tên đề tài, bảng chữ viết tắt, ký 
 | Viết tắt | Thuật ngữ tiếng Anh | Nghĩa tiếng Việt chuẩn trong quyển |
 | :--- | :--- | :--- |
 | `AGL` | Above Ground Level | Độ cao bay tương đối so với mặt đất |
+| `AL` | Active Learning | Học chủ động ưu tiên chọn mẫu có độ bất định cao để chuyên gia thẩm định |
 | `AOI` | Area of Interest | Vùng ranh giới khu vực quan tâm (nhà máy) |
+| `CI/CD` | Continuous Integration / Continuous Delivery | Tích hợp liên tục và phân phối liên tục qua đường ống kiểm thử/đóng gói tự động |
 | `CoA` | Classes of Abnormality | Phân hạng mức độ bất thường nhiệt (`CoA 1, 2, 3` theo IEC TS 62446-3) |
+| `CORS` | Cross-Origin Resource Sharing | Cơ chế kiểm soát chia sẻ tài nguyên khác nguồn trên trình duyệt |
 | `CSR` | Compressed Sparse Row | Định dạng lưu trữ ma trận thưa nén theo hàng |
 | `DBSCAN` | Density-Based Spatial Clustering of Applications with Noise | Thuật toán phân cụm không gian dựa trên mật độ có nhiễu |
 | `DLT` | Direct Linear Transformation | Phép biến đổi tuyến tính trực tiếp |
 | `DSR` | Design Science Research | Phương pháp nghiên cứu khoa học thiết kế |
+| `ECC` | Enhanced Correlation Coefficient | Hệ số tương quan tăng cường dùng trong căn chỉnh ảnh quang học |
 | `FFI` | Foreign Function Interface | Giao diện lời gọi hàm ngoại lai đa ngôn ngữ |
 | `GCS` | Ground Control Station | Trạm điều khiển và xử lý mặt đất tại hiện trường |
 | `GIST` | Generalized Search Tree | Cấu trúc chỉ mục cây tìm kiếm tổng quát (R-Tree trong PostGIS) |
@@ -36,10 +40,13 @@ Tài liệu này khóa cứng **tên đề tài, bảng chữ viết tắt, ký 
 | `ICPs` | Independent Check Points | Tập điểm kiểm tra độc lập |
 | `LRF` | Laser Range Finder | Cảm biến đo khoảng cách bằng tia Laser trên cụm camera UAV |
 | `MVT` | Mapbox Vector Tiles | Chuẩn mảnh bản đồ vector nhị phân Protobuf |
+| `NCC` | Normalized Cross-Correlation | Tương quan chéo chuẩn hóa dùng trong so khớp mẫu ảnh |
 | `NMS` | Non-Maximum Suppression | Thuật toán triệt tiêu phi cực đại khử hộp trùng |
+| `Non-IID` | Non-Independent and Identically Distributed | Dữ liệu không độc lập và không cùng phân phối giữa các nhà máy |
 | `OBB` | Oriented Bounding Box | Hộp giới hạn xoay hướng theo góc nghiêng vật thể |
 | `O&M` | Operations and Maintenance | Công tác vận hành và bảo trì nhà máy điện mặt trời |
 | `PCA` | Principal Component Analysis | Phân tích thành phần chính |
+| `PFL` | Personalized Federated Learning | Học liên kết cá nhân hóa (`FedPer / FedBN`) cho dữ liệu Non-IID đa trạm |
 | `POA` | Plane of Array | Mặt phẳng nghiêng của giàn tấm pin quang điện |
 | `QDQ` | Quantize-Dequantize | Đồ thị lượng tử hóa và giải lượng tử hóa `INT8` trong ONNX |
 | `R-JPEG` | Radiometric JPEG | Định dạng ảnh JPEG nhúng ma trận bức xạ nhiệt 16-bit |
@@ -98,3 +105,19 @@ Tài liệu này khóa cứng **tên đề tài, bảng chữ viết tắt, ký 
 ### 4.4. Quy ước đơn vị dung lượng bộ nhớ & lưu trữ (`MB/MiB`, `KB/KiB`)
 - **Hệ nhị phân (`1 KiB = 1.024 B`, `1 MiB = 1.048.576 B`):** Áp dụng thống nhất cho trọng số AI (`.pt`, `.onnx`: `AI 1 INT8 = 21,42 MiB`, `AI 2A/2B INT8 = 9,59 MiB`), gói biên dịch WebAssembly (`990,25 KiB` raw / `343,91 KiB` gzip-6), tệp PDF đầu ra (`51,15 KiB`) và RAM/VRAM tiến trình.
 - **Hệ thập phân (`1 KB = 1.000 B`, `1 MB = 1.000.000 B`):** Áp dụng cho dung lượng lưu trữ/truyền tải mạng (`.pmtiles`: tổng `77,81 MB` chính xác / `77,82 MB` tổng làm tròn từng tệp; payload MVT/GeoJSON trong benchmark HTTP). Khi một bảng trong báo cáo ghi `MB`/`KB` theo công cụ đo, cần chú thích rõ hệ đếm ngay dưới bảng để tránh nhầm lẫn `~2,4%–4,8%`.
+
+### 4.5. Số liệu chốt Tuần 7 (`7.0`, `7.0B-AI`, `7.0B-Web`, `7.0B-Geo`)
+- **Hạ tầng Lai & Live VPS (`7.0` — `https://solargis.id.vn`):**
+  - `NGINX Single-Origin` nén gói WASM UI đầy đủ giảm **`65,21%`** (`1.014.018 B → 352.731 B`, tức `990,25 KiB` raw / `344,46 KiB` gzip-6; phân biệt với khung M1 tối giản Tuần 2 `375,45 KB` raw).
+  - `PMTiles HTTP 206` (`4/4` gói, tổng chính xác **`77.810.578 B = 77,81 MB`**): Local NGINX `Header 16 KB` `p50 = 5,16 ms` (`Chunk 32 KB` `p50 = 6,00 ms`); Cloudflare R2 công cộng (`https://cdn.solargis.id.vn`, `ACAO: https://solargis.id.vn`) lần đo live `25/12` đạt `Header 16 KB` TB `202,86 ms` (`Chunk 32 KB` TB `173,49 ms`).
+  - CI tự động (`GitHub Actions`: `16/16` unit test Rust offline + `pytest` 3 phân hệ + push `ghcr.io` theo `sha-<7>` & `latest`) và CD bán tự động (`docker compose pull && up -d` theo SHA trên VPS).
+  - Lưu ý trích dẫn độ trễ `SSE`: số `511,55 ms` ở Tuần 7 là thời gian **mở kết nối HTTPS qua Internet**; SLA đẩy sự kiện `< 100 ms` trích số nội bộ Tuần 6 (**`Median 5,22 ms`, `Max 27,78 ms`**).
+  - Nghiệm thu live 4 nhà máy (`DEMO_TN19_35M`, `DEMO_BIM2_20M`, `DEMO_TNDL_34M`, `DEMO_TT12_39M`, `DJI_DIRP_NATIVE_SDK` cô lập subprocess `0` crash): **`10` bản ghi lỗi ghép chuẩn CAD** (`TN19: 7`, `TNDL: 3`) và **`24` quan sát ngoài lưới CAD** được chủ động bật cảnh báo QC trên HUD (`TN19: 4`, `BIM2: 15`, `TT12: 5`).
+- **Hồ sơ Non-IID, Kiểm toán `TT12` & Kiểm chứng Trực quan (`7.0B-Geo`):**
+  - Hồ sơ 4 trạm khớp `100%` chuẩn V3 (`145.979` tấm, `+5.955` PCA, `18` dãy ngược, `133` lỗi thật Tuần 6 = `116 / 12 / 5 / 0`); `TT12` chịu `14,11%` méo seamline (`+5.219` tấm), `BIM2` dùng `DJI_P1/M2EA` Non-RTK (`luma = 126,19` vs `171,58` của `TT12`).
+  - Kiểm toán mẫu phân tầng độc lập `TT12`: nhánh **PCA V3** đạt **`79/80 = 98,75%`** Visual Precision so với `16/20 = 80,00%` của ứng viên ONNX-only dư (khác cỡ mẫu `N=80` vs `N=20`).
+  - `Warped UAV RGB over Ortho Z21`: `8/8` ca đối chiếu trực quan Tầng 1 (`ECC = 0,1943 – 0,4157`, `TN19_0070` tách riêng chẩn đoán tương quan yếu).
+- **Mô phỏng Cross-Silo `PFL + QC-Driven AL` trên `AI 2B` (`7.0B-AI` — Colab GPU, quota `≤ 50%`):**
+  - `692/1.388` ảnh train (tiết kiệm **`50,14%`** nhãn); băng thông `FP16` của `FedPer+FedBN` là **`137,33 MB/vòng`** (`686,66 MB / 5 vòng`, **`-11,93%`** vs `FedAvg`, giảm **`95,58%`** vs `15.527,20 MB` ảnh UAV gốc, TB `11,187 ≈ 11,19 MB/cặp`).
+  - Phân biệt rõ 2 chế độ đánh giá `Global Baseline`: **`69,60%`** (pooled 4 lớp Tuần 2) vs **`64,10%`** (Client-Routed weighted `476` ảnh trên Colab GPU Tuần 7).
+  - **`4c. FedPer+FedBN + QC-Driven AL`** đạt: `Full Test (476, Client-Routed)` = **`68,25%`** (`+4,15%` vs Global, `+0,87%` vs `FedAvg+Random 67,38%`), `TN19` = **`75,97%`**, `TT12 HardAGC` = **`14,49%`** (`2,26×` so với `6,40%`), `Strict Test (329, shared_checkpoint_fallback)` = **`77,37%`**; còn `Macro 4-Plant` = `59,73%` (thấp hơn `FedAvg+Random 65,94%` do phương sai cỡ mẫu siêu nhỏ tại `TNDL` `5` ảnh và `BIM2` `22` ảnh).

@@ -125,8 +125,16 @@ def plot_4config_comparison(summary_csv: Path, out_png: Path) -> Path:
         return out_png
 
     configs = list(df["display_name"])
-    metrics_cols = [f"{p}_mAP50_pct" for p in DEFAULT_PLANTS] + ["macro_4plants_mAP50_pct", "strict_test_mAP50_pct"]
-    metric_labels = list(DEFAULT_PLANTS) + ["Macro 4-Plant", "Strict Test"]
+    metrics_cols = [f"{p}_mAP50_pct" for p in DEFAULT_PLANTS] + [
+        "macro_4plants_mAP50_pct",
+        "full_test_mAP50_pct",
+        "strict_test_mAP50_pct",
+    ]
+    metric_labels = list(DEFAULT_PLANTS) + [
+        "Macro 4-Plant",
+        "Full Test\n(Weighted)",
+        "Strict Test",
+    ]
 
     x = np.arange(len(metric_labels))
     n_cfg = len(configs)
