@@ -34,7 +34,7 @@ psql:
 	docker exec -it solargis_postgis psql -U solargis -d solargis_db
 
 benchmark-mvt:
-	docker exec -it solargis_postgis psql -U solargis -d solargis_db -c "SELECT seed_synthetic_tn19_modules(36544); ANALYZE solar_modules; EXPLAIN (ANALYZE, BUFFERS) SELECT OCTET_LENGTH(get_solar_modules_mvt(18, 209348, 122145, 1));"
+	docker exec -it solargis_postgis psql -U solargis -d solargis_db -c "SELECT seed_synthetic_tn19_modules(36544); ANALYZE solar_modules; EXPLAIN (ANALYZE, BUFFERS) SELECT OCTET_LENGTH(get_solar_modules_mvt(18, 210335, 122697, 1));"
 
 ingest-tn19:
 	python infra/postgres/ingest_gpkg_to_postgis.py --gpkg data/gpkg/thuannam19_completed.gpkg --plant TN19

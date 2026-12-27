@@ -474,3 +474,55 @@ def test_strip_qc_diagnostics_flags_tt12_unmatched_and_aisle_intrusion() -> None
     assert tn19_diag["strip_qc_warning"] is None
 
 
+def test_run_strip_pipelined_does_not_deadlock_when_stage2_raises() -> None:
+    """Chặn hồi quy deadlock: Stage 2 lỗi khi dải bay > maxsize(q_decoded) phải thoát ngay và ném ngoại lệ."""
+    from modules.module2_uav_thermal_ai.worker.redis_consumer import RealAIStripPipeline
+
+    pipeline = RealAIStripPipeline.__new__(RealAIStripPipeline)
+    pipeline.io_workers = 2
+    pipeline.batch_size = 2
+    pipeline._decode_one_pair = mock.MagicMock(side_effect=lambda p, _env: p)
+    pipeline._infer_batch = mock.MagicMock(side_effect=RuntimeError("simulated stage2 inference boom"))
+    pipeline._run_stage3_mapping_and_aggregation = mock.MagicMock()
+
+    job = {
+        "campaign_id": "deadlock-regression",
+        "image_pairs": [{"image_pair_id": f"p{i}"} for i in range(20)],
+        "env_params": {},
+    }
+
+    with pytest.raises(RuntimeError, match="simulated stage2 inference boom"):
+        pipeline.run_strip_pipelined(job)
+
+    pipeline._run_stage3_mapping_and_aggregation.assert_not_called()
+
+
+def test_run_strip_pipelined_propagates_stage1_error_without_hanging() -> None:
+    """Chặn hồi quy deadlock: Stage 1 lỗi giữa dải bay phải đánh thức Stage 2 và ném ngoại lệ."""
+    from modules.module2_uav_thermal_ai.worker.redis_consumer import RealAIStripPipeline
+
+    def _boom_on_second(pair: dict, _env: dict) -> dict:
+        if pair["image_pair_id"] == "p1":
+            raise ValueError("corrupt thermal frame")
+        return pair
+
+    pipeline = RealAIStripPipeline.__new__(RealAIStripPipeline)
+    pipeline.io_workers = 1
+    pipeline.batch_size = 4
+    pipeline._decode_one_pair = _boom_on_second
+    pipeline._infer_batch = mock.MagicMock(return_value=[])
+    pipeline._run_stage3_mapping_and_aggregation = mock.MagicMock()
+
+    job = {
+        "campaign_id": "stage1-error-regression",
+        "image_pairs": [{"image_pair_id": f"p{i}"} for i in range(6)],
+        "env_params": {},
+    }
+
+    with pytest.raises(ValueError, match="corrupt thermal frame"):
+        pipeline.run_strip_pipelined(job)
+
+    pipeline._run_stage3_mapping_and_aggregation.assert_not_called()
+
+
+

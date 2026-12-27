@@ -567,7 +567,7 @@ $$ LANGUAGE plpgsql;
 ## 6. HỢP ĐỒNG REST API & CẦU NỐI WASM-BINDGEN MAPLIBRE GL JS (`Rust Axum` $\leftrightarrow$ `solar_shared` $\leftrightarrow$ `Rust Leptos WASM`)
 
 ### 6.1. Các Endpoint bắt buộc trên Rust Axum (`crates/solar_backend`)
-*(Các kiểu Enum & DTO lõi liên-module như `ThermalFaultClass`, `IecCoaClass`, `OmPriority`, `QcStatus`, `QcReviewRequest`, `CampaignFaultStatesResponse` được định nghĩa duy nhất tại `crates/solar_shared` và import trực tiếp vào cả `solar_backend` lẫn `solar_frontend` biên dịch `wasm32-unknown-unknown`. Trên môi trường triển khai công cộng `.id.vn`, các route ghi/xóa `POST/PATCH/DELETE` được bảo vệ bằng khóa `SOLARGIS_API_KEY` qua `Authorization: Bearer <key>` hoặc `X-API-Key`.)*
+*(Các kiểu Enum & DTO lõi liên-module như `ThermalFaultClass`, `IecCoaClass`, `OmPriority`, `QcStatus`, `QcReviewRequest`, `CampaignFaultStatesResponse` được định nghĩa duy nhất tại `crates/solar_shared` và import trực tiếp vào cả `solar_backend` lẫn `solar_frontend` biên dịch `wasm32-unknown-unknown`. Trên môi trường triển khai công cộng `.id.vn`, các route ghi/xóa dữ liệu gốc (`POST /api/campaigns`, `POST .../upload`, `POST .../mock_run_10pairs`, `PATCH /api/inspections/{id}/qc`, `DELETE .../campaigns/empty`) được bảo vệ bằng khóa `SOLARGIS_API_KEY` qua `Authorization: Bearer <key>` hoặc `X-API-Key`; riêng `POST /api/campaigns/{id}/report.pdf` được giữ mở có chủ đích cho người dùng quét mã QR demo xuất biên bản và kiểm soát tần suất bằng `NGINX limit_req` `6r/m` kèm `pdf_export_semaphore`.)*
 
 1. **`GET /api/tiles/{plant_id}/{z}/{x}/{y}.mvt`** *(Gọi hàm PostGIS `get_solar_modules_mvt(z, x, y, plant_id)` tại `03_mvt_funcs.sql`)*
    - Header trả về: `Content-Type: application/vnd.mapbox-vector-tile`, `Cache-Control: public, max-age=0, must-revalidate`, `ETag`.
@@ -606,6 +606,7 @@ $$ LANGUAGE plpgsql;
    - Response trả về mảng `affected_modules` (gồm cả `old_mvt_id` và `new_mvt_id` cùng `current_coa_class` mới) để Frontend `Leptos WASM` cập nhật màu tức thì mà không cần tải lại Vector Tile.
 5. **`POST /api/campaigns/{campaign_id}/report.pdf`**
    - Bắt buộc chạy trình biên dịch Typst bên trong `tokio::task::spawn_blocking` để không chặn bất đồng bộ event loop của Tokio.
+   - *Chính sách truy cập (chủ đích cho demo QR):* Không gắn `SOLARGIS_API_KEY` để khách mời / Hội đồng quét mã QR có thể tự bấm xuất thử biên bản PDF chuẩn IEC TS 62446-3 trực tiếp (khớp `benchmark_week6_typst_pdf.py`), được bảo vệ chống quá tải bằng `NGINX pdf_export` (`6r/m`, `burst=2`) và `pdf_export_semaphore` trên Backend.
 
 ### 6.2. Quy tắc Bất biến trên Frontend `Leptos (Rust WASM)` + Thin Bridge `wasm-bindgen` MapLibre GL JS (Chống Ghost State & Lỗi Filter #6213)
 *(Ghi chú đồng bộ Task 6.0: Trong triển khai thực tế tại `crates/solar_frontend/js/maplibre_bridge.js`, mọi lệnh từ Rust WASM gọi trước khi MapLibre hoàn tất nạp style đều được đưa vào hàng đợi `!isMapStyleReady()` và phát lại trong `map.once('load')`; sự kiện `mousemove` được throttle qua `requestAnimationFrame` để không nghẽn cầu FFI WASM–JS).*
