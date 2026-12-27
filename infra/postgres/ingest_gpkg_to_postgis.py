@@ -207,7 +207,21 @@ def _prepare_clean_modules(rows, prefix, mvt_base):
     return blocks_set, strings_set, clean_modules, string_pca_map
 
 
-def _build_ingest_sql(plant_code, plant_name, capacity_mwp, prefix, aoi_wkb_hex, clean_modules, string_pca_map):
+def _escape_copy_text(value):
+    text = str(value)
+    return text.replace("\\", "\\\\").replace("\t", " ").replace("\r", " ").replace("\n", " ")
+
+
+def _build_ingest_sql(
+    plant_code,
+    plant_name,
+    capacity_mwp,
+    prefix,
+    aoi_wkb_hex,
+    clean_modules,
+    string_pca_map,
+    replace_existing=False,
+):
     sql_lines = [
         "BEGIN;",
         "CREATE TEMP TABLE tmp_ingest_modules (",
@@ -228,7 +242,16 @@ def _build_ingest_sql(plant_code, plant_name, capacity_mwp, prefix, aoi_wkb_hex,
     for m in clean_modules:
         ux, uy = string_pca_map.get((m[2], m[3]), (1.0, 0.0))
         sql_lines.append("{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}".format(
-            m[0], m[1], m[2], m[3], m[4], m[5], m[6], ux, uy, m[7]
+            m[0],
+            _escape_copy_text(m[1]),
+            _escape_copy_text(m[2]),
+            _escape_copy_text(m[3]),
+            m[4],
+            m[5],
+            m[6],
+            ux,
+            uy,
+            _escape_copy_text(m[7]),
         ))
     sql_lines.append("\\.")
 
@@ -253,8 +276,9 @@ ON CONFLICT (plant_code) DO UPDATE SET
     plant_name = EXCLUDED.plant_name,
     boundary_geom = EXCLUDED.boundary_geom;
 
--- 2. Xóa dữ liệu mẫu (synthetic) cũ của nhà máy này trước khi nạp lưới .gpkg thật
-DELETE FROM solar_modules WHERE plant_id = (SELECT id FROM solar_plants WHERE plant_code = '{plant_code}');
+-- 2. Mặc định upsert an toàn để KHÔNG xóa nhầm module_inspection_logs qua ON DELETE CASCADE.
+-- Chỉ xóa dữ liệu cũ khi truyền tường minh cờ --replace-existing.
+{delete_clause}
 
 -- 3. Upsert danh sách Blocks vào solar_blocks
 INSERT INTO solar_blocks (plant_id, block_code, geom)
@@ -335,13 +359,25 @@ ANALYZE solar_modules;
         capacity_mwp=capacity_mwp,
         prefix=prefix,
         boundary_expr=boundary_expr,
+        delete_clause=(
+            "DELETE FROM solar_modules WHERE plant_id = (SELECT id FROM solar_plants WHERE plant_code = '{}');".format(plant_code)
+            if replace_existing
+            else "-- (Giữ nguyên các tấm pin và lịch sử kiểm tra nhiệt hiện có)"
+        ),
     ))
 
     joined_sql = "\n".join(sql_lines)
     return joined_sql if isinstance(joined_sql, bytes) else joined_sql.encode("utf-8")
 
 
-def ingest_single_gpkg(gpkg_path, plant_code, container_name="solargis_postgis", db_user="solargis", db_name="solargis_db"):
+def ingest_single_gpkg(
+    gpkg_path,
+    plant_code,
+    container_name="solargis_postgis",
+    db_user="solargis",
+    db_name="solargis_db",
+    replace_existing=False,
+):
     plant_code = plant_code.upper()
     if plant_code not in PLANT_META:
         raise ValueError("Unsupported plant_code: {}".format(plant_code))
@@ -359,11 +395,19 @@ def ingest_single_gpkg(gpkg_path, plant_code, container_name="solargis_postgis",
 
     blocks_set, strings_set, clean_modules, string_pca_map = _prepare_clean_modules(rows, prefix, mvt_base)
 
-    print("[2/4] Chuẩn bị luồng nạp tốc độ cao (COPY) cho {} Blocks, {} Strings, {} Modules...".format(
-        len(blocks_set), len(strings_set), len(clean_modules)
+    mode_label = "REPLACE (--replace-existing)" if replace_existing else "UPSERT AN TOÀN (giữ lịch sử QC/lỗi)"
+    print("[2/4] Chuẩn bị luồng nạp {} (COPY) cho {} Blocks, {} Strings, {} Modules...".format(
+        mode_label, len(blocks_set), len(strings_set), len(clean_modules)
     ))
     sql_payload = _build_ingest_sql(
-        plant_code, plant_name, capacity_mwp, prefix, aoi_wkb_hex, clean_modules, string_pca_map
+        plant_code,
+        plant_name,
+        capacity_mwp,
+        prefix,
+        aoi_wkb_hex,
+        clean_modules,
+        string_pca_map,
+        replace_existing=replace_existing,
     )
 
     print("[3/4] Đang truyền dữ liệu vào container PostGIS '{}'...".format(safe_container))
@@ -384,12 +428,22 @@ def main():
     parser.add_argument("--plant", type=str, choices=["TN19", "BIM2", "TNDL", "TT12"], default="TN19", help="Mã trang trại")
     parser.add_argument("--all", action="store_true", help="Nạp tự động toàn bộ cả 4 nhà máy trong data/gpkg/")
     parser.add_argument("--container", type=str, choices=list(ALLOWED_CONTAINERS.keys()), default="solargis_postgis", help="Tên container Docker PostGIS")
+    parser.add_argument(
+        "--replace-existing",
+        action="store_true",
+        help="CẢNH BÁO: Xóa toàn bộ solar_modules cũ của nhà máy trước khi nạp (ON DELETE CASCADE sẽ xóa luôn module_inspection_logs liên quan). Chỉ dùng khi làm sạch DB mới/synthetic.",
+    )
     args = parser.parse_args()
 
     if args.all:
         for code, (_, _, default_path, _) in PLANT_META.items():
             if os.path.exists(default_path):
-                ingest_single_gpkg(default_path, code, container_name=args.container)
+                ingest_single_gpkg(
+                    default_path,
+                    code,
+                    container_name=args.container,
+                    replace_existing=args.replace_existing,
+                )
             else:
                 print("Bỏ qua {} vì chưa có file {}".format(code, default_path))
     else:
@@ -398,7 +452,12 @@ def main():
         if not os.path.exists(gpkg_path) and os.path.exists(PLANT_META[args.plant][2]):
             print("Lưu ý: Chuyển tự động từ '{}' sang file có sẵn '{}'.".format(gpkg_path, PLANT_META[args.plant][2]))
             gpkg_path = PLANT_META[args.plant][2]
-        ingest_single_gpkg(gpkg_path, args.plant, container_name=args.container)
+        ingest_single_gpkg(
+            gpkg_path,
+            args.plant,
+            container_name=args.container,
+            replace_existing=args.replace_existing,
+        )
 
 
 if __name__ == "__main__":

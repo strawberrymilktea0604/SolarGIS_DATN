@@ -1015,29 +1015,59 @@ class RealAIStripPipeline:
         env_params: Dict[str, Any],
         q_decoded: queue.Queue[Optional[_DecodedPairPacket]],
         stage_errors: queue.Queue[Exception],
+        cancel_event: Optional[threading.Event] = None,
     ) -> None:
+        stop_event = cancel_event or threading.Event()
         try:
             with ThreadPoolExecutor(max_workers=self.io_workers) as pool:
                 futures = [pool.submit(self._decode_one_pair, p, env_params) for p in pairs]
                 for fut in futures:
-                    q_decoded.put(fut.result())
+                    if stop_event.is_set():
+                        break
+                    packet = fut.result()
+                    while not stop_event.is_set():
+                        try:
+                            q_decoded.put(packet, timeout=0.2)
+                            break
+                        except queue.Full:
+                            continue
+                if stop_event.is_set():
+                    for pending in futures:
+                        pending.cancel()
         except Exception as exc:
             stage_errors.put(exc)
+            stop_event.set()
         finally:
-            q_decoded.put(None)
+            if not stop_event.is_set():
+                while not stop_event.is_set():
+                    try:
+                        q_decoded.put(None, timeout=0.2)
+                        break
+                    except queue.Full:
+                        continue
+            else:
+                try:
+                    q_decoded.put_nowait(None)
+                except queue.Full:
+                    pass
 
     def _run_stage2_consumer(
         self,
         q_decoded: queue.Queue[Optional[_DecodedPairPacket]],
         inferred_results: List[_InferredPairPacket],
         stage_errors: queue.Queue[Exception],
+        cancel_event: Optional[threading.Event] = None,
     ) -> None:
+        stop_event = cancel_event or threading.Event()
         try:
             buf: List[_DecodedPairPacket] = []
-            while True:
-                item = q_decoded.get()
+            while not stop_event.is_set():
+                try:
+                    item = q_decoded.get(timeout=0.2)
+                except queue.Empty:
+                    continue
                 if item is None:
-                    if buf:
+                    if buf and not stop_event.is_set():
                         inferred_results.extend(self._infer_batch(buf))
                     break
                 buf.append(item)
@@ -1046,6 +1076,12 @@ class RealAIStripPipeline:
                     buf = []
         except Exception as exc:
             stage_errors.put(exc)
+            stop_event.set()
+            while True:
+                try:
+                    q_decoded.get_nowait()
+                except queue.Empty:
+                    break
 
     def run_strip_pipelined(self, job: Dict[str, Any]) -> Tuple[MultiViewAggregationSummary, Dict[str, Any]]:
         """
@@ -1064,16 +1100,17 @@ class RealAIStripPipeline:
         q_decoded: queue.Queue[Optional[_DecodedPairPacket]] = queue.Queue(maxsize=max(self.batch_size * 2, 8))
         inferred_results: List[_InferredPairPacket] = []
         stage_errors: queue.Queue[Exception] = queue.Queue()
+        cancel_event = threading.Event()
 
         t_prod = threading.Thread(
             target=self._run_stage1_producer,
-            args=(pairs, env_params, q_decoded, stage_errors),
+            args=(pairs, env_params, q_decoded, stage_errors, cancel_event),
             name="stage1-io-dirp",
             daemon=True,
         )
         t_cons = threading.Thread(
             target=self._run_stage2_consumer,
-            args=(q_decoded, inferred_results, stage_errors),
+            args=(q_decoded, inferred_results, stage_errors, cancel_event),
             name="stage2-batch-ai",
             daemon=True,
         )
